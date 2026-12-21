@@ -29,6 +29,7 @@ env:
 jobs:
   build:
     runs-on: windows-latest
+    timeout-minutes: 90
     env:
       HAS_SIGNPATH: ${{ secrets.SIGNPATH_API_TOKEN != '' }}
     steps:
@@ -88,6 +89,14 @@ jobs:
       - name: Install, start and uninstall
         shell: pwsh
         run: ./build/test-install.ps1 -Msi (Get-ChildItem artifacts/release -Recurse -Filter *.msi).FullName
+
+      - name: Keep the installation logs after an error
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: install-logs
+          path: ~/AppData/Local/Temp/IntunePrepTool-install-*
+          if-no-files-found: ignore
 
       - uses: actions/upload-artifact@v4
         with:
