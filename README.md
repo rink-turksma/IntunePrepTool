@@ -50,6 +50,19 @@ Built for **efficiency, transparency, and automation**, IntunePrepTool helps IT 
 
 ---
 
+## Code signing policy
+
+Free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
+
+This applies to official releases from version 2.0, which is in development on the branch [v2](https://github.com/rink-turksma/IntunePrepTool/tree/v2). The release certificate has not been issued yet, so releases up to now are not signed through SignPath.
+
+- **Author, reviewer and approver:** [Rink Turksma](https://github.com/rink-turksma)
+- **Privacy:** version 2.0 has no telemetry and sends no data to the author.
+
+Read the full [Code signing policy](https://github.com/rink-turksma/IntunePrepTool/blob/v2/CODE-SIGNING.md), including what is signed, who approves it and which systems the app connects to.
+
+---
+
 ## 📚 Documentation  
 
 - [How to: Basic Setup](https://intunepreptool.com/how-to/basic-setup/)
