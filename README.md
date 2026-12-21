@@ -1,4 +1,4 @@
-# IntunePrepTool 2.0 (C#)
+# IntunePrepTool 2.0
 
 Rewrite of [IntunePrepTool](https://github.com/rink-turksma/IntunePrepTool) in C# / .NET 10 (Windows Forms, custom modern UI).
 
