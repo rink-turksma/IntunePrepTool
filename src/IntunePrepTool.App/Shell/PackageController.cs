@@ -1,0 +1,664 @@
+using IntunePrepTool.App.Wizard;
+using IntunePrepTool.App.Views;
+using IntunePrepTool.Core.Building;
+using IntunePrepTool.Core.Packaging;
+using IntunePrepTool.Core.Packaging.Components;
+using IntunePrepTool.Core.Persistence;
+
+namespace IntunePrepTool.App.Shell;
+
+/// <summary>Open / save / close logic for package projects, including "save changes?" prompts.</summary>
+internal sealed class PackageController(IShell shell)
+{
+    private const string FileFilter = "IntunePrepTool package (*.iptpkg)|*.iptpkg|All files (*.*)|*.*";
+
+    private AppSession Session => shell.Services.Session;
+
+    public event EventHandler? ProjectOpened;
+    public event Action<ExeComponent>? UninstallUpdated;
+
+    private async Task<GeneratedApp?> GenerateAppAsync(PackageProject project, bool? uninstall = null, ExeComponent? single = null)
+    {
+        var apps = project.GetWin32Apps();
+        var app = apps.First();
+        if (single != null)
+        {
+            app = apps.Single(a => a.Target == single.Target && a.Components.Contains(single))
+                with { Components = new PackageComponent[] { single } };
+        }
+        else if (apps.Count > 1)
+        {
+            // One button per Win32 app (up to 4: System/User × 64-bit/32-bit).
+            var buttons = apps.ToDictionary(a => new TaskDialogButton($"{a.DisplayName}  ({a.Target.DisplayName(project.ShowArchitecture)})"), a => a);
+            var page = new TaskDialogPage
+            {
+                Caption = "IntunePrepTool", Heading = "Choose the app",
+                Text = "Each Win32 app has its own scripts and source folder.",
+            };
+            foreach (var button in buttons.Keys) page.Buttons.Add(button);
+            page.Buttons.Add(TaskDialogButton.Cancel);
+            var answer = TaskDialog.ShowDialog(shell.Window, page);
+            if (!buttons.TryGetValue(answer, out var chosen)) return null;
+            app = chosen;
+        }
+        var error = project.Validate().FirstOrDefault(i => i.ComponentId is null && i.Severity == ValidationSeverity.Error);
+        if (error != null) throw new InvalidOperationException(error.Message);
+        foreach (var component in app.Components)
+        {
+            var problem = ScriptGenerator.Issues(component, uninstall == false).FirstOrDefault(i => i.Severity == ValidationSeverity.Error);
+            if (problem != null) throw new InvalidOperationException($"{component.Title}: {problem.Message}");
+        }
+        if (uninstall is bool remove && app.Components.All(c => c switch
+        {
+            PowerShellScriptComponent ps => !ps.HasAction(remove),
+            FileFolderComponent files => !files.Items.Any(i => i.OnUninstall == remove || remove && i.RemoveOnUninstall),
+            RegistryComponent registry => !registry.Entries.Any(i => i.OnUninstall == remove),
+            _ => false
+        }))
+            throw new InvalidOperationException(remove ? "No uninstall actions configured." : "No install actions configured.");
+        if (project.FilePath is null && !SaveAs()) return null;
+        var root = BuildRoot(project) + (uninstall.HasValue ? "-test" : "");
+        var customer = project.CustomerName is { } name ? shell.Services.Customers.Find(name) : null;
+        var generator = new ScriptGenerator(customer?.SystemLogFolder) { UserLogFolder = customer?.UserLogFolder };
+        var installOnly = uninstall == false && app.Components.Any(c => c is ExeComponent);
+        GeneratedApp? result = null;
+        using var form = new ProgressForm("Generate scripts", $"Preparing {app.DisplayName}", async (progress, ct) =>
+        {
+            progress.Report("Copying package sources…");
+            result = await Task.Run(() => generator.Generate(project, app, root, installOnly, ct, progress), ct);
+            return "Scripts generated.";
+        });
+        await shell.RunBuildAsync(form);
+        if (!form.Succeeded) shell.SetStatus(form.ResultText ?? "Script generation stopped.");
+        return result;
+    }
+
+    /// <summary>
+    /// Create .intunewin: generates a fresh snapshot for the chosen app(s) and runs IntuneWinAppUtil.exe for each.
+    /// The resulting file per app is stored in the package (PackageApp.LastIntuneWin) for the upload.
+    /// </summary>
+    public async void CreateIntuneWin()
+    {
+        var project = Session.Project;
+        if (project is null) return;
+        var tool = IntuneWinBuilder.FindTool(Core.Configuration.AppPaths.ToolsFolder,
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "IntunePrepTool"));
+        if (tool is null)
+        {
+            var open = new TaskDialogButton("Open Prerequisites");
+            var answer = TaskDialog.ShowDialog(shell.Window, new TaskDialogPage
+            {
+                Caption = "Create .intunewin", Heading = "The Win32 Content Prep Tool is not installed",
+                Text = "IntunePrepTool needs IntuneWinAppUtil.exe. Install it on the Prerequisites page (no administrator rights needed).",
+                Icon = TaskDialogIcon.Warning, Buttons = { open, TaskDialogButton.Cancel }
+            });
+            if (answer == open) shell.Commands.Execute(Commands.AppCommandId.Prerequisites);
+            return;
+        }
+
+        try
+        {
+            var apps = ChooseApps(project, "Create .intunewin", allowAll: true);
+            if (apps is null) return;
+            foreach (var app in apps) Validate(project, app, installTest: false);
+            if (project.FilePath is null && !SaveAs()) return;
+
+            var root = BuildRoot(project);
+            var generator = CreateGenerator(project);
+            var builder = new IntuneWinBuilder(tool);
+            var results = new List<(Win32AppDefinition App, string File, string Fingerprint)>();
+            using var form = new ProgressForm("Create .intunewin",
+                apps.Count == 1 ? $"Creating the .intunewin for {apps[0].DisplayName}" : $"Creating {apps.Count} .intunewin files",
+                async (progress, ct) =>
+                {
+                    foreach (var app in apps)
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        progress.Report($"── {app.DisplayName} ({app.Target.DisplayName(true)})");
+                        var inputs = await Task.Run(() => BuildFingerprint.Inputs(project, app, ct), ct);
+                        var generated = await Task.Run(() => generator.Generate(project, app, root, false, ct, progress), ct);
+                        progress.Report($"Scripts generated in {generated.SourceFolder}");
+                        var output = Path.Combine(root, app.SourceFolderName, "output");
+                        var file = await builder.BuildAsync(generated.SourceFolder, "install.ps1", output, progress, ct);
+                        var fingerprint = await Task.Run(() =>
+                        {
+                            if (inputs != BuildFingerprint.Inputs(project, app, ct))
+                                throw new IOException("Sources changed during packaging. Build this app again.");
+                            return BuildFingerprint.Complete(inputs, file, generated.DetectionScript);
+                        }, ct);
+                        results.Add((app, file, fingerprint));
+                    }
+                    return apps.Count == 1 ? $"Created {Path.GetFileName(results[0].File)} for {apps[0].DisplayName}." : $"Created {results.Count} .intunewin files.";
+                });
+            await shell.RunBuildAsync(form);
+
+            foreach (var (app, file, fingerprint) in results)
+            {
+                var entry = project.FindApp(app.Target);
+                if (entry is null) continue;
+                entry.LastIntuneWin = file;
+                entry.LastBuildUtc = DateTime.UtcNow;
+                entry.LastBuildFingerprint = fingerprint;
+            }
+            if (results.Count > 0)
+            {
+                project.MarkDirty();
+                Save();
+            }
+            shell.SetStatus($"{form.ResultText} {root}");
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or IOException or UnauthorizedAccessException or NotSupportedException)
+        {
+            MessageBox.Show(shell.Window, ex.Message, "Create .intunewin", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+    }
+
+    public void OpenBuildFolders(bool output)
+    {
+        if (Session.Project is not { } project) return;
+        try
+        {
+            var folders = BuildFolders.Latest(project, output);
+            if (folders.Count == 0)
+            {
+                shell.SetStatus(output ? "Create an .intunewin file first." : "Generate scripts first.");
+                return;
+            }
+            foreach (var folder in folders)
+            {
+                using var process = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(folder) { UseShellExecute = true });
+                shell.SetStatus($"Opened {folder}");
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception or ArgumentException)
+        {
+            shell.SetStatus($"Could not open folder. {ex.Message}");
+        }
+    }
+
+    /// <summary>Opens the newest build folder (&lt;package&gt;.build\&lt;time&gt;), or the package folder when nothing was built.</summary>
+    public void OpenPackageFolder()
+    {
+        var project = Session.Project;
+        if (project?.FilePath is null)
+        {
+            MessageBox.Show(shell.Window, "Save the package first.", "Open package folder", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+        var folder = Path.GetDirectoryName(project.FilePath)!;
+        var builds = Path.Combine(folder, Path.GetFileNameWithoutExtension(project.FilePath) + ".build");
+        if (Directory.Exists(builds) && Directory.GetDirectories(builds).OrderDescending(StringComparer.Ordinal).FirstOrDefault() is { } newest)
+            folder = newest;
+        System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(folder) { UseShellExecute = true });
+    }
+
+    /// <summary>Upload to Intune: tenant (default = the customer's default tenant), apps and supersedence in <see cref="UploadForm"/>.</summary>
+    public void UploadExisting()
+    {
+        using var picker = new OpenFileDialog { Filter = "Win32 app (*.intunewin)|*.intunewin", Title = "Choose existing Win32 app" };
+        if (picker.ShowDialog(shell.Window) != DialogResult.OK) return;
+        try
+        {
+            var archive = Core.Upload.IntuneWinFile.Read(picker.FileName);
+            using var details = new ExistingInstallerForm(archive);
+            if (details.ShowDialog(shell.Window) != DialogResult.OK) return;
+            var customer = Session.CustomerName is { } name ? shell.Services.Customers.Find(name) : null;
+            using var form = new UploadForm(shell.Services, details.Project, customer?.DefaultTenantName, details.Installer);
+            form.ShowDialog(shell.Window);
+            if (form.Uploaded) shell.SetStatus($"Uploaded {details.Project.Name} from an existing archive.");
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or
+            System.Xml.XmlException or FormatException or OverflowException or InvalidOperationException)
+        {
+            MessageBox.Show(shell.Window, ex.Message, "Existing Win32 app", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+    }
+
+    public void UploadToIntune()
+    {
+        var project = Session.Project;
+        if (project is null) return;
+        if (project.FilePath is null && !SaveAs()) return;
+        var customer = project.CustomerName is { } name ? shell.Services.Customers.Find(name) : null;
+        using var form = new UploadForm(shell.Services, project, customer?.DefaultTenantName);
+        form.ShowDialog(shell.Window);
+        if (!form.Uploaded && !form.Changed) return;
+        Save();
+        if (!form.Uploaded)
+        {
+            shell.SetStatus("Assignments saved in the package.");
+            return;
+        }
+        shell.SetStatus($"Uploaded {project.Name} to Intune; app IDs saved in the package.");
+    }
+
+    /// <summary>One app, or (when allowed) all apps of a multi package. Null = cancelled.</summary>
+    internal IReadOnlyList<Win32AppDefinition>? ChooseApps(PackageProject project, string caption, bool allowAll)
+    {
+        var apps = project.GetWin32Apps();
+        if (apps.Count == 1) return apps;
+        var all = new TaskDialogButton($"All {apps.Count} apps");
+        var buttons = apps.ToDictionary(a => new TaskDialogButton($"{a.DisplayName}  ({a.Target.DisplayName(true)})"), a => a);
+        var page = new TaskDialogPage { Caption = caption, Heading = "Choose the app", Text = "Each Win32 app has its own scripts, source folder and .intunewin." };
+        if (allowAll) page.Buttons.Add(all);
+        foreach (var button in buttons.Keys) page.Buttons.Add(button);
+        page.Buttons.Add(TaskDialogButton.Cancel);
+        var answer = TaskDialog.ShowDialog(shell.Window, page);
+        if (allowAll && answer == all) return apps;
+        return buttons.TryGetValue(answer, out var chosen) ? [chosen] : null;
+    }
+
+    private static void Validate(PackageProject project, Win32AppDefinition app, bool installTest)
+    {
+        var error = project.Validate().FirstOrDefault(i => i.ComponentId is null && i.Severity == ValidationSeverity.Error);
+        if (error != null) throw new InvalidOperationException(error.Message);
+        foreach (var component in app.Components)
+        {
+            var problem = ScriptGenerator.Issues(component, installTest).FirstOrDefault(i => i.Severity == ValidationSeverity.Error);
+            if (problem != null) throw new InvalidOperationException($"{app.DisplayName} – {component.Title}: {problem.Message}");
+        }
+    }
+
+    private static string BuildRoot(PackageProject project) =>
+        Path.Combine(Path.GetDirectoryName(project.FilePath!)!, Path.GetFileNameWithoutExtension(project.FilePath) + ".build",
+            DateTime.Now.ToString("yyyyMMdd-HHmmss-fff", System.Globalization.CultureInfo.InvariantCulture));
+
+    private ScriptGenerator CreateGenerator(PackageProject project)
+    {
+        var customer = project.CustomerName is { } name ? shell.Services.Customers.Find(name) : null;
+        return new ScriptGenerator(customer?.SystemLogFolder) { UserLogFolder = customer?.UserLogFolder };
+    }
+
+    private bool _readingUninstall;
+
+    public async void FindUninstallStrings(ExeComponent? single = null)
+    {
+        if (_readingUninstall) return;
+        _readingUninstall = true;
+        try
+        {
+            shell.SetStatus("Reading installed apps…");
+            var snapshot = new UninstallSnapshot();
+            var entries = await Task.Run(() => UninstallSnapshot.Suggestions([], snapshot.ReadInstalled()));
+            if (shell.Window is Control { IsDisposed: true }) return;
+            shell.SetStatus($"Found {entries.Length} uninstall entries. Read warnings: {snapshot.Warnings.Count}.");
+            var project = Session.Project;
+            if (single != null && project?.Components.Contains(single) != true) return;
+            ExeComponent[] actions = single != null ? [single] : project?.Components.OfType<ExeComponent>().ToArray() ?? [];
+            using var dialog = new UninstallReviewForm(actions, entries, snapshot.Warnings.Count == 0, search: true);
+            if (dialog.ShowDialog(shell.Window) == DialogResult.OK && project != null &&
+                dialog.Target is { } exe && dialog.Suggestion is { } suggestion)
+            {
+                ApplyUninstall(project, exe, suggestion);
+                shell.SetStatus($"Updated uninstall settings for {exe.Title}. Save the package to keep the changes.");
+            }
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(shell.Window, ex.Message, "Find uninstall strings", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+        finally { _readingUninstall = false; }
+    }
+
+    private void ApplyUninstall(PackageProject project, ExeComponent exe, UninstallSuggestion suggestion)
+    {
+        suggestion.ApplyTo(exe);
+        project.MarkDirty();
+        UninstallUpdated?.Invoke(exe);
+    }
+
+    public async void TestPackage(bool uninstall, ExeComponent? single = null)
+    {
+        var project = Session.Project;
+        if (project is null) return;
+        try
+        {
+            var result = await GenerateAppAsync(project, uninstall, single);
+            if (result is null) return;
+            using var dialog = new PackageTestForm(result, uninstall, single != null);
+            dialog.UninstallFound += (exe, suggestion) => ApplyUninstall(project, exe, suggestion);
+            dialog.ShowDialog(shell.Window);
+            shell.SetStatus(dialog.ResultText ?? "Test closed without running.");
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(shell.Window, ex.Message, uninstall ? "Test uninstall" : "Test install",
+                MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+    }
+
+    public async void GenerateScripts()
+    {
+        var project = Session.Project;
+        if (project is null) return;
+        try
+        {
+            var result = await GenerateAppAsync(project);
+            if (result is null) return;
+            shell.SetStatus($"Scripts for {result.App.DisplayName} generated in {result.SourceFolder}");
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(shell.Window, ex.Message, "Generate scripts", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+    }
+
+    public void NewWithWizard()
+    {
+        if (!ConfirmDiscardChanges())
+            return;
+
+        using var wizard = new PackageWizardForm(shell.Services);
+        if (wizard.ShowDialog(shell.Window) != DialogResult.OK || wizard.Result is null)
+            return;
+
+        Session.SetProject(wizard.Result);
+        shell.SetStatus($"New package '{wizard.Result.FullName}' created. Configure each component in the package editor.");
+        ProjectOpened?.Invoke(this, EventArgs.Empty);
+    }
+
+    /// <summary>
+    /// Uses a finished download: adds the installer to an app of the open package or starts a new package with it.
+    /// Returns the new component, or null when nothing was added.
+    /// </summary>
+    public PackageComponent? UseDownload(string folder)
+    {
+        try
+        {
+            var download = DownloadedPackage.Read(folder);
+            if (download.Installers.Count == 0)
+                throw new InvalidDataException(download.Skipped.Count > 0
+                    ? string.Join("\n", download.Skipped)
+                    : "The download contains no MSI, EXE or MSIX installer.");
+            var installer = download.Installers.Count == 1 ? download.Installers[0]
+                : Choose("Choose the installer", "The download contains several installers.",
+                    download.Installers.Select(i => (i, i.FileName, (string?)null)));
+            if (installer is null) return null;
+
+            var project = Session.Project;
+            AppTarget? target = null;
+            if (project is not null)
+            {
+                var options = project.Targets.Where(t => project.CanAdd(installer.Kind, t))
+                    .Select(t => ((AppTarget?)t, $"Add to {project.AppName(t)}", (string?)t.DisplayName(true)))
+                    .Append((default(AppTarget), "New package", "Start a separate package with this installer"));
+                var chosen = Choose(installer.FileName, "Where do you want to use this installer?", options.Select(o => (Tuple.Create(o.Item1), o.Item2, o.Item3)));
+                if (chosen is null) return null;
+                target = chosen.Item1;
+            }
+            if (target is null)
+            {
+                var suggested = DownloadedPackage.SuggestedVariant(installer);
+                var variant = Choose("Choose the app type", $"New package for {installer.Manifest?.Name ?? installer.FileName}. You can change this later.",
+                    PackageProject.AllVariants.Where(v => ComponentCatalog.Get(installer.Kind).Supports(v.Context))
+                        .OrderByDescending(v => v == suggested)
+                        .Select(v => (Tuple.Create(v), v.DisplayName(true), v == suggested ? "Suggested for this installer" : null)));
+                if (variant is null || !ConfirmDiscardChanges()) return null;
+                target = variant.Item1;
+                project = DownloadedPackage.CreateProject(installer, variant.Item1, Session.CustomerName);
+            }
+
+            var component = download.AddTo(project!, installer, target.Value, ReadMsi);
+            if (!ReferenceEquals(project, Session.Project)) Session.SetProject(project);
+            var hint = component switch
+            {
+                ExeComponent { InstallArguments.Length: 0 } => " Enter the silent install parameters.",
+                ExeComponent => " Check the install parameters and test the EXE to find the uninstall command.",
+                _ => ""
+            };
+            var extra = component is MsixComponent ? 0 : download.Dependencies.Count;
+            shell.SetStatus($"Added {installer.FileName}.{hint}" +
+                (extra > 0 ? $" The download also has {extra} file(s) in Dependencies; add those separately if the app needs them." : ""));
+            return component;
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or InvalidOperationException or ArgumentException)
+        {
+            MessageBox.Show(shell.Window, ex.Message, "Use download", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return null;
+        }
+    }
+
+    private static (string, string) ReadMsi(string path)
+    {
+        try
+        {
+            var data = Views.Editors.MsiMetadata.Read(path);
+            return (data.Code, data.Version);
+        }
+        catch (System.ComponentModel.Win32Exception ex)
+        {
+            throw new InvalidDataException($"Cannot read {Path.GetFileName(path)}. {ex.Message}", ex);
+        }
+    }
+
+    private T? Choose<T>(string heading, string text, IEnumerable<(T Value, string Text, string? Description)> options) where T : class
+    {
+        var page = new TaskDialogPage { Caption = "IntunePrepTool", Heading = heading, Text = text, AllowCancel = true };
+        var buttons = new Dictionary<TaskDialogButton, T>();
+        foreach (var option in options)
+        {
+            var button = new TaskDialogCommandLinkButton(option.Text, option.Description);
+            buttons.Add(button, option.Value);
+            page.Buttons.Add(button);
+        }
+        page.Buttons.Add(TaskDialogButton.Cancel);
+        return buttons.GetValueOrDefault(TaskDialog.ShowDialog(shell.Window, page));
+    }
+
+    /// <summary>Copies a component to an app of the open package, with the source files that app needs.</summary>
+    public async Task<PackageComponent?> CopyComponentAsync(PackageComponent original, AppTarget target)
+    {
+        var project = Session.Project;
+        if (project is null || !project.Components.Contains(original)) return null;
+        try
+        {
+            var copy = ComponentCopy.Create(original, target);
+            var sources = ComponentCopy.RequiredSources(original, target);
+            if (sources.Count > 0)
+            {
+                if (project.SourceFolderFor(original.Target) is not { } from)
+                    throw new InvalidOperationException("The source folder of the original app is missing.");
+                if (project.FilePath is null && !SaveAs()) return null;
+                var to = project.SourceFolderFor(target) ?? PackageSources.DefaultFolder(project, target);
+                string[]? imported = null;
+                using var form = new ProgressForm("Copy component", $"Copying files to {project.AppName(target)}", async (progress, ct) =>
+                {
+                    imported = await Task.Run(() => PackageSources.ImportFiles(to, sources.Select(s => Path.Combine(from, s)).ToList(), ct, progress), ct);
+                    return "Files copied.";
+                });
+                await shell.RunBuildAsync(form);
+                if (!form.Succeeded || imported is null)
+                {
+                    shell.SetStatus(form.ResultText ?? "Copy stopped.");
+                    return null;
+                }
+                ComponentCopy.MapSources(copy, sources, imported);
+                project.SetSourceFolder(target, to);
+            }
+            project.InsertCopy(original, copy);
+            shell.SetStatus(original.Target == target
+                ? $"Copied {original.Title}. Change the copy as needed."
+                : $"Copied {original.Title} to {project.AppName(target)}. Review the paths and settings for that app.");
+            return copy;
+        }
+        catch (Exception ex) when (ex is IOException or InvalidOperationException or UnauthorizedAccessException or ArgumentException)
+        {
+            MessageBox.Show(shell.Window, ex.Message, "Copy component", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return null;
+        }
+    }
+
+    public void UpdateExisting()
+    {
+        if (!ConfirmDiscardChanges()) return;
+        using var picker = new OpenFileDialog
+        {
+            Title = "Select the package to update",
+            Filter = "IntunePrepTool package (*.iptpkg)|*.iptpkg",
+            InitialDirectory = Session.Project?.FilePath is { } path ? Path.GetDirectoryName(path) : DefaultFolder()
+        };
+        if (picker.ShowDialog(shell.Window) != DialogResult.OK) return;
+        try
+        {
+            using var dialog = new UpdatePackageForm(PackageProjectSerializer.Load(picker.FileName));
+            if (dialog.ShowDialog(shell.Window) != DialogResult.OK || dialog.Result is not { } project) return;
+            Session.SetProject(project);
+            if (!string.IsNullOrWhiteSpace(project.CustomerName)) Session.CustomerName = project.CustomerName;
+            AddRecent(project.FilePath!);
+            ProjectOpened?.Invoke(this, EventArgs.Empty);
+            shell.SetStatus($"Created {project.FullName}. Review the copied source files before building.");
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(shell.Window, ex.Message, "Update existing package", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+    }
+
+    public void Open()
+    {
+        if (!ConfirmDiscardChanges())
+            return;
+
+        using var dialog = new OpenFileDialog
+        {
+            Title = "Open package",
+            Filter = FileFilter,
+            InitialDirectory = DefaultFolder()
+        };
+
+        if (dialog.ShowDialog(shell.Window) == DialogResult.OK)
+            OpenFile(dialog.FileName, confirm: false);
+    }
+
+    public void OpenFile(string path, bool confirm = true)
+    {
+        if (confirm && !ConfirmDiscardChanges())
+            return;
+
+        try
+        {
+            var project = PackageProjectSerializer.Load(path);
+            Session.SetProject(project);
+            AddRecent(path);
+            if (!string.IsNullOrWhiteSpace(project.CustomerName))
+                Session.CustomerName = project.CustomerName;
+
+            shell.SetStatus($"Opened {path}");
+            ProjectOpened?.Invoke(this, EventArgs.Empty);
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or System.Text.Json.JsonException or UnauthorizedAccessException)
+        {
+            MessageBox.Show(shell.Window, $"The package could not be opened.\n\n{ex.Message}", "Open package",
+                MessageBoxButtons.OK, MessageBoxIcon.Warning);
+
+            if (ex is FileNotFoundException or DirectoryNotFoundException)
+            {
+                shell.Services.Settings.RecentPackages.Remove(path);
+                shell.Services.Settings.Save();
+            }
+        }
+    }
+
+    public bool Save()
+    {
+        var project = Session.Project;
+        if (project is null)
+            return false;
+
+        return string.IsNullOrEmpty(project.FilePath) ? SaveAs() : SaveTo(project, project.FilePath);
+    }
+
+    public bool SaveAs()
+    {
+        var project = Session.Project;
+        if (project is null)
+            return false;
+
+        using var dialog = new SaveFileDialog
+        {
+            Title = "Save package",
+            Filter = FileFilter,
+            DefaultExt = PackageProject.FileExtension,
+            AddExtension = true,
+            FileName = SafeFileName($"{project.Name} {project.Version}") + PackageProject.FileExtension,
+            InitialDirectory = string.IsNullOrEmpty(project.FilePath) ? DefaultFolder() : Path.GetDirectoryName(project.FilePath)
+        };
+
+        return dialog.ShowDialog(shell.Window) == DialogResult.OK && SaveTo(project, dialog.FileName);
+    }
+
+    public void Close()
+    {
+        if (ConfirmDiscardChanges())
+            Session.SetProject(null);
+    }
+
+    /// <summary>Returns false when the user cancels. Saves first when the user chooses Yes.</summary>
+    public bool ConfirmDiscardChanges()
+    {
+        var project = Session.Project;
+        if (project is null || !project.IsDirty)
+            return true;
+
+        var save = new TaskDialogButton("Save");
+        var discard = new TaskDialogButton("Don't save");
+        var page = new TaskDialogPage
+        {
+            Caption = "IntunePrepTool",
+            Heading = $"Save changes to {project.FullName}?",
+            Text = "Your changes will be lost if you don't save them.",
+            Icon = TaskDialogIcon.Warning,
+            Buttons = { save, discard, TaskDialogButton.Cancel },
+            DefaultButton = save
+        };
+
+        var answer = TaskDialog.ShowDialog(shell.Window, page);
+        if (answer == save) return Save();
+        return answer == discard;
+    }
+
+    private bool SaveTo(PackageProject project, string path)
+    {
+        try
+        {
+            PackageProjectSerializer.Save(project, path);
+            AddRecent(path);
+            shell.SetStatus($"Saved {path}");
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            MessageBox.Show(shell.Window, $"The package could not be saved.\n\n{ex.Message}", "Save package",
+                MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return false;
+        }
+    }
+
+    private void AddRecent(string path)
+    {
+        shell.Services.Settings.AddRecent(path);
+        shell.Services.Settings.Save();
+    }
+
+    /// <summary>The active customer's package folder (created when missing), otherwise Documents.</summary>
+    private string DefaultFolder()
+    {
+        var customer = Session.CustomerName is { } name ? shell.Services.Customers.Find(name) : null;
+        if (customer is not null && customer.PackageFolder.Length > 0)
+        {
+            try
+            {
+                customer.EnsureFolders();
+                return customer.PackageFolder;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+            {
+                // share offline or no access: fall back to Documents
+            }
+        }
+        return Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+    }
+
+    private static string SafeFileName(string name) =>
+        string.Concat(name.Select(c => Path.GetInvalidFileNameChars().Contains(c) ? '_' : c)).Trim();
+}

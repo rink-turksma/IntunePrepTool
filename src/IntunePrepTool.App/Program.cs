@@ -1,0 +1,36 @@
+using IntunePrepTool.App.Shell;
+using IntunePrepTool.App.UI;
+
+namespace IntunePrepTool.App;
+
+internal static class Program
+{
+    [STAThread]
+    private static void Main()
+    {
+        // Catch everything, also errors before the first window, and log them with the full stack trace.
+        Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+        Application.ThreadException += (_, e) => CrashReporter.Report(e.Exception, "UI thread");
+        AppDomain.CurrentDomain.UnhandledException += (_, e) => CrashReporter.Report(e.ExceptionObject as Exception, "Unhandled");
+        TaskScheduler.UnobservedTaskException += (_, e) =>
+        {
+            CrashReporter.Log(e.Exception, "Background task");
+            e.SetObserved();
+        };
+
+        try
+        {
+            ApplicationConfiguration.Initialize();
+
+            var services = AppServices.CreateDefault();
+            Theme.Apply(services.Settings.ThemeName);
+            ToolStripManager.Renderer = Theme.CreateMenuRenderer();
+
+            Application.Run(new MainForm(services));
+        }
+        catch (Exception ex)
+        {
+            CrashReporter.Report(ex, "Startup");
+        }
+    }
+}

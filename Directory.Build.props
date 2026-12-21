@@ -1,0 +1,33 @@
+<Project>
+  <PropertyGroup>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+
+  <!--
+    The one place for the version. Raise BuildNumber for every build you hand out, also for the final release:
+    Windows Installer does not install a file with a lower file version than the one it replaces.
+    Channel preview gives 2.0.0-preview.35, channel stable gives 2.0.0. Both have file version 2.0.0.35.
+  -->
+  <PropertyGroup>
+    <VersionPrefix>2.0.0</VersionPrefix>
+    <BuildNumber>35</BuildNumber>
+    <Channel Condition="'$(Channel)' == ''">preview</Channel>
+    <Version Condition="'$(Channel)' == 'preview'">$(VersionPrefix)-preview.$(BuildNumber)</Version>
+    <Version Condition="'$(Channel)' != 'preview'">$(VersionPrefix)</Version>
+    <AssemblyVersion>$(VersionPrefix).0</AssemblyVersion>
+    <FileVersion>$(VersionPrefix).$(BuildNumber)</FileVersion>
+    <InformationalVersion>$(Version)</InformationalVersion>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+  </PropertyGroup>
+
+  <PropertyGroup>
+    <Authors>Rink Turksma</Authors>
+    <Company>Rink Turksma</Company>
+    <Product>IntunePrepTool</Product>
+    <Copyright>Copyright © Rink Turksma</Copyright>
+    <!-- Allows building the Windows Forms project on non-Windows build agents (CI). -->
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+  </PropertyGroup>
+</Project>

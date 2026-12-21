@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <AssemblyName>IntunePrepTool</AssemblyName>
+    <RootNamespace>IntunePrepTool.App</RootNamespace>
+    <ApplicationIcon>Resources\IntunePrepTool.ico</ApplicationIcon>
+    <ApplicationHighDpiMode>SystemAware</ApplicationHighDpiMode>
+    <ApplicationVisualStyles>true</ApplicationVisualStyles>
+    <ApplicationUseCompatibleTextRendering>false</ApplicationUseCompatibleTextRendering>
+    <ApplicationDefaultFont>Segoe UI, 9pt</ApplicationDefaultFont>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="Resources\IntunePrepTool.ico" LogicalName="IntunePrepTool.ico" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Include="IntunePrepTool.App.UI.Dpi" Static="true" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\IntunePrepTool.Core\IntunePrepTool.Core.csproj" />
+  </ItemGroup>
+
+</Project>

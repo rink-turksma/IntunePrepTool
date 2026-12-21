@@ -1,0 +1,10 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/IntunePrepTool.App/IntunePrepTool.App.csproj" />
+    <Project Path="src/IntunePrepTool.Core/IntunePrepTool.Core.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/IntunePrepTool.Core.Tests/IntunePrepTool.Core.Tests.csproj" />
+    <Project Path="tests/IntunePrepTool.EditorSmoke/IntunePrepTool.EditorSmoke.csproj" />
+  </Folder>
+</Solution>

@@ -1,0 +1,60 @@
+<!--
+  Windows Installer package. Built by build\release.ps1, which passes the variables:
+    Channel      preview or stable
+    Version      file version, for example 2.0.0.35
+    ProductCode  new for every build
+    SourceDir    folder with IntunePrepTool.exe, LICENSE.txt and THIRD-PARTY-NOTICES.txt
+    IconFile     the .ico file
+
+  Preview: a separate product with its own folder, next to version 1.x.
+  Stable:  has the upgrade code of 1.x (read from IntunePrepTool-1.7.3.0.msi), so it replaces 1.x. It also removes a preview.
+  Never change these codes: Windows then sees a different product and keeps the old one installed.
+  User data in %USERPROFILE%\.IntunePrepTool and %LOCALAPPDATA%\IntunePrepTool stays after uninstall.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <?define PreviewUpgradeCode = "3C0E2B57-0C1D-4F0B-9B7E-6E5C1B7B2F20" ?>
+  <?if $(Channel) = "stable" ?>
+    <?define ProductName = "IntunePrepTool" ?>
+    <?define UpgradeCode = "77E05BCB-7A5D-42FE-A65E-D6A58173F92E" ?>
+  <?else?>
+    <?define ProductName = "IntunePrepTool Preview" ?>
+    <?define UpgradeCode = "$(PreviewUpgradeCode)" ?>
+  <?endif?>
+
+  <Package Name="$(ProductName)" Manufacturer="Rink Turksma" Version="$(Version)" ProductCode="$(ProductCode)" UpgradeCode="$(UpgradeCode)"
+           Language="1033" Scope="perMachine" InstallerVersion="500" Compressed="yes">
+    <SummaryInformation Description="$(ProductName) $(Version)" />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <!-- Windows Installer compares only the first three parts, so 2.0.0.35 and 2.0.0.36 count as the same version. -->
+    <MajorUpgrade AllowSameVersionUpgrades="yes"
+                  DowngradeErrorMessage="A newer version of $(ProductName) is already installed." />
+    <?if $(Channel) = "stable" ?>
+    <Upgrade Id="$(PreviewUpgradeCode)">
+      <UpgradeVersion Minimum="0.0.0" IncludeMinimum="yes" OnlyDetect="no" Property="PREVIEWFOUND" />
+    </Upgrade>
+    <?endif?>
+
+    <Launch Condition="Installed OR VersionNT64 &gt;= 603" Message="IntunePrepTool needs 64-bit Windows 10 or later." />
+
+    <Icon Id="AppIcon.ico" SourceFile="$(IconFile)" />
+    <Property Id="ARPPRODUCTICON" Value="AppIcon.ico" />
+    <Property Id="ARPURLINFOABOUT" Value="https://intunepreptool.com" />
+    <Property Id="ARPHELPLINK" Value="https://github.com/rink-turksma/IntunePrepTool/issues" />
+    <Property Id="ARPNOMODIFY" Value="1" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="$(ProductName)">
+        <Component Id="App">
+          <File Id="AppExe" Source="$(SourceDir)\IntunePrepTool.exe" KeyPath="yes">
+            <Shortcut Id="StartMenu" Directory="ProgramMenuFolder" Name="$(ProductName)" Description="Create Intune Win32 packages"
+                      WorkingDirectory="INSTALLFOLDER" Icon="AppIcon.ico" Advertise="yes" />
+          </File>
+        </Component>
+        <Component Id="License"><File Source="$(SourceDir)\LICENSE.txt" /></Component>
+        <Component Id="Notices"><File Source="$(SourceDir)\THIRD-PARTY-NOTICES.txt" /></Component>
+      </Directory>
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder" />
+  </Package>
+</Wix>

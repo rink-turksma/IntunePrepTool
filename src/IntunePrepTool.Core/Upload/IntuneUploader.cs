@@ -1,0 +1,668 @@
+using System.Net.Http.Headers;
+using System.Text;
+using System.Text.Json.Nodes;
+using IntunePrepTool.Core.Packaging;
+using IntunePrepTool.Core.Tenants;
+
+namespace IntunePrepTool.Core.Upload;
+
+/// <summary>A Win32 app that already exists in the tenant (for supersedence).</summary>
+public sealed record TenantApp(string Id, string DisplayName, string? Version, string? Publisher)
+{
+    public override string ToString() => string.IsNullOrWhiteSpace(Version) ? DisplayName : $"{DisplayName} {Version}";
+}
+
+/// <summary>An existing app the new app supersedes. Replace = Intune uninstalls the old app first; otherwise it updates.</summary>
+public sealed record Supersedence(string AppId, string DisplayName, bool Replace);
+
+/// <summary>Session-only metadata for an existing external archive.</summary>
+public sealed record ExternalInstaller(string File, string Detection, string Install, string Uninstall)
+{
+    public void Validate()
+    {
+        if (!System.IO.File.Exists(File) || !File.EndsWith(".intunewin", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("Choose an existing .intunewin file.");
+        if (!System.IO.File.Exists(Detection) || !Detection.EndsWith(".ps1", StringComparison.OrdinalIgnoreCase)
+            || string.IsNullOrWhiteSpace(System.IO.File.ReadAllText(Detection)))
+            throw new InvalidOperationException("Choose a non-empty PowerShell detection script.");
+        if (string.IsNullOrWhiteSpace(Install) || string.IsNullOrWhiteSpace(Uninstall))
+            throw new InvalidOperationException("Enter both install and uninstall commands.");
+    }
+}
+
+/// <summary>One Win32 app to upload: the built .intunewin, its detection script and the apps it supersedes.</summary>
+public sealed record AppUpload(Win32AppDefinition App, string IntuneWinPath, string DetectionScriptPath, IReadOnlyList<Supersedence> Supersedes)
+{
+    /// <summary>Assignments to set after the upload (from the package, for the chosen tenant).</summary>
+    public IReadOnlyList<AppAssignment> Assignments { get; init; } = [];
+}
+
+/// <summary>Result per uploaded app.</summary>
+/// <summary>Outcome of a step after the upload (relationships, assignments), checked by reading it back from Intune.</summary>
+public sealed record StepResult(bool Success, IReadOnlyList<string> Lines, string? Error = null);
+
+/// <summary>Result per uploaded app. <see cref="Relationships"/> is null when the app has no dependencies or supersedence.</summary>
+public sealed record UploadedApp(AppTarget Target, string AppId, string DisplayName)
+{
+    public StepResult? Relationships { get; init; }
+
+    /// <summary>Null when no assignments were configured for this tenant.</summary>
+    public StepResult? Assignments { get; init; }
+}
+
+/// <summary>
+/// Uploads Win32 apps to Intune with Microsoft Graph (app-only token of the tenant's certificate):
+/// create the win32LobApp, upload the encrypted content to Azure Storage in blocks, commit it with the
+/// encryption info from Detection.xml, set the committed content version, and finally set dependencies
+/// (in install order) and supersedence with updateRelationships.
+/// </summary>
+public sealed class IntuneUploader(HttpClient http, string accessToken)
+{
+    /// <summary>
+    /// Block size. Small blocks spread a file over more parallel connections (a slow connection then holds up less),
+    /// and a failed block costs little to send again.
+    /// </summary>
+    private const int MaxChunkSize = 2 * 1024 * 1024;
+    private readonly GraphApi _graph = new(http, accessToken, GraphApi.BetaUrl);
+
+    /// <summary>Poll interval while Intune prepares the storage URI or processes the commit (tests use 0).</summary>
+    public TimeSpan PollInterval { get; init; } = TimeSpan.FromSeconds(3);
+
+    /// <summary>
+    /// Longest wait per Intune processing stage. The storage address is usually ready within seconds, but the
+    /// Intune service queue can take minutes; the commit of a large file can take longer.
+    /// </summary>
+    public TimeSpan StageTimeout { get; init; } = TimeSpan.FromMinutes(15);
+
+    /// <summary>
+    /// A block is aborted and retried when no bytes have been sent and no answer came for this long.
+    /// A slow line keeps going as long as data flows; a blocked connection fails instead of waiting forever.
+    /// </summary>
+    public TimeSpan StallTimeout { get; init; } = TimeSpan.FromSeconds(90);
+
+    /// <summary>
+    /// After the last byte of a block is handed to the network, the data can still be in the OS send buffer
+    /// (Windows grows it automatically). Azure answers when everything arrived, so the answer may take this long.
+    /// </summary>
+    public TimeSpan ResponseTimeout { get; init; } = TimeSpan.FromMinutes(5);
+
+    /// <summary>Attempts per block.</summary>
+    public int BlockAttempts { get; init; } = 5;
+
+    /// <summary>The SAS address is valid for a limited time; renew it when the upload takes longer than this.</summary>
+    public TimeSpan RenewAfter { get; init; } = TimeSpan.FromMinutes(7);
+
+    /// <summary>detection.ps1 of the same build: &lt;build&gt;\&lt;app&gt;\output\install.intunewin → &lt;build&gt;\&lt;app&gt;\source\detection.ps1.</summary>
+    public static string DetectionScriptFor(string intuneWin) =>
+        Path.Combine(Path.GetDirectoryName(Path.GetDirectoryName(intuneWin)!)!, "source", "detection.ps1");
+
+    /// <summary>
+    /// Upload list for the chosen apps in install order, from the last Create .intunewin.
+    /// Throws when an app has not been built (or its files are gone).
+    /// </summary>
+    public static IReadOnlyList<AppUpload> Plan(PackageProject project, IEnumerable<AppTarget> targets,
+        IReadOnlyDictionary<AppTarget, IReadOnlyList<Supersedence>>? supersedes = null, string? tenantName = null,
+        ExternalInstaller? external = null, CancellationToken cancellationToken = default)
+    {
+        var chosen = targets.ToHashSet();
+        var uploads = new List<AppUpload>();
+        foreach (var app in project.GetWin32Apps().Where(a => chosen.Contains(a.Target)))
+        {
+            var entry = project.FindApp(app.Target);
+            var file = entry?.LastIntuneWin;
+            if (string.IsNullOrWhiteSpace(file) || !File.Exists(file))
+                throw new InvalidOperationException($"{app.DisplayName} has no .intunewin yet. Use Create .intunewin first.");
+            if (external != null)
+            {
+                if (chosen.Count != 1 || !string.Equals(file, external.File, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidOperationException("Select only the external app matching this archive.");
+                external.Validate();
+            }
+            var detection = external?.Detection ?? DetectionScriptFor(file);
+            if (!File.Exists(detection))
+                throw new InvalidOperationException($"The detection script of {app.DisplayName} is missing ({detection}). Create the .intunewin again.");
+            if (external == null && entry?.LastBuildFingerprint is { } saved)
+            {
+                var inputs = Building.BuildFingerprint.Inputs(project, app, cancellationToken);
+                if (saved != Building.BuildFingerprint.Complete(inputs, file, detection))
+                    throw new InvalidOperationException($"{app.DisplayName} has changed since its last build. Use Create .intunewin again before uploading.");
+            }
+            var definition = external == null ? app : app with
+            {
+                ExternalInstallCommand = external.Install,
+                ExternalUninstallCommand = external.Uninstall
+            };
+            uploads.Add(new AppUpload(definition, file, detection,
+                supersedes is not null && supersedes.TryGetValue(app.Target, out var list) ? list : [])
+            {
+                Assignments = tenantName is not null && entry!.Assignments.TryGetValue(tenantName, out var assignments)
+                    ? assignments.Select(a => a.Clone()).ToList()
+                    : []
+            });
+        }
+        return uploads;
+    }
+
+    /// <summary>All Win32 apps in the tenant, sorted by name (for choosing supersedence).</summary>
+    public async Task<IReadOnlyList<TenantApp>> ListWin32AppsAsync(CancellationToken ct)
+    {
+        var apps = new List<TenantApp>();
+        // No $select: displayVersion only exists on the derived win32LobApp type, and $select on the
+        // mobileApps collection is validated against the base type (400 "Could not find a property").
+        string? next = "deviceAppManagement/mobileApps?$filter=isof('microsoft.graph.win32LobApp')";
+        while (next is not null)
+        {
+            var page = await _graph.GetAsync(next, ct).ConfigureAwait(false);
+            foreach (var app in page["value"]?.AsArray() ?? [])
+            {
+                if (app?["id"]?.GetValue<string>() is not { } id) continue;
+                apps.Add(new TenantApp(id, app["displayName"]?.GetValue<string>() ?? id,
+                    app["displayVersion"]?.GetValue<string>(), app["publisher"]?.GetValue<string>()));
+            }
+            next = page["@odata.nextLink"]?.GetValue<string>();
+        }
+        return apps.OrderBy(a => a.DisplayName, StringComparer.CurrentCultureIgnoreCase).ThenBy(a => a.Version).ToList();
+    }
+
+    /// <param name="existingIds">App IDs of earlier uploads to this tenant, for dependencies on apps not uploaded now.</param>
+    public async Task<IReadOnlyList<UploadedApp>> UploadAsync(PackageProject project, IReadOnlyList<AppUpload> uploads, string? privacyUrl,
+        IReadOnlyDictionary<AppTarget, string> existingIds, IProgress<string>? progress, CancellationToken ct)
+    {
+        var results = new List<UploadedApp>();
+        var ids = new Dictionary<AppTarget, string>(existingIds);
+        foreach (var upload in uploads)
+        {
+            ct.ThrowIfCancellationRequested();
+            progress?.Report($"── {upload.App.DisplayName} ({upload.App.Target.DisplayName(true)})");
+            var id = await UploadAppAsync(project, upload, privacyUrl, progress, ct).ConfigureAwait(false);
+            ids[upload.App.Target] = id;
+            results.Add(new UploadedApp(upload.App.Target, id, upload.App.DisplayName));
+        }
+
+        // Relationships last: every dependency target must exist first. updateRelationships replaces the
+        // relationships of the app, so dependencies and supersedence go in one call. A failure here does not
+        // undo the upload: the app is in Intune, only the relationship result is reported.
+        for (var i = 0; i < uploads.Count; i++)
+        {
+            var upload = uploads[i];
+            var appId = ids[upload.App.Target];
+            var relationships = new JsonArray();
+            var wanted = new List<(string TargetId, string Text)>();
+            var skipped = new List<string>();
+            foreach (var dependency in upload.App.DependsOn)
+            {
+                if (ids.TryGetValue(dependency, out var dependencyId))
+                {
+                    relationships.Add(new JsonObject
+                    {
+                        ["@odata.type"] = "#microsoft.graph.mobileAppDependency",
+                        ["targetId"] = dependencyId,
+                        ["dependencyType"] = "autoInstall"
+                    });
+                    wanted.Add((dependencyId, $"Dependency: {project.AppName(dependency)} (auto install)"));
+                }
+                else
+                {
+                    skipped.Add($"Dependency on {dependency.DisplayName(true)} skipped: that app is not in this tenant yet. Upload it and then this app again.");
+                }
+            }
+            foreach (var old in upload.Supersedes)
+            {
+                relationships.Add(new JsonObject
+                {
+                    ["@odata.type"] = "#microsoft.graph.mobileAppSupersedence",
+                    ["targetId"] = old.AppId,
+                    ["supersedenceType"] = old.Replace ? "replace" : "update"
+                });
+                wanted.Add((old.AppId, $"Supersedes: {old.DisplayName} ({(old.Replace ? "replace" : "update")})"));
+            }
+            foreach (var line in skipped) progress?.Report(line);
+            if (relationships.Count == 0)
+            {
+                if (skipped.Count > 0) results[i] = results[i] with { Relationships = new StepResult(false, skipped, "Not all dependencies could be set.") };
+                continue;
+            }
+
+            progress?.Report($"Setting {relationships.Count} relationship(s) for {upload.App.DisplayName}…");
+            try
+            {
+                await _graph.PostAsync($"deviceAppManagement/mobileApps/{appId}/updateRelationships",
+                    new JsonObject { ["relationships"] = relationships }, ct).ConfigureAwait(false);
+                // Read back: the call can succeed while Intune drops a relationship it does not accept.
+                var actual = await _graph.GetAsync($"deviceAppManagement/mobileApps/{appId}/relationships", ct).ConfigureAwait(false);
+                var present = (actual["value"]?.AsArray() ?? [])
+                    .Select(r => r?["targetId"]?.GetValue<string>())
+                    .Where(id => id is not null)
+                    .ToHashSet(StringComparer.OrdinalIgnoreCase);
+                var lines = wanted.Select(w => (present.Contains(w.TargetId) ? "OK      " : "MISSING ") + w.Text).Concat(skipped).ToList();
+                var ok = skipped.Count == 0 && wanted.All(w => present.Contains(w.TargetId));
+                foreach (var line in lines) progress?.Report(line);
+                progress?.Report(ok
+                    ? $"Relationships of {upload.App.DisplayName} set and confirmed."
+                    : $"Relationships of {upload.App.DisplayName} are not complete; check the app in Intune → Properties.");
+                results[i] = results[i] with { Relationships = new StepResult(ok, lines, ok ? null : "Intune did not keep every relationship.") };
+            }
+            catch (Exception ex) when (ex is GraphException or HttpRequestException or InvalidDataException)
+            {
+                progress?.Report($"Setting the relationships of {upload.App.DisplayName} failed: {ex.Message}");
+                results[i] = results[i] with
+                {
+                    Relationships = new StepResult(false, wanted.Select(w => "FAILED  " + w.Text).Concat(skipped).ToList(), ex.Message)
+                };
+            }
+        }
+        // Assignments last, once the app (and its relationships) exist.
+        var directory = new IntuneDirectory(http, accessToken);
+        for (var i = 0; i < uploads.Count; i++)
+        {
+            if (uploads[i].Assignments.Count == 0) continue;
+            progress?.Report($"Assignments of {uploads[i].App.DisplayName}:");
+            var result = await directory.AssignAsync(results[i].AppId, uploads[i].Assignments, progress, ct).ConfigureAwait(false);
+            progress?.Report(result.Success
+                ? $"Assignments of {uploads[i].App.DisplayName} set and confirmed."
+                : $"Assignments of {uploads[i].App.DisplayName} are not complete: {result.Error}");
+            results[i] = results[i] with { Assignments = result };
+        }
+        return results;
+    }
+
+    private async Task<string> UploadAppAsync(PackageProject project, AppUpload upload, string? privacyUrl, IProgress<string>? progress, CancellationToken ct)
+    {
+        var timer = System.Diagnostics.Stopwatch.StartNew();
+        var package = IntuneWinFile.Read(upload.IntuneWinPath);
+        var detection = await File.ReadAllBytesAsync(upload.DetectionScriptPath, ct).ConfigureAwait(false);
+
+        // Validate and extract before creating a remote object. A bad archive must not leave a draft.
+        var content = package.ExtractContent();
+        try
+        {
+            return await PublishAsync(project, upload, privacyUrl, progress, package, detection, content, timer, ct).ConfigureAwait(false);
+        }
+        finally { File.Delete(content); }
+    }
+
+    private async Task<string> PublishAsync(PackageProject project, AppUpload upload, string? privacyUrl,
+        IProgress<string>? progress, IntuneWinFile package, byte[] detection, string content,
+        System.Diagnostics.Stopwatch timer, CancellationToken ct)
+    {
+        progress?.Report("Creating the Win32 app…");
+        var app = await _graph.PostAsync("deviceAppManagement/mobileApps", AppBody(project, upload.App, package, detection, privacyUrl), ct).ConfigureAwait(false);
+        var appId = Value(app, "id");
+        var basePath = $"deviceAppManagement/mobileApps/{appId}/microsoft.graph.win32LobApp/contentVersions";
+        progress?.Report($"Created the Win32 app (app ID {appId}).");
+        var completed = false;
+        try
+        {
+            var version = await _graph.PostAsync(basePath, [], ct).ConfigureAwait(false);
+            var versionId = Value(version, "id");
+            var encryptedSize = new FileInfo(content).Length;
+            var file = await _graph.PostAsync($"{basePath}/{versionId}/files", new JsonObject
+            {
+                ["@odata.type"] = "#microsoft.graph.mobileAppContentFile",
+                ["name"] = package.ContentFileName,
+                ["size"] = package.UnencryptedSize,
+                ["sizeEncrypted"] = encryptedSize,
+                ["manifest"] = null,
+                ["isDependency"] = false
+            }, ct).ConfigureAwait(false);
+            var filePath = $"{basePath}/{versionId}/files/{Value(file, "id")}";
+
+            progress?.Report($"Content file registered ({encryptedSize / 1048576.0:N1} MB encrypted). Waiting for the Azure Storage upload address…");
+            var ready = await WaitForStateAsync(filePath, "azureStorageUriRequest", progress, ct).ConfigureAwait(false);
+            var storageUri = Value(ready, "azureStorageUri");
+            var prepared = timer.Elapsed;
+            progress?.Report("Azure Storage address received.");
+
+            await UploadBlocksAsync(filePath, storageUri, content, encryptedSize, progress, ct).ConfigureAwait(false);
+
+            var transferred = timer.Elapsed;
+            progress?.Report("Committing the content…");
+            var e = package.Encryption;
+            await _graph.PostAsync($"{filePath}/commit", new JsonObject
+            {
+                ["fileEncryptionInfo"] = new JsonObject
+                {
+                    ["encryptionKey"] = e.EncryptionKey,
+                    ["macKey"] = e.MacKey,
+                    ["initializationVector"] = e.InitializationVector,
+                    ["mac"] = e.Mac,
+                    ["profileIdentifier"] = e.ProfileIdentifier,
+                    ["fileDigest"] = e.FileDigest,
+                    ["fileDigestAlgorithm"] = e.FileDigestAlgorithm
+                }
+            }, ct).ConfigureAwait(false);
+            await WaitForStateAsync(filePath, "commitFile", progress, ct).ConfigureAwait(false);
+
+            await _graph.PatchAsync($"deviceAppManagement/mobileApps/{appId}", new JsonObject
+            {
+                ["@odata.type"] = "#microsoft.graph.win32LobApp",
+                ["committedContentVersion"] = versionId
+            }, ct).ConfigureAwait(false);
+            completed = true;
+            var elapsed = timer.Elapsed;
+            progress?.Report($"Uploaded {upload.App.DisplayName} (app ID {appId}).");
+            progress?.Report($"Upload time: {elapsed.TotalSeconds:F2} s total · preparation {prepared.TotalSeconds:F2} s · Azure transfer {(transferred-prepared).TotalSeconds:F2} s · Intune commit {(elapsed-transferred).TotalSeconds:F2} s.");
+            return appId;
+        }
+        finally
+        {
+            if (!completed)
+            {
+                // Don't leave an app without content in the tenant: it shows as a broken app in Intune.
+                try
+                {
+                    await _graph.DeleteAsync($"deviceAppManagement/mobileApps/{appId}", CancellationToken.None).ConfigureAwait(false);
+                    progress?.Report($"Removed the incomplete app {appId} from Intune.");
+                }
+                catch (Exception ex) when (ex is GraphException or HttpRequestException or TaskCanceledException)
+                {
+                    progress?.Report($"The incomplete app {appId} could not be removed ({ex.Message}). Delete it in Intune → Apps → Windows.");
+                }
+            }
+        }
+    }
+
+    internal static JsonObject AppBody(PackageProject project, Win32AppDefinition app, IntuneWinFile package, byte[] detection, string? privacyUrl)
+    {
+        var body = new JsonObject
+        {
+            ["@odata.type"] = "#microsoft.graph.win32LobApp",
+            ["displayName"] = app.DisplayName,
+            ["description"] = string.IsNullOrWhiteSpace(app.CompanyPortalDescription) ? app.DisplayName : app.CompanyPortalDescription,
+            ["publisher"] = string.IsNullOrWhiteSpace(project.Publisher) ? "Unknown" : project.Publisher,
+            ["displayVersion"] = app.Version,
+            ["isFeatured"] = false,
+            ["notes"] = "Created with IntunePrepTool 2.0",
+            ["fileName"] = Path.GetFileName(package.Path),
+            ["setupFilePath"] = package.SetupFile,
+            ["installCommandLine"] = app.InstallCommand,
+            ["uninstallCommandLine"] = app.UninstallCommand,
+            ["applicableArchitectures"] = app.Architecture == PackageArchitecture.X64 ? "x64" : "x86,x64",
+            ["minimumSupportedOperatingSystem"] = new JsonObject { ["v10_1607"] = true },
+            ["installExperience"] = new JsonObject
+            {
+                ["runAsAccount"] = app.Context == InstallContext.System ? "system" : "user",
+                ["deviceRestartBehavior"] = app.RestartBehavior.GraphValue(),
+                ["maxRunTimeInMinutes"] = 60
+            },
+            ["returnCodes"] = new JsonArray(
+                ReturnCode(0, "success"), ReturnCode(1707, "success"), ReturnCode(3010, "softReboot"),
+                ReturnCode(1641, "hardReboot"), ReturnCode(1618, "retry")),
+            ["rules"] = new JsonArray(new JsonObject
+            {
+                ["@odata.type"] = "#microsoft.graph.win32LobAppPowerShellScriptRule",
+                ["ruleType"] = "detection",
+                ["enforceSignatureCheck"] = false,
+                ["runAs32Bit"] = app.RunDetectionAs32Bit,
+                ["scriptContent"] = Convert.ToBase64String(detection),
+                ["operationType"] = "notConfigured",
+                ["operator"] = "notConfigured"
+            })
+        };
+        if (!string.IsNullOrWhiteSpace(privacyUrl)) body["privacyInformationUrl"] = privacyUrl;
+        if (project.CompanyPortalLogoPng is { Length: > 0 } logo)
+            body["largeIcon"] = new JsonObject { ["type"] = "image/png", ["value"] = Convert.ToBase64String(logo) };
+        return body;
+    }
+
+    private static JsonObject ReturnCode(int code, string type) => new() { ["returnCode"] = code, ["type"] = type };
+
+    /// <summary>
+    /// Polls the content file until uploadState is &lt;prefix&gt;Success; fails on &lt;prefix&gt;Failed, a timed-out state or
+    /// <see cref="StageTimeout"/>. Every state change is logged, and while waiting a line every 15 seconds.
+    /// </summary>
+    private async Task<JsonObject> WaitForStateAsync(string filePath, string prefix, IProgress<string>? progress, CancellationToken ct)
+    {
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        var lastState = string.Empty;
+        var lastReport = TimeSpan.Zero;
+        var poll = 0;
+        while (true)
+        {
+            var file = await _graph.GetAsync(filePath, ct).ConfigureAwait(false);
+            var state = file["uploadState"]?.GetValue<string>() ?? "(no state)";
+            if (state.Equals(prefix + "Success", StringComparison.OrdinalIgnoreCase)) return file;
+            if (state.EndsWith("Failed", StringComparison.OrdinalIgnoreCase) || state.EndsWith("TimedOut", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException($"Intune reported '{state}' for the app content after {watch.Elapsed.TotalSeconds:N0} s.");
+            if (state != lastState || watch.Elapsed - lastReport >= TimeSpan.FromSeconds(15))
+            {
+                progress?.Report($"Intune state: {state} ({watch.Elapsed.TotalSeconds:N0} s)");
+                lastState = state;
+                lastReport = watch.Elapsed;
+            }
+            if (watch.Elapsed >= StageTimeout)
+                throw new TimeoutException($"Intune stayed in '{state}' for {StageTimeout.TotalMinutes:N0} minutes ({prefix}). Try the upload again later.");
+            var delay = TimeSpan.FromSeconds(++poll);
+            await Task.Delay(delay < PollInterval ? delay : PollInterval, ct).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>Blocks sent at the same time. One TCP connection to a distant storage account is limited by its round trip.</summary>
+    public int ParallelBlocks { get; init; } = 24;
+
+    // Balance the final wave as well. A small remainder otherwise leaves one connection doing most of the work.
+    internal static (int Count, int Size) BlockLayout(long size, int parallel)
+    {
+        var maxParallel = Math.Clamp(parallel, 1, 32);
+        var minimum = Math.Max(1, (size + MaxChunkSize - 1) / MaxChunkSize);
+        var useful = Math.Max(1, size / (256 * 1024));
+        var waves = (minimum + maxParallel - 1) / maxParallel;
+        var count = checked((int)Math.Min(useful, waves * maxParallel));
+        return (count, (int)Math.Max(1, (size + count - 1) / count));
+    }
+
+    /// <summary>
+    /// Azure Storage block blob upload with the SAS URI: Put Block per chunk (several in parallel, each with
+    /// stall detection and retries), then Put Block List in order. Progress for the whole file every 2 seconds.
+    /// </summary>
+    private async Task UploadBlocksAsync(string filePath, string storageUri, string file, long size, IProgress<string>? progress, CancellationToken ct)
+    {
+        var (total, chunkSize) = BlockLayout(size, ParallelBlocks);
+        var host = new Uri(storageUri).Host;
+        var uri = storageUri;
+        var uriAge = System.Diagnostics.Stopwatch.StartNew();
+        using var renewLock = new SemaphoreSlim(1, 1);
+        var blockIds = Enumerable.Range(0, total).Select(i => Convert.ToBase64String(Encoding.ASCII.GetBytes(i.ToString("000000")))).ToArray();
+        var parallel = Math.Clamp(ParallelBlocks, 1, Math.Min(32, total));
+        progress?.Report($"Uploading {size / 1048576.0:N1} MB to Azure Storage ({host}) in {total} block(s), {parallel} at a time…");
+
+        var counter = new UploadCounter();
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        using var reporterStop = new CancellationTokenSource();
+        var reporter = Task.Run(async () =>
+        {
+            try
+            {
+                while (true)
+                {
+                    await Task.Delay(TimeSpan.FromSeconds(2), reporterStop.Token).ConfigureAwait(false);
+                    var sent = counter.Total;
+                    var confirmed = counter.Confirmed;
+                    progress?.Report($"{sent / 1048576.0:N1} of {size / 1048576.0:N1} MB sent, {confirmed / 1048576.0:N1} MB confirmed by Azure " +
+                                     $"({counter.Done}/{total} blocks, {confirmed / 1024.0 / Math.Max(0.1, watch.Elapsed.TotalSeconds):N0} KB/s confirmed)");
+                }
+            }
+            catch (OperationCanceledException) { }
+        });
+
+        using var handle = File.OpenHandle(file, FileMode.Open, FileAccess.Read, FileShare.Read, FileOptions.Asynchronous);
+        try
+        {
+            await Parallel.ForEachAsync(Enumerable.Range(0, total), new ParallelOptions { MaxDegreeOfParallelism = parallel, CancellationToken = ct },
+                async (index, token) =>
+                {
+                    var offset = (long)index * chunkSize;
+                    var length = (int)Math.Min(chunkSize, size - offset);
+                    var buffer = new byte[length];
+                    var read = 0;
+                    while (read < length)
+                    {
+                        var n = await RandomAccess.ReadAsync(handle, buffer.AsMemory(read), offset + read, token).ConfigureAwait(false);
+                        if (n == 0) throw new IOException("The encrypted content ended early.");
+                        read += n;
+                    }
+
+                    if (uriAge.Elapsed >= RenewAfter)
+                    {
+                        await renewLock.WaitAsync(token).ConfigureAwait(false);
+                        try
+                        {
+                            if (uriAge.Elapsed >= RenewAfter)
+                            {
+                                progress?.Report("Renewing the Azure Storage address…");
+                                await _graph.PostAsync($"{filePath}/renewUpload", [], token).ConfigureAwait(false);
+                                Volatile.Write(ref uri, Value(await WaitForStateAsync(filePath, "azureStorageUriRenewal", progress, token).ConfigureAwait(false), "azureStorageUri"));
+                                uriAge.Restart();
+                            }
+                        }
+                        finally { renewLock.Release(); }
+                    }
+
+                    await PutBlockAsync(Volatile.Read(ref uri), host, blockIds[index], index, total, buffer, counter, progress, token).ConfigureAwait(false);
+                    Interlocked.Increment(ref counter.Done);
+                    counter.Confirm(length);
+                }).ConfigureAwait(false);
+        }
+        finally
+        {
+            reporterStop.Cancel();
+            await reporter.ConfigureAwait(false);
+        }
+        progress?.Report($"All {total} block(s) sent in {watch.Elapsed.TotalSeconds:N0} s ({size / 1024.0 / Math.Max(0.1, watch.Elapsed.TotalSeconds):N0} KB/s).");
+
+        var list = new StringBuilder("<?xml version=\"1.0\" encoding=\"utf-8\"?><BlockList>");
+        foreach (var block in blockIds) list.Append("<Latest>").Append(block).Append("</Latest>");
+        list.Append("</BlockList>");
+        using var commit = new HttpRequestMessage(HttpMethod.Put, $"{Volatile.Read(ref uri)}&comp=blocklist")
+        {
+            Content = new StringContent(list.ToString(), Encoding.UTF8, "application/xml")
+        };
+        using var result = await http.SendAsync(commit, ct).ConfigureAwait(false);
+        if (!result.IsSuccessStatusCode)
+            throw new InvalidOperationException($"Azure Storage refused the block list: {(int)result.StatusCode} {result.ReasonPhrase}");
+    }
+
+    private sealed class UploadCounter
+    {
+        private long _total;
+        public int Done;
+        public long Total => Interlocked.Read(ref _total);
+        public void Add(long bytes) => Interlocked.Add(ref _total, bytes);
+        private long _confirmed;
+        public long Confirmed => Interlocked.Read(ref _confirmed);
+        public void Confirm(long bytes) => Interlocked.Add(ref _confirmed, bytes);
+    }
+
+    private async Task PutBlockAsync(string uri, string host, string blockId, int index, int total, byte[] buffer,
+        UploadCounter counter, IProgress<string>? progress, CancellationToken ct)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            using var stall = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            var content = new ProgressContent(buffer, counter);
+            using var watchdog = StartWatchdog(content, stall);
+            try
+            {
+                using var request = new HttpRequestMessage(HttpMethod.Put, $"{uri}&comp=block&blockid={Uri.EscapeDataString(blockId)}")
+                {
+                    Content = content,
+                    Version = System.Net.HttpVersion.Version11
+                };
+                request.Headers.ExpectContinue = false;
+                using var response = await http.SendAsync(request, stall.Token).ConfigureAwait(false);
+                if (response.IsSuccessStatusCode) return;
+                var status = (int)response.StatusCode;
+                var reason = $"HTTP {status} {response.ReasonPhrase}";
+                if (attempt >= BlockAttempts || status is not (408 or 429 or >= 500 and < 600))
+                    throw new InvalidOperationException($"Azure Storage refused block {index + 1}/{total}: {reason}");
+                counter.Add(-content.Sent);
+                var retry = response.Headers.RetryAfter;
+                var delay = retry?.Delta ?? (retry?.Date - DateTimeOffset.UtcNow)
+                    ?? TimeSpan.FromSeconds(Math.Min(10, attempt * 2));
+                progress?.Report($"Block {index + 1}/{total} failed ({reason}), retrying ({attempt + 1}/{BlockAttempts})…");
+                if (delay > TimeSpan.Zero) await Task.Delay(delay, ct).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (!ct.IsCancellationRequested && ex is HttpRequestException or TaskCanceledException)
+            {
+                counter.Add(-content.Sent);
+                var reason = ex is not TaskCanceledException ? ex.Message
+                    : content.Completed ? $"all {content.Sent / 1048576.0:N1} MB sent, but no answer from Azure Storage within {ResponseTimeout.TotalMinutes:N0} min"
+                    : $"no data could be sent for {StallTimeout.TotalSeconds:N0} s (after {content.Sent / 1048576.0:N1} MB)";
+                if (attempt == BlockAttempts)
+                    throw new InvalidOperationException(
+                        $"The upload to Azure Storage ({host}) failed after {BlockAttempts} attempts for block {index + 1}: {reason}. Check whether a firewall, proxy or TLS inspection " +
+                        "blocks or slows down *.blob.core.windows.net from this PC.", ex);
+                progress?.Report($"Block {index + 1}/{total} failed ({reason}), retrying ({attempt + 1}/{BlockAttempts})…");
+                await Task.Delay(TimeSpan.FromSeconds(Math.Min(10, attempt * 2)) * (StallTimeout < TimeSpan.FromSeconds(5) ? 0 : 1), ct).ConfigureAwait(false);
+            }
+            finally
+            {
+                watchdog.Cancel();
+                content.Dispose();
+            }
+        }
+    }
+
+    /// <summary>Cancels <paramref name="stall"/> when the content has made no progress for <see cref="StallTimeout"/>.</summary>
+    private CancellationTokenSource StartWatchdog(ProgressContent content, CancellationTokenSource stall)
+    {
+        var stop = new CancellationTokenSource();
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                while (!stop.IsCancellationRequested)
+                {
+                    await Task.Delay(TimeSpan.FromMilliseconds(Math.Min(2000, Math.Max(50, StallTimeout.TotalMilliseconds / 4))), stop.Token).ConfigureAwait(false);
+                    var limit = content.Completed ? ResponseTimeout : StallTimeout;
+                    if (DateTime.UtcNow - content.LastActivityUtc > limit) { stall.Cancel(); return; }
+                }
+            }
+            catch (OperationCanceledException) { }
+            catch (ObjectDisposedException) { }
+        });
+        return stop;
+    }
+
+    /// <summary>Request body that adds what it sends to the shared counter and records when data last moved.</summary>
+    private sealed class ProgressContent(byte[] buffer, UploadCounter counter) : HttpContent
+    {
+        private const int Slice = 64 * 1024;
+        public long Sent { get; private set; }
+        public DateTime LastActivityUtc { get; private set; } = DateTime.UtcNow;
+
+        /// <summary>All bytes written; from here on only the answer of Azure Storage is awaited.</summary>
+        public bool Completed { get; private set; }
+
+        protected override async Task SerializeToStreamAsync(Stream stream, System.Net.TransportContext? context, CancellationToken cancellationToken)
+        {
+            counter.Add(-Sent);
+            Sent = 0;
+            Completed = false;
+            LastActivityUtc = DateTime.UtcNow;
+            while (Sent < buffer.Length)
+            {
+                var size = (int)Math.Min(Slice, buffer.Length - Sent);
+                await stream.WriteAsync(buffer.AsMemory((int)Sent, size), cancellationToken).ConfigureAwait(false);
+                Sent += size;
+                counter.Add(size);
+                LastActivityUtc = DateTime.UtcNow;
+            }
+            await stream.FlushAsync(cancellationToken).ConfigureAwait(false);
+            LastActivityUtc = DateTime.UtcNow;
+            Completed = true;
+        }
+
+        protected override Task SerializeToStreamAsync(Stream stream, System.Net.TransportContext? context) =>
+            SerializeToStreamAsync(stream, context, CancellationToken.None);
+
+        protected override bool TryComputeLength(out long length)
+        {
+            length = buffer.Length;
+            return true;
+        }
+    }
+
+    private static string Value(JsonObject json, string name) =>
+        json[name]?.GetValue<string>() ?? throw new InvalidDataException($"Microsoft Graph did not return '{name}'.");
+}

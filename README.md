@@ -1,264 +1,299 @@
-# IntunePrepTool  
+# IntunePrepTool 2.0 (C#)
 
-![GitHub Downloads (all assets, all releases)](https://img.shields.io/github/downloads/rink-turksma/IntunePrepTool/total)   
-![GitHub issues](https://img.shields.io/github/issues/rink-turksma/IntunePrepTool)  
+Rewrite of [IntunePrepTool](https://github.com/rink-turksma/IntunePrepTool) in C# / .NET 10 (Windows Forms, custom modern UI).
 
-**Last update: 1 November 2025**  
+The core idea of 2.0: **one IntunePrepTool package is composed of parts** and produces one Win32 app (**simple**)
+or several (**multi**). Each Win32 app is System or User, 32-bit or 64-bit, with its own `.intunewin`.
+You set the **install order and the Intune dependencies** between the apps in the package editor, also afterwards;
+both are stored in the `.iptpkg` file for the upload.
 
-Created by **Rink Turksma** using *SAPIEN PowerShell Studio*.  
+## Run
 
-## Imported Bug fixes! 
+Requirements: Windows 10/11, .NET 10 SDK (or Visual Studio 2026).
 
-1.7.1.0: Fixed: Adding a tenant without a Custom Privacy URL no longer fails. (after 1.6.8.0)
+```powershell
+dotnet run --project src\IntunePrepTool.App
+dotnet test
+dotnet run --project tests\IntunePrepTool.EditorSmoke
+```
 
-1.7.2.0: Fixed issue uploading to a tenant without a Custom Privacy URL (For tenants added after update 1.7.1.0)
+On first start IntunePrepTool opens **Prerequisites**: one click installs everything that is required.
 
-1.7.3.0: Fixed some issues when uploading BuildingBlocks
----
+## Releases
 
-## 📖 Overview  
+1. Raise `BuildNumber` in `Directory.Build.props`, the only place for the version.
+2. Run `build\release.ps1` on Windows. It checks packages, build, tests and screens, and creates an MSI, a portable zip and checksums in `artifacts\release\<version>`. Nothing is published.
+3. Run `build\test-install.ps1 -Msi <file>` as administrator on a test machine or in Windows Sandbox.
 
-**IntunePrepTool** streamlines the packaging and deployment of applications to Microsoft Intune.  
+A **preview** installs next to version 1.x. A **stable** release (`-Channel stable`) replaces 1.x and any preview, and comes with a WinGet manifest. `-SelfSigned` signs a test build with your own certificate (create it once with `build\new-test-certificate.ps1`). The GitHub workflow *Release build* does the same on a clean machine; a tag such as `v2.0.0-preview.35` creates a draft release.
 
-With IntunePrepTool, administrators can:  
-- Package **EXE, MSI, MSIX, Winget, Chocolatey, PowerShell scripts and Scheduled Tasks**  
-  into Intunewin files, complete with detection methods and upload functionality.  
-- Easily configure **Registry keys (HKCU/HKLM)**, create **shortcuts**, and perform **file/folder actions** using the built-in Building Blocks feature.  
+Official releases are signed with SignPath: see the [Code signing policy](CODE-SIGNING.md).
 
-Built for **efficiency, transparency, and automation**, IntunePrepTool helps IT admins save time and reduce errors during app deployment.  
+At start the app looks for a newer release on GitHub and shows it on Home. It does not download or install anything.
 
----
+## Prerequisites screen
 
-## 🚀 Features  
+| Item | Level | Source of "latest version" | Installed to |
+|---|---|---|---|
+| Win32 Content Prep Tool (IntuneWinAppUtil.exe) | Required | GitHub releases | `%LOCALAPPDATA%\IntunePrepTool\Tools` (no admin) |
+| IntuneWin32App + MSAL.PS | Required | PowerShell Gallery | PowerShell modules (All users / Current user) |
+| Microsoft.Graph.Authentication / Applications / Identity.SignIns | Recommended | PowerShell Gallery | always installed at **one aligned version** |
+| Microsoft.WinGet.Client, Winget | Recommended | PowerShell Gallery / GitHub | `Repair-WinGetPackageManager -Latest` |
+| Chocolatey, Orca, libwebp | Optional | Chocolatey feed / — / webmproject.org | |
 
-- Configure sources: **EXE, MSI, MSIX, Winget, Chocolatey, PowerShell, Scheduled Tasks**  
-- Package into **Intunewin** files and upload directly to Intune  
-  *(Upload function uses the [IntuneWin32App PowerShell module](https://github.com/MSEndpointMgr/IntuneWin32App) by Nickolaj Andersen)*  
-- Use **Azure OpenAI GPT-4** to suggest install parameters for EXE packaging  
-- Download installers directly from **Winget**  
-- Auto-generate `install.ps1` and `uninstall.ps1` (ready to test or edit in PowerShell ISE)  
-- **Building Blocks**: configure Registry (HKCU/HKLM), create shortcuts, or perform file/folder actions with Intune  
-- Transcript logging for every script (also visible in the Event Viewer)  
+- Checks run in parallel at startup and always compare with the newest version online (no pinned versions like 1.x).
+- **Install & update** combines all admin work into **one UAC prompt**; output is shown live.
+- IntunePrepTool always imports the **highest installed** module version (`ModuleImports`), so old versions from 1.x don't interfere.
+- Module scope (All users / Current user) and "check at startup" are options on the same screen.
 
----
+## Structure
 
-### Building Blocks Demo (YouTube)
-
-<a href="http://www.youtube.com/watch?feature=player_embedded&v=KJxLT2Gl8HM" target="_blank">
-  <img src="http://img.youtube.com/vi/KJxLT2Gl8HM/maxresdefault.jpg" alt="IntunePrepTool YouTube" width="240" height="180" border="10" />
-</a>  
-
----
-
-## 📚 Documentation  
-
-- [How to: Basic Setup](https://intunepreptool.com/how-to/basic-setup/)
-- [How to: Package MSI - Example with MST language file](https://intunepreptool.com/how-to/package-msi-example-foxit-reader-language-mst/)
-- [How to: Building Blocks](https://intunepreptool.com/how-to/building-blocks/)  
-- [Latest Release Notes](https://intunepreptool.com/updates/intunepreptool-1-7-0-0/))  
-
-
-For questions or issues, please:  
-- Use the **[GitHub Issues](https://github.com/rink-turksma/IntunePrepTool/issues)** tab, or  
-- Contact me at **rinkob@gmail.com**  
-
----
-
-## 🎥 Instructions (YouTube)  
-
-Follow the [Basic Setup guide](https://intunepreptool.com/how-to/basic-setup/) first,  
-then watch from **7 minutes** in this YouTube video *(Updated February 2025)*:  
-
-<a href="http://www.youtube.com/watch?feature=player_embedded&v=607YYwTvL3I" target="_blank">
-  <img src="http://img.youtube.com/vi/607YYwTvL3I/maxresdefault.jpg" alt="IntunePrepTool YouTube" width="240" height="180" border="10" />
-</a>  
-
----
-
-
-## 🖼️ Screenshot  
-
-![IntunePrepTool Screenshot](https://github.com/rink-turksma/IntunePrepTool/assets/127322820/1505d2f6-f5c4-4870-9c35-13edc2275745)  
-
----
-
-## ⚠️ Outdated Information below
-
-For the **latest instructions**, please visit:  
-👉 [https://intunepreptool.com](https://intunepreptool.com)  
-
-
-
-### How to install:  
-
-Download latest MSI. (https://github.com/rink-turksma/IntunePrepTool/releases)
-
-Unblock MSI file:
-
-![image](https://github.com/rink-turksma/IntunePrepTool/assets/127322820/307b670e-66dd-46d8-b2c6-9fb464a64da1)
-
-Run MSI file.
- 	
-### How to use
-
-Launch IntunePrepTool:
-
-Run IntunePrepTool as an Administrator.
-
-Screenshots with instructions below.
-
-### Select Customer / Tenant:
-
-1.	Add your customer / tenant here.
-2.	Always select a customer before creating a package.
-3.	This information is stored in:  "C:\Users\\$ENV:username\\.IntunePrepTool\\config_customerinfo.csv"
-
-![image](https://github.com/rink-turksma/IntunePrepTool/assets/127322820/0200af55-3d8a-4caf-b4fd-fa9c90eb9501)
-
-### Add App registration EntraID for Upload function
-![image](https://github.com/rink-turksma/IntunePrepTool/assets/127322820/c8e1afdd-8184-4900-8df3-89c43a14dd21)
-
-![image](https://github.com/rink-turksma/IntunePrepTool/assets/127322820/c955e113-82ac-4878-9517-400e5e6f2074)
-
-![image](https://github.com/rink-turksma/IntunePrepTool/assets/127322820/0227f498-aa44-4992-9033-8c24828b2439)
-
-![image](https://github.com/rink-turksma/IntunePrepTool/assets/127322820/7c68dd1f-28f4-4855-94fb-5bdadad94564)
-
-![image](https://github.com/rink-turksma/IntunePrepTool/assets/127322820/92363e92-956e-4ffb-abab-886a35ed47fe)
-
-![image](https://github.com/rink-turksma/IntunePrepTool/assets/127322820/1cda23ac-fea3-4506-8b55-7ce136052168)
-
-![image](https://github.com/rink-turksma/IntunePrepTool/assets/127322820/0607a8fd-e796-47c3-8087-72e9848dbd72)
-
-### Download sources from Winget.
-
-1.	This option is used for downloading installers from the Winget repository. (MSI, MSIX or EXE sources)
-2.	When using this download option. Files are stored in the specified location in Config panel. (or "C:\Program Files\IntunePrepTool\config_customerinfo.csv" as Downloadpath)
-
-![image](https://github.com/rink-turksma/IntunePrepTool/assets/127322820/ae268b9c-25ee-493d-8fb4-288c3bdda69f)
-
-### Create Intunewin package options
-
-![image](https://github.com/rink-turksma/IntunePrepTool/assets/127322820/c1e8c742-755c-4591-9521-f673c683245d)
-
-### Tools options. 
-
-![image](https://github.com/rink-turksma/IntunePrepTool/assets/127322820/b599056b-887b-4d19-835f-b5b634c68842)
-
-### Create Intunewin file from an MSI file.
-
-![image](https://github.com/rink-turksma/IntunePrepTool/assets/127322820/a493d6b3-4b33-4daa-8295-0468e8f36df8)
-
-![image](https://github.com/rink-turksma/IntunePrepTool/assets/127322820/d130daf3-22b8-431c-b9ab-5cfe44516d76)
-
-![image](https://github.com/rink-turksma/IntunePrepTool/assets/127322820/49f33f18-2443-4ee6-ba5e-ce8069efae13)
-
-![image](https://github.com/rink-turksma/IntunePrepTool/assets/127322820/08454bf9-fc10-4288-90fe-f4c61202ba3b)
-
-![image](https://github.com/rink-turksma/IntunePrepTool/assets/127322820/276681ee-d408-4ad4-b35c-466d7df20b0d)
-
-![image](https://github.com/rink-turksma/IntunePrepTool/assets/127322820/3b4025fb-d28d-409f-8c34-ba2c0f9c0702)
-
-![image](https://github.com/rink-turksma/IntunePrepTool/assets/127322820/0bc05477-a181-47f3-8cab-dd48e60cee02)
-
-![image](https://github.com/rink-turksma/IntunePrepTool/assets/127322820/55d056fe-d16f-4db2-83db-cd86f99b03ab)
-
-### Upload function to upload Intunewin packages created by IntunePrepTool to Microsoft Intune
-
-1.	After creating Intunewin package with IntunePrepTool a config.csv is written to the output folder of your package. Load the config.csv here to upload your package to MS Intune.
-2. 	Please check instructions in the release notes https://github.com/rink-turksma/IntunePrepTool/releases/tag/IntunePrepTool-1.3.0.0 
-![image](https://github.com/rink-turksma/IntunePrepTool/assets/127322820/1f2f99c5-16a5-4132-aae4-fe7ac96ae636)
-
-### How to find Uninstall strings using option in the tools menu.
-
-1.	Search registry for installed application to find the Uninstall string. 
-
-![image](https://github.com/rink-turksma/IntunePrepTool/assets/127322820/c637256d-7dd8-466b-b5a5-747a8847f4a4)
-
-
-### Create Intunewin file from an EXE source.
-
-![image](https://github.com/rink-turksma/IntunePrepTool/assets/127322820/c233c227-1249-439e-b0fe-7b59b8ab56aa)
-
-![image](https://github.com/rink-turksma/IntunePrepTool/assets/127322820/1461fb6d-b66d-432d-9c5f-f7c49991b4c6)
-
-![image](https://github.com/rink-turksma/IntunePrepTool/assets/127322820/b3fbc7d6-d5bb-4e54-8a27-aa67dce2eba2)
-
-![image](https://github.com/rink-turksma/IntunePrepTool/assets/127322820/26360562-05dc-45c2-b08d-7fbf2423a681)
-
-![image](https://github.com/rink-turksma/IntunePrepTool/assets/127322820/7763cbfd-f914-451c-bf76-cfc298d876e4)
-
-![image](https://github.com/rink-turksma/IntunePrepTool/assets/127322820/e65218c5-ebfb-46ad-a10b-622a62b3f459)
-
-### How to use Tools menu to find WingetID's, Show more information for this ID, And show possible versions.
-
-![image](https://github.com/rink-turksma/IntunePrepTool/assets/127322820/3b7d7710-80d8-4d36-8711-d681714dc5ca)
-
-![image](https://github.com/rink-turksma/IntunePrepTool/assets/127322820/22891d06-4aea-4784-b9ee-3c1e1ed51165)
-
-### How to create a scheduled task Intunewin package
-
-1.	Add Powershell code to run weekly or at startup as a scheduled task. 
-
-![image](https://github.com/rink-turksma/IntunePrepTool/assets/127322820/073a19b6-d401-4d1c-9347-35a2f773945f)
-
-![image](https://github.com/rink-turksma/IntunePrepTool/assets/127322820/f7c48aa4-7a88-4d83-a885-94e6c44ae212)
-
-![image](https://github.com/rink-turksma/IntunePrepTool/assets/127322820/ec217d62-33b1-427b-b9cc-08623f0e3eb7)
-
-![image](https://github.com/rink-turksma/IntunePrepTool/assets/127322820/f735450d-726a-4471-9d1f-3249c845e63a)
-
-![image](https://github.com/rink-turksma/IntunePrepTool/assets/127322820/de06e79b-0db2-4de1-ad17-f16034ca27ee)
-
-![image](https://github.com/rink-turksma/IntunePrepTool/assets/127322820/ddad4e63-251c-4679-8f7c-3b3a42c05507)
-
-![image](https://github.com/rink-turksma/IntunePrepTool/assets/127322820/3a429542-af1a-45f1-9a6c-4c10cb721559)
-
-![image](https://github.com/rink-turksma/IntunePrepTool/assets/127322820/c740ddc6-1454-40e2-91ca-4ae995095c88)
-
-
-### Create Winget Intunewin packages.
-
-1.	Please note. Winget is needed on the target machine for this option. (Windows 10 and 11)
-2.	Download the latest stable MSIX from this source: https://github.com/microsoft/winget-cli/releases
-3.	Fix installation of the MSIX in a Win32 app when you want to use the 'Required' assignment option in Intune. This so you can use the Dependency option for your Winget apps.
-4.	See this first for finding WingetID's. https://github.com/rink-turksma/IntunePrepTool/tree/main#how-to-use-tools-menu-to-find-wingetids-show-more-information-for-this-id-and-show-possible-versions
-
-![image](https://github.com/rink-turksma/IntunePrepTool/assets/127322820/764535ef-e47a-490b-a56c-924c312e8c82)
-
-![image](https://github.com/rink-turksma/IntunePrepTool/assets/127322820/aa132489-3c54-4b1d-b235-1e406be321cf)
-
-![image](https://github.com/rink-turksma/IntunePrepTool/assets/127322820/e5a10c5d-9e51-4631-9082-e819c86ca1fe)
-
-![image](https://github.com/rink-turksma/IntunePrepTool/assets/127322820/960ad0c4-28a8-4d40-a3d0-99668fc9ae65)
-
-
-### Location IntunePrepTool logs in Event viewer.
-
-![image](https://github.com/rink-turksma/IntunePrepTool/assets/127322820/6a88d37a-9d8b-4c50-a56d-3829e0ea4d7c)
-
-### Adding Azure OpenAI gpt-4o model to IntunePrepTool
-
-![image](https://github.com/user-attachments/assets/dd5185c0-8ed1-48dc-9b25-f6e01fc121e5)
-
-![image](https://github.com/user-attachments/assets/c6d50664-6988-424d-a108-e539ce796177)
-
-![image](https://github.com/user-attachments/assets/2eeebfba-3ba0-4f2e-944c-28a027e91d97)
-
-![image](https://github.com/user-attachments/assets/60e13d4c-48e5-43b3-8a06-84f93942984c)
-
-![image](https://github.com/user-attachments/assets/9bf3444d-0bb4-499f-bd50-524ff2310070)
-
-![image](https://github.com/user-attachments/assets/70ef255e-c7af-44a8-bd53-3c991fbf090d)
-
-![image](https://github.com/user-attachments/assets/72005c15-496e-4b98-8876-88fd5a4cca83)
-
-![image](https://github.com/user-attachments/assets/cf9b4471-a3c6-438c-86b4-8f98152f7af6)
-
-![image](https://github.com/user-attachments/assets/32dcbbd8-aec4-4c5a-9a59-1b76dae99bfa)
-
-![image](https://github.com/user-attachments/assets/82d0fe9a-f990-4d0b-b0cf-10179a246781)
-
-![image](https://github.com/user-attachments/assets/2d1b3ee3-febb-4286-a11a-8cba96bf5c04)
-
-![image](https://github.com/user-attachments/assets/3b471dee-7386-48ef-b073-2a8868456d89)
+```
+src/IntunePrepTool.Core        No UI. Domain model and rules (testable).
+  Packaging/                   Contexts, Architecture (AppTarget = context + bitness), ComponentCatalog,
+                               components, PackageProject (Apps: order, names, dependencies), Win32AppDefinition
+  Wizard/                      PackageWizardState: all wizard rules, BuildProject()
+  Prerequisites/               Checks, version sources (PSGallery, GitHub, feeds), install plan, PowerShell runner
+  Persistence/                 .iptpkg (JSON) save/load
+  Configuration/               Settings in %USERPROFILE%\.IntunePrepTool\2.0\
+  Customers/                   Customer model, folders, 1.x customer list import
+  Updates/                     Looks for a newer IntunePrepTool on GitHub
+  Tenants/                     Tenant model, certificates, Graph provisioning (app registration + consent), connection test
+  Building/                    MSI and PowerShell generation, editable sources and local test runner
+
+src/IntunePrepTool.App         Windows Forms UI
+  Shell/                       MainForm, NavigationPane, StatusBar, PackageController (open/save), AppSession
+  Commands/                    AppCommandId + CommandRegistry: every navigation item / button is a command
+  Views/                       Home, Package editor, Prerequisites, Hub pages, Coming soon, Editors/
+  Wizard/                      New package wizard: Context -> Components -> Details -> Summary
+  UI/                          Theme (design tokens), Icons (Segoe Fluent Icons), modern controls, layout helpers,
+                               Dpi (display scaling) and WidthFitter (narrow windows)
+
+tests/IntunePrepTool.Core.Tests
+```
+
+## Display scaling
+
+The app follows the Windows scaling of the main display (100–200%). Fonts are in points; every pixel size in the code is wrapped in `S(...)` from `UI/Dpi.cs`. Write `new Padding(S(20))`, not `new Padding(20)`. Lines of 1 pixel stay 1. New dialogs inherit from `DialogForm`, which keeps them inside the screen. Sign out and back in after you change the scaling in Windows.
+
+## How new functionality plugs in
+
+| To add... | Do this |
+|---|---|
+| A feature (e.g. Search Winget) | Create a view, then `Commands.Handle(AppCommandId.SearchWinget, ...)` in `MainForm.RegisterCommands`. Until then a "Coming soon" page is shown. |
+| A detailed component editor | Add an `EditorBase` subclass and register it in `ComponentEditorFactory`. |
+| Script generation for a component | Implement `IComponentScriptWriter` for that `ComponentKind` and register it in `ScriptGenerator`. |
+| A new component type | Add a `ComponentKind`, a `PackageComponent` subclass, an entry in `ComponentCatalog` and a `[JsonDerivedType]`. Wizard and menus pick it up automatically. |
+| A new prerequisite | Implement `IPrerequisite` (or add a `PowerShellModulePrerequisite`) in `PrerequisiteCatalog`. |
+
+## Updating packages and choosing a logo
+
+**Update existing package** opens an existing 2.0 .iptpkg, asks for a different version and creates a separate
+folder with editable copies of the old sources. Cancel during copying to discard the temporary version and keep the form open for another attempt. Existing destinations and folders inside the old source are refused. Review the copied files,
+replace the previous installers and verify the ProductCodes before rebuilding. This does not update Intune.
+
+In **Package editor**, select the System or User app to set **Description (Company Portal)** for its own .intunewin. Older projects show their shared text until edited. Clear the field to use the Intune app name.
+
+Under **Package details → Customer**, choose a JPG, JPEG, PNG or static WebP for the Company Portal.
+WebP conversion uses dwebp from the libwebp prerequisite. The project embeds the PNG and each generated app
+exports it as `output/logo.png` next to its source folder. Removing the logo does not change older snapshots.
+
+## MSI workflow
+
+Choose **New package → System or User → MSI**, finish the wizard and select the MSI action in the package editor.
+For User use a compatible installer. The app supplies ALLUSERS=2 MSIINSTALLPERUSER=1, checks HKCU and uses the
+customer's User log path. See [Microsoft's installation context guidance](https://learn.microsoft.com/en-us/windows/win32/msi/msiinstallperuser).
+Browse for an MSI and optionally an MST or MSP. Review the ProductCode, especially when using a transform.
+Detection uses the ProductCode by default. When upgrades reuse it, select **Require this version or newer for detection**.
+The installed DisplayVersion must then be numeric and at least the MSI product version. Both registry views are checked.
+The installer fields take extra arguments only. The generator provides the executable, operation, paths and log switches.
+Long install and uninstall parameters wrap in both editors. Explicit line breaks become spaces. Quotes are preserved.
+
+**Create package directory** saves the project and copies the selected MSI, MST and MSP into
+`<project>.sources/<context>/source`. **Open in Orca** opens the working copy in Orca.
+**Open source directory** opens the editable directory. Add supporting files and
+subfolders here. After selecting additional installers, repeat Create package directory for those actions.
+The editor uses the copied paths. A different file with the same name is never overwritten.
+All files in this folder are included, even if a component is later removed. Review it before distribution.
+
+The EXE and PowerShell editors offer the same directory buttons. Each Win32 app has its own source folder.
+The optional action name at the top of the MSI, EXE and PowerShell editors overrides the automatic file name
+or script number. Clear it to revert to automatic naming.
+
+## PowerShell actions
+
+Choose **PowerShell script** in the wizard or **Add component**. For Install and Uninstall separately,
+use **Import .ps1…** to load an editable copy, or paste code. Leave one side empty to skip it.
+Save the project to keep the code in its JSON file. Avoid embedding secrets. The original files stay untouched.
+Each action runs in a separate non-interactive Windows PowerShell process. Use `$PSScriptRoot` to locate source files.
+Return 0 for success or 3010 for success with a pending restart. Other nonzero codes stop the package.
+
+**Generate scripts** creates a snapshot next to the saved project in `<project>.build/<timestamp>/<context>/source`.
+
+File and folder imports, installer preparation and script generation run in the background. Longer operations show progress in the main window. **Cancel** stops copying and discards the staged files. A multi-file selection is added together after copying finishes. Existing source files are preserved on conflicts. If a previous process stopped abruptly and left a `.import-<guid>` directory, inspect it and move it outside the source before building again.
+
+Choose one context at a time for a combined project. Each app has one install entry point, one uninstall entry
+point in reverse action order, and one detection script. The action files in that folder belong to the package.
+PowerShell detection checks a success marker per install action. It cannot verify the script's external effects.
+An uninstall-only package has no installed state.
+
+**Test install** and **Test uninstall** each stage a fresh snapshot from the current editor state.
+In **Execution order**, select the main script, an MSI line or a separate PowerShell action.
+Selecting a step only changes the preview. Run always executes the whole selected app.
+The built-in window shows the generated script and live output. **Run** performs a real operation on this computer
+through Windows PowerShell 5.1. System tests request local administrator rights and do not emulate the Intune
+SYSTEM account. User tests run with the app's current Windows account and privileges.
+Use a test machine. Closing the preview before Run leaves the snapshot on disk without executing it.
+
+## Simple and multi packages (32/64-bit, install order, dependencies)
+
+A Win32 app has one of four **variants**: System 32-bit (default), System 64-bit, User 32-bit, User 64-bit.
+
+- **New package → Simple:** one Win32 app (.intunewin); pick one variant. The app gets the package name.
+- **New package → Multi:** several Win32 apps from one IntunePrepTool package. Tick the variants (each at most once)
+  and put them in install order. In step 2 every app is a column, so each app gets its own parts. Apps without a
+  custom name are named `<package> (<System|User> <32|64>-bit)`.
+- **Afterwards** (package editor): *Package details → Win32 apps* lists the apps in install order with up/down,
+  remove and **Add Win32 app**; adding a second app turns a simple package into a multi package. Select an app in the
+  structure to change its **variant** (components move along; Chocolatey cannot move to User), its name and the apps
+  it **depends on** (only apps above it, so there are never cycles; moving an app removes dependencies that would point
+  to a later app). A new User app depends on the System app of the same bitness when the package has one.
+- **Package file (schema 3):** `apps` is the only source of the Win32 apps, in install order (`key` such as
+  `System-x86`, optional `name`, `dependsOn`, `sourceFolder`); every component stores `context` and `architecture`.
+  Schema 1/2 files are converted when loaded (schema 1 without a bitness becomes 64-bit).
+- **Folders:** build snapshots and editable sources use `System x86`, `System x64`, `User x86`, `User x64`.
+- **Bitness is enforced by the scripts.** Intune starts install commands in a 32-bit process by default.
+  `install.ps1` and `uninstall.ps1` of a 64-bit app relaunch themselves in 64-bit Windows PowerShell (Sysnative);
+  a 32-bit app relaunches in 32-bit Windows PowerShell (SysWOW64). The output starts with `Package bitness: ...`.
+  A 32-bit app therefore writes to `HKLM\SOFTWARE\WOW6432Node` and `Program Files (x86)`, also on 64-bit Windows.
+- **Intune commands per app** (shown in the app editor with a Copy button, `Win32AppDefinition.InstallCommand` /
+  `UninstallCommand`). The Intune Management Extension is a 32-bit process, so the PowerShell path decides the bitness:
+  - 64-bit: `%SystemRoot%\Sysnative\WindowsPowerShell\v1.0\powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install.ps1`
+  - 32-bit: `%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install.ps1`
+  The bitness check in the scripts stays as a safety net.
+- **Requirements for the upload:** 64-bit apps require x64 Windows; 32-bit apps may install on x86 and x64.
+  For 32-bit apps the detection script must run as a 32-bit process (`Win32AppDefinition.RunDetectionAs32Bit`).
+
+## Tenants (certificate authentication)
+
+**Tenants → Add tenant** replaces the 1.x flow (which created a client secret with AddAppRegPlainText.exe).
+Enter a name, optionally the tenant (domain or ID), the app registration name (default `IntunePrepTool`) and a privacy
+URL, then **Sign in and create**. Sign in in the browser with a Global Administrator or Privileged Role Administrator
+(admin consent is needed). IntunePrepTool then:
+
+1. creates a self-signed RSA 2048 certificate (2 years) in **Cert:\CurrentUser\My** (private key not exportable unless you tick
+   *Allow export*),
+2. creates the app registration (single tenant) with that certificate as its **only credential**, no client secret,
+3. creates the service principal and grants admin consent for **DeviceManagementApps.ReadWrite.All** and **Group.Read.All**
+   (app role IDs are looked up by name in the tenant),
+4. saves the tenant in `tenants.json` (thumbprint only, no secrets) and tests the connection (app-only token with the
+   certificate, read Intune apps; retried for about a minute while the consent propagates).
+
+On failure the certificate and the app registration are removed again. Per tenant you can **Test connection**, **Renew
+certificate** (adds a new certificate and keeps the current one until it expires), **Export .pfx** / **Import .pfx**
+(use the tenant on another PC) and **Remove** (optionally deletes the local certificate; the app registration stays in
+Entra ID). The admin sign-in uses MSAL.NET with the public client of *Microsoft Graph Command Line Tools* and is not cached.
+
+## Scheduled tasks
+
+Add **Scheduled task** (Scripts and automation) to the System or User app and configure it in the package editor:
+
+- **Action:** PowerShell code (pasted or imported from a .ps1, saved in the package) or an existing program with arguments.
+- **Run as (System app):** SYSTEM with highest privileges, or *every signed-in user* (Users group, limited rights;
+  one machine-wide task, as in 1.x). In the **User app** the task belongs to the installing user only and is named
+  `<task name> (<user>)`, because task names are unique per device.
+- **Triggers:** at logon, at startup (System + SYSTEM only, 0–30 s random delay), daily and weekly (time and days,
+  device local time). **Options:** run once at the end of the installation, time limit (0 = none). The task also
+  starts after a missed run and runs on battery.
+- **Where:** System tasks live in Task Scheduler under `\IntunePrepTool\`; their code is copied to
+  `%ProgramData%\IntunePrepTool\ScheduledTasks` with its own ACL (SYSTEM and Administrators full control, Users read and
+  execute), so standard users cannot change a script that runs as SYSTEM. User tasks use `%LOCALAPPDATA%`.
+- **Uninstall** removes the task and the script. **Detection** checks that the task exists.
+- The task's Windows PowerShell matches the app bitness (32-bit apps use SysWOW64 on 64-bit Windows).
+
+## EXE installers and process trees
+
+Choose the setup file, enter its silent arguments and select **Test this EXE**. Running the test makes real
+changes on the test PC. The helper records selected HKLM and HKCU uninstall values before and after the
+test in `%LOCALAPPDATA%\IntunePrepTool\TestRuns`. Keep these local JSON files private.
+Review the changed entry and use **Use suggestion** to update the action. Verify the parameters before
+testing removal. A full build requires an uninstall method.
+
+For applications already installed, use **Find uninstall strings** in the EXE editor or **Tools**.
+Search by name, publisher, registry key or command. This lookup runs in memory. It also works without
+an open package. Suggestions can only be applied to an EXE action in the matching System or User context.
+
+Setup and uninstall programs often copy themselves to `%TEMP%`, start that copy and exit with 0 straight away
+(NSIS and several Inno Setup / InstallShield variants). The generated EXE steps therefore wait for the **whole
+process tree** (`Wait-IptProcessTree`): every process started by the EXE or its child processes, matched on parent
+process ID and creation time. The step reports `Waiting for <name> (PID ...)` and continues when all have exited,
+with a shared 60 minute limit. A timeout or failed process query stops the script. It does not terminate
+the installer. Check the device before retrying. On completion the original EXE supplies the exit code.
+
+## Build folders
+
+**Source** next to **Generate scripts** opens the latest complete script snapshot. New test runs
+have a `-test` suffix and are skipped. Edit original files using **Open source directory** in the
+component editor. **Output** next to **Create .intunewin** opens the folders for the most recent
+successful build recorded in the package. A folder containing just a logo is skipped. When the run
+produced several apps, Explorer opens a folder for each app. The status bar reports missing results.
+The same buttons are on **Build & test**. Build progress appears inside the application.
+
+## Additional actions
+
+- **File or folder** starts with **Add file** (multi-select) or **Add folder**. Imports go to the app's editable source folder. The proposed destination follows the original path. User profile paths use environment variables. Check the destination before testing on the same PC. Select a row to change the source, use a variable shortcut, browse to a new destination or move the row. A folder copies its contents directly into the destination. Files are skipped by default. Overwrite replaces existing content without a backup.
+- **Remove on uninstall** tracks newly created files and directories per action in `IntunePrepTool\FileActions` under ProgramData or LocalAppData. Each successful copy or folder creation is recorded as it completes, so a failed copy can be retried or uninstalled. Explicit uninstall rows run in editor order, followed by automatic cleanup in reverse order within the component. Cleanup checks each file against the installed copy. Modified, previously existing and unrelated files stay in place. Overwritten content is not restored. Only empty directories created by that action are removed. **Add removal** is an independent explicit delete of a file or empty folder. Removing an editor row leaves the source files in place.
+- **Import .reg…** reads Windows Registry Editor 5.00 exports into editable rows without running the export. Choose install or uninstall. Use separate files for HKLM and HKCU. An incompatible hive, unsupported value or malformed entry rejects the import. Empty section headings do not create keys.
+- **Registry** uses the app's registry view and hive. Add separate rows for installation and cleanup. Enter paths below the hive. DWord and QWord use unsigned decimal, Binary uses hex bytes and MultiString uses one line per entry. Detection checks type and data or absence as configured. Only empty keys can be removed.
+- **Tools → Capture registry** reads an application branch under HKCU or HKLM Software in the selected 32-bit or 64-bit view. Choose **Capture before**, change the application's settings, then choose **Compare**. Removed values start unchecked. Check the destination and select **Add to install** or **Add to uninstall** to create a Registry action in the open package. HKCU requires a User app and HKLM requires a System app with matching bitness. Both buttons apply the selected changes as shown. Uninstall does not invert them.
+- **Registry → Capture registry** appends the checked changes to the current action with its hive and bitness locked. Review the rows and save the package. Larger lists show eight rows per page. **Export changes** remains available without an open package. Snapshots contain values only. Review private settings before sharing.
+- **Shortcuts** creates .lnk files or HTTP(S) .url links. Enter the icon path as it will exist on the device. Uninstall checks the target and arguments of a .lnk or the content of a .url before removal. An identical pre-existing link also matches.
+- **MSIX** reads the manifest of a selected .msix, .appx, .msixbundle or .appxbundle. Use **Reload metadata** for an existing action or a replaced file. Windows [derives the package family](https://learn.microsoft.com/en-us/windows/win32/api/appmodel/nf-appmodel-packagefamilynamefromid) from the identity. Add dependencies manually. Reading the manifest does not verify its signature.
+  - Detection and the post-install check use the family and optional minimum version. Clear the minimum to accept any version. Reloading resets it to the suggested value. Bundles need a common application version for a suggestion. In System context it must also match the bundle version.
+  - User acts on the current profile. System uses [provisioning](https://learn.microsoft.com/en-us/powershell/module/dism/add-appxprovisionedpackage?view=windowsserver2025-ps) with SkipLicense for eligible packages. Removal uses the family regardless of version. System removal [deprovisions](https://learn.microsoft.com/en-us/powershell/module/dism/remove-appxprovisionedpackage?view=windowsserver2025-ps) the app and leaves existing profiles in place.
+- **WinGet** uses an exact ID, source and scope. Check agreement terms before running silent installation. See [install](https://learn.microsoft.com/en-us/windows/package-manager/winget/install) and [list](https://learn.microsoft.com/en-us/windows/package-manager/winget/list). **Chocolatey** uses the installed CLI 2.x or later with [local list](https://docs.chocolatey.org/en-us/choco/commands/list/). Both managers must be available to the installation account on the target device. Version is an installation option. Detection checks package identity. Use a Scheduled task for automatic updates.
+
+## Catalogs and existing installers
+
+**Tools** offers [WinGet search](https://learn.microsoft.com/en-us/windows/package-manager/winget/search) and [Chocolatey Community search](https://docs.chocolatey.org/en-us/choco/commands/search/). Copy an ID or use **Search catalog** in an editor to select an ID and optionally pin a version. The native clients must be installed. Client messages are available below the results.
+
+**Download** uses [WinGet download](https://learn.microsoft.com/en-us/windows/package-manager/winget/download) with a new folder for each request. Select the destination or keep the current customer's Downloads folder. Store searches also accept apps.microsoft.com product URLs. Store downloads omit the offline licence. The client can return a source or licence error. No installer is run. Select downloaded files from the applicable component editor.
+
+**WinGet remediation** exports detection.ps1 and remediate.ps1. These query [available upgrades](https://learn.microsoft.com/en-us/windows/package-manager/winget/list) for one exact ID before requesting a [silent upgrade](https://learn.microsoft.com/en-us/windows/package-manager/winget/upgrade). Use a device with WinGet configured to work unattended. Review both scripts before deployment.
+
+**Upload existing .intunewin** accepts an archive and a separate PowerShell detection script. Check both commands, version and install context before opening the tenant review. Settings apply to this upload session only. The current project stays open.
+
+New builds store a per-app freshness check. Before upload, the app checks component configuration, input paths, file sizes, modification times, archive metadata and detection script contents. If these changed, rebuild the affected app. This is not a full content comparison of the installers. Older builds are labelled as unchecked.
+
+## Using a download, recovery and copying
+
+- **Use a download:** after a WinGet or Store download, choose **New package…** or **Add to package…**. The name, version, publisher and silent parameters come from the WinGet manifest when it has them. Check them, and test an EXE to find its uninstall command. Zip archives and portable apps are not added.
+- **Recovery:** while a package has unsaved changes, a draft is kept in `%USERPROFILE%\.IntunePrepTool\2.0\Drafts`. After a crash, the next start offers to recover it. A draft never overwrites a package file that changed in the meantime.
+- **Copy a component:** use the copy button above the structure or Ctrl+D. With several apps, choose the target app. Source files of File or folder actions are copied to that app. Review paths and registry keys when you copy between System and User.
+- **MSIX in the System app** needs a 64-bit app on 64-bit Windows; the editor warns when the app is 32-bit.
+
+## Context rules
+
+All ten listed actions have editors and script writers. Check the target device prerequisites before testing.
+
+| Component | System | User | Notes |
+|---|:-:|:-:|---|
+| MSI | ✓ | ✓ | Requires a compatible MSI for per-user installation |
+| MSIX | ✓ | ✓ | System = provisioned, User = Add-AppxPackage |
+| EXE | ✓ | ✓ | |
+| Winget | ✓ | ✓ | `--scope machine` / `--scope user` |
+| Chocolatey | ✓ | | machine-wide |
+| PowerShell script | ✓ | ✓ | |
+| Registry | ✓ | ✓ | HKLM / HKCU |
+| Shortcuts | ✓ | ✓ | incl. web links (replaces 1.x Weblink) |
+| File or folder | ✓ | ✓ | |
+| Scheduled task | ✓ | ✓ | "At startup" only in System |
+
+## Build and upload (2.0)
+- **Update existing package** keeps previous tenant IDs for supersedence and dependencies. Build each new version before uploading it.
+- **Create .intunewin** (Build → 4) generates fresh scripts per Win32 app and runs IntuneWinAppUtil.exe. The output goes to `<package>.build\<time>\<app>\output\install.intunewin`; the path is stored in the package.
+- **Upload to Intune** (Build → 5) uploads the built apps to a tenant (certificate sign-in) with Microsoft Graph. It sets dependencies between the apps in install order and, optionally, supersedence of one or more apps chosen from the tenant (update or replace per app). App IDs per tenant are stored in the package.
+- **Upload time** in the log covers one app, from reading the archive through setting the committed content version. Preparation includes local extraction, Graph registration and waiting for Azure storage. Transfer includes Azure's confirmation of the block list. Intune commit includes processing the file and selecting its version. Sign-in, package creation, relationships, assignments and subsequent publication checks are separate. During transfer, bytes sent can exceed bytes confirmed until Azure acknowledges each block.
+- **Open package folder** opens the newest build folder.
+- **Assignments** (Upload → Assignments…): Required, Available or Uninstall to Entra device or user groups (include or exclude), all devices or all users. Device targets can use an Intune device filter. Saved per tenant in the package and confirmed after the upload.
+- **Tenant permissions:** DeviceManagementApps.ReadWrite.All, Group.Read.All and DeviceManagementConfiguration.Read.All (device filters). Existing tenants: Tenants → Update permissions.
