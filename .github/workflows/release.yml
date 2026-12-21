@@ -33,8 +33,8 @@ jobs:
     env:
       HAS_SIGNPATH: ${{ secrets.SIGNPATH_API_TOKEN != '' }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: 10.0.x
 
@@ -56,10 +56,15 @@ jobs:
         shell: pwsh
         run: ./build/release.ps1 -Channel ${{ steps.info.outputs.channel }} -Stage ${{ env.HAS_SIGNPATH == 'true' && 'Build' || 'All' }}
 
+      - name: Install, start and uninstall (before signing)
+        if: env.HAS_SIGNPATH == 'true'
+        shell: pwsh
+        run: ./build/test-install.ps1 -Msi (Get-ChildItem artifacts/unsigned -Recurse -Filter *.msi).FullName
+
       - name: Upload for signing
         id: unsigned
         if: env.HAS_SIGNPATH == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: unsigned
           path: artifacts/unsigned/${{ steps.info.outputs.version }}
@@ -92,13 +97,13 @@ jobs:
 
       - name: Keep the installation logs after an error
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: install-logs
           path: ~/AppData/Local/Temp/IntunePrepTool-install-*
           if-no-files-found: ignore
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: release
           path: artifacts/release
@@ -111,8 +116,8 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           name: release
           path: release
