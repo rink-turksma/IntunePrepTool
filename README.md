@@ -27,8 +27,6 @@ On first start IntunePrepTool opens **Prerequisites**: one click installs everyt
 
 A **preview** installs next to version 1.x. A **stable** release (`-Channel stable`) replaces 1.x and any preview, and comes with a WinGet manifest. `-SelfSigned` signs a test build with your own certificate (create it once with `build\new-test-certificate.ps1`). The GitHub workflow *Release build* does the same on a clean machine; a tag such as `v2.0.0-preview.35` creates a draft release.
 
-Official releases are signed with SignPath: see the [Code signing policy](CODE-SIGNING.md).
-
 At start the app looks for a newer release on GitHub and shows it on Home. It does not download or install anything.
 
 ## Prerequisites screen

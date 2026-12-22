@@ -1,10 +1,7 @@
-# Builds, signs and tests on a clean Windows machine of GitHub (SignPath requires GitHub-hosted runners).
-#   Push to branch v2: build, sign and test. The files are attached to the run.
+# Builds and tests on a clean Windows machine of GitHub. The files are not signed.
+#   Push to branch v2: build and test. The files are attached to the run.
 #   Run workflow button: the same; it only appears once this file is on the default branch.
 #   Tag v2.0.0-preview.35 or v2.0.0: also creates a DRAFT release. Nothing is public until you publish the draft.
-#
-# Signing needs the repository secret SIGNPATH_API_TOKEN (token of the user "CI builds" in SignPath).
-# Without it the build is unsigned. A stable release is always signed with the policy release-signing.
 name: Release build
 
 on:
@@ -22,16 +19,10 @@ on:
 permissions:
   contents: read
 
-env:
-  # Change to release-signing once SignPath has issued the release certificate.
-  PREVIEW_POLICY: test-signing
-
 jobs:
   build:
     runs-on: windows-latest
     timeout-minutes: 90
-    env:
-      HAS_SIGNPATH: ${{ secrets.SIGNPATH_API_TOKEN != '' }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-dotnet@v6
@@ -48,48 +39,11 @@ jobs:
           if (-not $channel) { $channel = if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -notlike '*-preview*') { 'stable' } else { 'preview' } }
           $version = (dotnet msbuild src/IntunePrepTool.App/IntunePrepTool.App.csproj -getProperty:Version "-p:Channel=$channel").Trim()
           if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne "v$version") { throw "Tag $env:GITHUB_REF_NAME does not match version $version." }
-          if ($channel -eq 'stable' -and $env:HAS_SIGNPATH -ne 'true') { throw 'A stable release must be signed. Add the secret SIGNPATH_API_TOKEN.' }
-          $policy = if ($channel -eq 'stable') { 'release-signing' } else { $env:PREVIEW_POLICY }
-          "channel=$channel", "version=$version", "policy=$policy" >> $env:GITHUB_OUTPUT
+          "channel=$channel" >> $env:GITHUB_OUTPUT
 
       - name: Check and build
         shell: pwsh
-        run: ./build/release.ps1 -Channel ${{ steps.info.outputs.channel }} -Stage ${{ env.HAS_SIGNPATH == 'true' && 'Build' || 'All' }}
-
-      - name: Install, start and uninstall (before signing)
-        if: env.HAS_SIGNPATH == 'true'
-        shell: pwsh
-        run: ./build/test-install.ps1 -Msi (Get-ChildItem artifacts/unsigned -Recurse -Filter *.msi).FullName
-
-      - name: Upload for signing
-        id: unsigned
-        if: env.HAS_SIGNPATH == 'true'
-        uses: actions/upload-artifact@v7
-        with:
-          name: unsigned
-          path: artifacts/unsigned/${{ steps.info.outputs.version }}
-          if-no-files-found: error
-
-      - name: Sign with SignPath
-        if: env.HAS_SIGNPATH == 'true'
-        uses: signpath/github-action-submit-signing-request@v3
-        with:
-          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
-          organization-id: c123520a-4fa3-444d-802e-12a16a79fc5d
-          project-slug: IntunePrepTool
-          signing-policy-slug: ${{ steps.info.outputs.policy }}
-          artifact-configuration-slug: release
-          github-artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
-          wait-for-completion: true
-          wait-for-completion-timeout-in-seconds: 3600
-          output-artifact-directory: artifacts/signed
-          parameters: |
-            version: "${{ steps.info.outputs.version }}"
-
-      - name: Zip, checksums and manifest
-        if: env.HAS_SIGNPATH == 'true'
-        shell: pwsh
-        run: ./build/release.ps1 -Channel ${{ steps.info.outputs.channel }} -Stage Finish -SignedFolder artifacts/signed
+        run: ./build/release.ps1 -Channel ${{ steps.info.outputs.channel }}
 
       - name: Install, start and uninstall
         shell: pwsh

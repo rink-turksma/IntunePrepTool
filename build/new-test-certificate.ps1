@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-Creates your own code signing certificate for test builds, until releases are signed with SignPath.
+Creates your own code signing certificate for test builds.
 
 .DESCRIPTION
 The private key stays in your Windows account on this PC and cannot be exported. The public part is saved as a .cer file.

@@ -17,11 +17,6 @@ Signs the exe and the MSI with this code signing certificate from your certifica
 Signs with the test certificate of build\new-test-certificate.ps1. For test builds: Windows does not trust it.
 Without one of these two parameters the exe and the MSI stay unsigned.
 
-.PARAMETER Stage
-All (default) does everything. The GitHub workflow uses two stages with SignPath in between:
-Build checks, builds and leaves the exe and MSI in artifacts\unsigned\<version>.
-Finish takes the signed exe and MSI from -SignedFolder and makes the zip, checksums and manifest.
-
 .PARAMETER SkipEditorSmoke
 Skips the screen checks, for a machine without a desktop session. The result is then marked as incomplete.
 
@@ -35,8 +30,6 @@ param(
     [ValidateSet('preview', 'stable')][string]$Channel = 'preview',
     [string]$CertificateThumbprint,
     [switch]$SelfSigned,
-    [ValidateSet('All', 'Build', 'Finish')][string]$Stage = 'All',
-    [string]$SignedFolder,
     [string]$TimestampUrl = 'http://timestamp.digicert.com',
     [switch]$SkipEditorSmoke
 )
@@ -99,75 +92,54 @@ Write-Host "IntunePrepTool $version (file version $fileVersion), channel $Channe
 
 $name = "IntunePrepTool-$version-x64"
 $work = Join-Path $root "artifacts\release-work\$version-$(Get-Date -Format HHmmss)"
-$codeFile = Join-Path $root "artifacts\unsigned\$version.productcode"
 
-if ($Stage -ne 'Finish') {
-    # Everything is built in a separate folder, so a running IntunePrepTool does not block the build.
-    $common = @('-c', 'Release', "-p:Channel=$Channel", "-p:BaseOutputPath=bin\Release-$Channel\")
+# Everything is built in a separate folder, so a running IntunePrepTool does not block the build.
+$common = @('-c', 'Release', "-p:Channel=$Channel", "-p:BaseOutputPath=bin\Release-$Channel\")
 
-    Step 'Known vulnerabilities in NuGet packages'
-    Invoke-Checked 'Restore' { dotnet restore IntunePrepTool.slnx "-p:Channel=$Channel" }
-    $audit = (& dotnet list $project package --vulnerable --include-transitive | Out-String)
-    if ($LASTEXITCODE -ne 0) { $notes.Add('The vulnerability check could not run.'); Write-Warning $notes[$notes.Count - 1] }
-    elseif ($audit -match '>\s+\S+') { Write-Host $audit; throw 'A NuGet package has a known vulnerability.' }
-    else { Write-Host 'None found.' }
+Step 'Known vulnerabilities in NuGet packages'
+Invoke-Checked 'Restore' { dotnet restore IntunePrepTool.slnx "-p:Channel=$Channel" }
+$audit = (& dotnet list $project package --vulnerable --include-transitive | Out-String)
+if ($LASTEXITCODE -ne 0) { $notes.Add('The vulnerability check could not run.'); Write-Warning $notes[$notes.Count - 1] }
+elseif ($audit -match '>\s+\S+') { Write-Host $audit; throw 'A NuGet package has a known vulnerability.' }
+else { Write-Host 'None found.' }
 
-    Step 'Build without warnings'
-    Invoke-Checked 'Build' { dotnet build IntunePrepTool.slnx --no-restore -m:1 -warnaserror @common }
+Step 'Build without warnings'
+Invoke-Checked 'Build' { dotnet build IntunePrepTool.slnx --no-restore -m:1 -warnaserror @common }
 
-    Step 'Tests'
-    Invoke-Checked 'Tests' { dotnet test tests\IntunePrepTool.Core.Tests --no-build @common }
+Step 'Tests'
+Invoke-Checked 'Tests' { dotnet test tests\IntunePrepTool.Core.Tests --no-build @common }
 
-    Step 'Screen checks (EditorSmoke)'
-    if ($SkipEditorSmoke) { $notes.Add('EditorSmoke was skipped.'); Write-Warning $notes[$notes.Count - 1] }
-    else { Invoke-Checked 'EditorSmoke' { dotnet run --project tests\IntunePrepTool.EditorSmoke --no-build @common } }
+Step 'Screen checks (EditorSmoke)'
+if ($SkipEditorSmoke) { $notes.Add('EditorSmoke was skipped.'); Write-Warning $notes[$notes.Count - 1] }
+else { Invoke-Checked 'EditorSmoke' { dotnet run --project tests\IntunePrepTool.EditorSmoke --no-build @common } }
 
-    Step 'Publish'
-    $payload = Join-Path $work 'payload'
-    Invoke-Checked 'Publish' {
-        dotnet publish $project -c Release -r win-x64 --self-contained "-p:Channel=$Channel" -p:PublishSingleFile=true -p:DebugType=embedded -o $payload
-    }
-    $exe = Join-Path $payload 'IntunePrepTool.exe'
-    $actual = (Get-Item -LiteralPath $exe).VersionInfo
-    if ($actual.FileVersion -ne $fileVersion -or $actual.ProductVersion -ne $version) {
-        throw "The exe reports $($actual.ProductVersion) / $($actual.FileVersion), expected $version / $fileVersion."
-    }
-    Copy-Item LICENSE (Join-Path $payload 'LICENSE.txt')
-    Copy-Item THIRD-PARTY-NOTICES.txt $payload
-    $extra = Get-ChildItem -LiteralPath $payload -File | Where-Object { $_.Name -notin 'IntunePrepTool.exe', 'LICENSE.txt', 'THIRD-PARTY-NOTICES.txt' }
-    if ($extra) { throw "Unexpected files next to the exe, not part of the MSI: $($extra.Name -join ', ')" }
-    Add-Signature $exe
-
-    Step 'MSI'
-    Invoke-Checked 'Tool restore' { dotnet tool restore }
-    $files = Join-Path $work 'files'
-    New-Item -ItemType Directory -Path $files | Out-Null
-    $productCode = [guid]::NewGuid().ToString('B').ToUpperInvariant() # a new one for every build, as Windows Installer requires
-    Invoke-Checked 'MSI build' {
-        dotnet wix build installer\Package.wxs -arch x64 -pdbtype none -d "Channel=$Channel" -d "Version=$fileVersion" -d "ProductCode=$productCode" -d "SourceDir=$payload" `
-            -d "IconFile=src\IntunePrepTool.App\Resources\IntunePrepTool.ico" -o (Join-Path $files "$name.msi")
-    }
-    Add-Signature (Join-Path $files "$name.msi")
-    Copy-Item -LiteralPath $exe -Destination $files
-
-    if ($Stage -eq 'Build') {
-        $unsigned = Join-Path $root "artifacts\unsigned\$version"
-        if (Test-Path -LiteralPath $unsigned) { throw "$unsigned already exists. Move it away first." }
-        New-Item -ItemType Directory -Path (Split-Path -Parent $unsigned) -Force | Out-Null
-        Move-Item -LiteralPath $files -Destination $unsigned
-        [IO.File]::WriteAllText($codeFile, $productCode)
-        Remove-Item -LiteralPath $work -Recurse -Force
-        foreach ($note in $notes) { Write-Warning $note }
-        Write-Host "Ready for signing: $unsigned"
-        return
-    }
+Step 'Publish'
+$payload = Join-Path $work 'payload'
+Invoke-Checked 'Publish' {
+    dotnet publish $project -c Release -r win-x64 --self-contained "-p:Channel=$Channel" -p:PublishSingleFile=true -p:DebugType=embedded -o $payload
 }
-else {
-    if (-not $SignedFolder) { throw 'Finish needs -SignedFolder.' }
-    $files = (Resolve-Path -LiteralPath $SignedFolder).ProviderPath
-    $productCode = [IO.File]::ReadAllText($codeFile).Trim()
-    $certificate = $null
+$exe = Join-Path $payload 'IntunePrepTool.exe'
+$actual = (Get-Item -LiteralPath $exe).VersionInfo
+if ($actual.FileVersion -ne $fileVersion -or $actual.ProductVersion -ne $version) {
+    throw "The exe reports $($actual.ProductVersion) / $($actual.FileVersion), expected $version / $fileVersion."
 }
+Copy-Item LICENSE (Join-Path $payload 'LICENSE.txt')
+Copy-Item THIRD-PARTY-NOTICES.txt $payload
+$extra = Get-ChildItem -LiteralPath $payload -File | Where-Object { $_.Name -notin 'IntunePrepTool.exe', 'LICENSE.txt', 'THIRD-PARTY-NOTICES.txt' }
+if ($extra) { throw "Unexpected files next to the exe, not part of the MSI: $($extra.Name -join ', ')" }
+Add-Signature $exe
+
+Step 'MSI'
+Invoke-Checked 'Tool restore' { dotnet tool restore }
+$files = Join-Path $work 'files'
+New-Item -ItemType Directory -Path $files | Out-Null
+$productCode = [guid]::NewGuid().ToString('B').ToUpperInvariant() # a new one for every build, as Windows Installer requires
+Invoke-Checked 'MSI build' {
+    dotnet wix build installer\Package.wxs -arch x64 -pdbtype none -d "Channel=$Channel" -d "Version=$fileVersion" -d "ProductCode=$productCode" -d "SourceDir=$payload" `
+        -d "IconFile=src\IntunePrepTool.App\Resources\IntunePrepTool.ico" -o (Join-Path $files "$name.msi")
+}
+Add-Signature (Join-Path $files "$name.msi")
+Copy-Item -LiteralPath $exe -Destination $files
 
 Step 'Portable zip'
 $exe = Join-Path $files 'IntunePrepTool.exe'
@@ -176,18 +148,6 @@ $portable = Join-Path $work 'portable'
 New-Item -ItemType Directory -Path $built, $portable | Out-Null
 $msi = Join-Path $built "$name.msi"
 Copy-Item -LiteralPath (Join-Path $files "$name.msi") -Destination $msi
-if ($Stage -eq 'Finish') {
-    foreach ($file in $exe, $msi) {
-        $signature = Get-AuthenticodeSignature -FilePath $file
-        # The SignPath test certificate is not trusted; a broken or missing signature is never accepted.
-        if (-not $signature.SignerCertificate -or "$($signature.Status)" -notin 'Valid', 'UnknownError', 'NotTrusted') {
-            throw "$file has no usable signature: $($signature.Status), $($signature.StatusMessage)"
-        }
-        Write-Host "$(Split-Path -Leaf $file): $($signature.Status), $($signature.SignerCertificate.Subject)"
-        if ("$($signature.Status)" -ne 'Valid') { $notes.Add("$(Split-Path -Leaf $file) is signed with a certificate that Windows does not trust.") }
-        if ($Channel -eq 'stable' -and "$($signature.Status)" -ne 'Valid') { throw 'A stable release needs a trusted signature.' }
-    }
-}
 Copy-Item -LiteralPath $exe -Destination $portable
 Copy-Item LICENSE (Join-Path $portable 'LICENSE.txt')
 Copy-Item THIRD-PARTY-NOTICES.txt $portable
@@ -226,7 +186,7 @@ Move-Item -LiteralPath $built -Destination $out
 Remove-Item -LiteralPath $work -Recurse -Force
 
 Step 'Result'
-if (-not $certificate -and $Stage -eq 'All') { $notes.Add('The exe and MSI are not signed. Windows SmartScreen will warn users.') }
+if (-not $certificate) { $notes.Add('The exe and MSI are not signed. Windows SmartScreen will warn users.') }
 elseif ($SelfSigned) { $notes.Add('Signed with your own test certificate. Other PCs do not trust it and SmartScreen will still warn.') }
 Get-ChildItem -LiteralPath $out -File | Select-Object Name, @{ n = 'MB'; e = { [math]::Round($_.Length / 1MB, 1) } } | Format-Table -AutoSize | Out-Host
 foreach ($note in $notes) { Write-Warning $note }
