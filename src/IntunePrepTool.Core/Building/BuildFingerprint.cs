@@ -39,7 +39,7 @@ public static class BuildFingerprint
                 foreach (var file in new[] { ps.InstallScriptPath, ps.UninstallScriptPath })
                     if (!string.IsNullOrWhiteSpace(file)) sources[Path.GetFullPath(file)] = Describe(file);
         }
-        return Digest(new { project.Name, project.Version, project.CustomerName, app.Key, app.Components, sources = sources.Values });
+        return Digest(new { project.Name, project.Version, project.CustomerName, app.Key, app.DisplayName, app.DetectNewerVersion, Scripts = 2, project.Publisher, app.Components, sources = sources.Values });
 
         void AddTree(DirectoryInfo directory)
         {

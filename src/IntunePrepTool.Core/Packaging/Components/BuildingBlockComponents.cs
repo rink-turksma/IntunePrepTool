@@ -10,6 +10,19 @@ public enum RegistryValueKind
     Binary
 }
 
+/// <summary>How detection.ps1 checks the result of one registry or file action.</summary>
+public enum DetectionRule
+{
+    /// <summary>Registry: the value is equal. Files and folders: they exist.</summary>
+    Default,
+    /// <summary>Registry only: the value exists, whatever its data is.</summary>
+    Exists,
+    /// <summary>Copied files only: size and content are equal to the package.</summary>
+    Content,
+    /// <summary>Not checked. The package version is always checked.</summary>
+    None
+}
+
 public enum RegistryAction
 {
     SetValue,
@@ -26,6 +39,9 @@ public sealed class RegistryEntry
     public RegistryValueKind ValueKind { get; set; } = RegistryValueKind.String;
     public string Value { get; set; } = string.Empty;
     public RegistryAction Action { get; set; } = RegistryAction.SetValue;
+
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public DetectionRule Detection { get; set; }
 
     internal static byte[] ParseBytes(string input) =>
         Convert.FromHexString(System.Text.RegularExpressions.Regex.Replace(input, @"[\s,]", ""));
@@ -143,6 +159,13 @@ public sealed class FileFolderEntry
     public string? SourcePath { get; set; }
     public string DestinationPath { get; set; } = string.Empty;
     public bool Overwrite { get; set; }
+
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public DetectionRule Detection { get; set; }
+
+    /// <summary>The rule that applies: content can only be compared when existing files are overwritten.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public DetectionRule EffectiveDetection => Detection == DetectionRule.Content && (Action != FileFolderAction.Copy || !Overwrite) ? DetectionRule.Default : Detection;
 
     public static string SuggestedDestination(string selected, InstallContext context)
     {

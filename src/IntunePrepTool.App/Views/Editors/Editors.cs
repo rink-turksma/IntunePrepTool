@@ -261,7 +261,24 @@ internal sealed class Win32AppEditor : EditorBase
             Theme.TextSecondary, Theme.Caption));
         AddSection(CommandField("Install command", app.InstallCommand));
         AddSection(CommandField("Uninstall command", app.UninstallCommand));
-        AddSection(Facts(("Detection script", app.RunDetectionAs32Bit
+        AddSection(SubHeading("Detection"));
+        AddSection(Paragraph("install.ps1 registers the package version after everything has succeeded. detection.ps1 checks that version first and then every action of this app.",
+            Theme.TextSecondary, Theme.Caption));
+        var comparable = Core.Building.PackageRegistration.CanCompare(project.Version);
+        var versionRule = new ModernComboBox { Width = S(360), AccessibleName = "Version detection" };
+        versionRule.Items.AddRange([$"Exactly version {project.Version}", $"Version {project.Version} or newer"]);
+        versionRule.SelectedIndex = app.DetectNewerVersion ? 1 : 0;
+        versionRule.SelectedIndexChanged += (_, _) =>
+        {
+            if (project.FindApp(target) is not { } entry) return;
+            entry.DetectNewerVersion = versionRule.SelectedIndex == 1;
+            project.MarkDirty();
+        };
+        AddSection(Field("Package version", versionRule, comparable
+            ? "\"Exactly\" is the safe choice when a newer version replaces this app with supersedence."
+            : "This version is not a number like 1.2.3, so detection always checks for exactly this text."));
+        AddSection(Facts(("Registry key", Core.Building.PackageRegistration.DisplayPath(project, app)), ("Value", $"Version = {project.Version}"),
+            ("Detection script", app.RunDetectionAs32Bit
             ? "detection.ps1  ·  run as 32-bit process on 64-bit clients: Yes"
             : "detection.ps1  ·  run as 32-bit process on 64-bit clients: No")));
         AddSection(Paragraph("The scripts also check their own bitness and restart in the right Windows PowerShell if the command is changed.",

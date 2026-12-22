@@ -60,6 +60,10 @@ public sealed class PackageApp
     /// <summary>Editable source folder of this app (absolute path), created by "Create package directory".</summary>
     public string? SourceFolder { get; set; }
 
+    /// <summary>Detection also accepts a newer registered package version. False: exactly this version.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool DetectNewerVersion { get; set; }
+
     /// <summary>Intune "Device restart behavior" of this Win32 app.</summary>
     public RestartBehavior RestartBehavior { get; set; } = RestartBehavior.BasedOnReturnCode;
 
@@ -409,6 +413,7 @@ public sealed class PackageProject
                 DependenciesOf(app.Target))
             {
                 RestartBehavior = app.RestartBehavior,
+                DetectNewerVersion = app.DetectNewerVersion,
                 CompanyPortalDescription = app.CompanyPortalDescription ?? Description
             })
             .ToList();

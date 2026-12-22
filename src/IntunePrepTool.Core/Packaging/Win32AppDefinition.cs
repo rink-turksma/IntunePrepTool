@@ -21,6 +21,9 @@ public sealed record Win32AppDefinition(
     /// <summary>Intune "Device restart behavior".</summary>
     public RestartBehavior RestartBehavior { get; init; } = RestartBehavior.BasedOnReturnCode;
 
+    /// <summary>Detection also accepts a newer registered package version.</summary>
+    public bool DetectNewerVersion { get; init; }
+
     /// <summary>Intune install behavior: System or User.</summary>
     public string InstallBehavior => Context.IntuneInstallBehavior();
 

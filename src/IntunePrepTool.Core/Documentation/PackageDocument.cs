@@ -76,7 +76,8 @@ public sealed partial class PackageDocument
         {
             ["Install"] = Items(app.Components, Install),
             ["Uninstall"] = Items(app.Components.Reverse(), Uninstall),
-            ["Detection"] = Items(app.Components, Detection),
+            ["Detection"] = Items(app.Components, Detection).Prepend(new DocumentItem("Package version", "Registry",
+                $"{Building.PackageRegistration.DisplayPath(project, app)}\nVersion = {project.Version}{(app.DetectNewerVersion && Building.PackageRegistration.CanCompare(project.Version) ? " or newer" : "")}")).ToList(),
             ["Assignment"] = entry?.Assignments.SelectMany(t => t.Value.Select(a => new DocumentItem(a.Description, "Assignment", t.Key))).ToList() ?? []
         };
         return new(fields, lists);
@@ -132,9 +133,12 @@ public sealed partial class PackageDocument
         WingetComponent w => $"WinGet lists {w.PackageId} as installed",
         ChocolateyComponent c => $"Chocolatey lists {c.PackageId} as installed",
         PowerShellScriptComponent p => p.HasAction(false) ? "Marker file written after the script succeeded" : "",
-        RegistryComponent r => r.Entries.Count(e => !e.OnUninstall) is > 0 and var count ? $"{count} registry setting(s) of the installation" : "",
+        RegistryComponent r => Limit(r.Entries.Where(e => !e.OnUninstall && e.Detection != DetectionRule.None).Select(e =>
+            $"{r.Hive}\\{e.KeyPath}" + (e.Action == RegistryAction.RemoveKey ? "" : $" · {(string.IsNullOrEmpty(e.ValueName) ? "(Default)" : e.ValueName)}") +
+            (e.Action != RegistryAction.SetValue ? " is removed" : e.Detection == DetectionRule.Exists ? " exists" : " has the installed value")).ToList()),
         ShortcutComponent s => $"{s.Shortcuts.Count} shortcut(s)",
-        FileFolderComponent f => f.Items.Count(i => !i.OnUninstall) is > 0 and var count ? $"Result of {count} file or folder action(s)" : "",
+        FileFolderComponent f => Limit(f.Items.Where(i => !i.OnUninstall && i.EffectiveDetection != DetectionRule.None).Select(i =>
+            i.DestinationPath + (i.Action == FileFolderAction.Remove ? " is removed" : i.EffectiveDetection == DetectionRule.Content ? " has the content of the package" : " exists")).ToList()),
         ScheduledTaskComponent t => $"Scheduled task {t.TaskName} exists",
         _ => ""
     };

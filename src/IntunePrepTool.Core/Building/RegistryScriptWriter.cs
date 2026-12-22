@@ -18,7 +18,7 @@ internal sealed class RegistryScriptWriter : IComponentScriptWriter
 
     private static void Write(ScriptBuilder script, RegistryComponent component, bool uninstall, bool detect)
     {
-        var entries = component.Entries.Where(e => e.OnUninstall == uninstall).ToList();
+        var entries = component.Entries.Where(e => e.OnUninstall == uninstall && (!detect || e.Detection != DetectionRule.None)).ToList();
         if (entries.Count == 0) return;
         var hive = component.Context == InstallContext.System ? "LocalMachine" : "CurrentUser";
         var view = component.Architecture == PackageArchitecture.X86 ? "Registry32" : "Registry64";
@@ -26,6 +26,7 @@ internal sealed class RegistryScriptWriter : IComponentScriptWriter
         using (script.Indent())
         foreach (var e in entries)
         {
+            if (detect) script.Line($"$check = {Quote(Describe(component, e))}");
             script.Line($"$path = {Quote(e.KeyPath)}").Line($"$name = {Quote(e.ValueName)}");
             if (e.Action == RegistryAction.SetValue) script.Line($"$value = {Value(e)}");
             var open = (detect, e.Action) switch
@@ -40,14 +41,16 @@ internal sealed class RegistryScriptWriter : IComponentScriptWriter
                 if (detect)
                 {
                     if (e.Action == RegistryAction.RemoveKey)
-                        script.Line("if ($null -ne $key) { exit 1 }");
+                        script.Line("if ($null -ne $key) { Exit-NotDetected }");
                     else if (e.Action == RegistryAction.RemoveValue)
-                        script.Line("if ($null -ne $key -and $key.GetValueNames() -contains $name) { exit 1 }");
+                        script.Line("if ($null -ne $key -and $key.GetValueNames() -contains $name) { Exit-NotDetected }");
+                    else if (e.Detection == DetectionRule.Exists)
+                        script.Line("if ($null -eq $key -or $key.GetValueNames() -notcontains $name) { Exit-NotDetected }");
                     else
-                        script.Line("if ($null -eq $key -or $key.GetValueNames() -notcontains $name) { exit 1 }")
-                            .Line($"if ($key.GetValueKind($name) -ne '{e.ValueKind}') {{ exit 1 }}")
+                        script.Line("if ($null -eq $key -or $key.GetValueNames() -notcontains $name) { Exit-NotDetected }")
+                            .Line($"if ($key.GetValueKind($name) -ne '{e.ValueKind}') {{ Exit-NotDetected }}")
                             .Line("$actual = $key.GetValue($name, $null, 'DoNotExpandEnvironmentNames')")
-                            .Line("if (-not [Collections.StructuralComparisons]::StructuralEqualityComparer.Equals($actual, $value)) { exit 1 }");
+                            .Line("if (-not [Collections.StructuralComparisons]::StructuralEqualityComparer.Equals($actual, $value)) { Exit-NotDetected }");
                 }
                 else if (e.Action == RegistryAction.SetValue)
                     script.Line($"$key.SetValue($name, $value, '{e.ValueKind}')");
@@ -61,6 +64,18 @@ internal sealed class RegistryScriptWriter : IComponentScriptWriter
                 script.Line("$registry.DeleteSubKey($path, $false)");
         }
         script.Line("} finally { $registry.Dispose() }");
+    }
+
+    // Data is left out: detection output ends up in logs.
+    internal static string Describe(RegistryComponent component, RegistryEntry e)
+    {
+        var name = string.IsNullOrEmpty(e.ValueName) ? "(Default)" : e.ValueName;
+        return $@"registry {component.Hive}\{e.KeyPath}" + e.Action switch
+        {
+            RegistryAction.RemoveKey => " is removed",
+            RegistryAction.RemoveValue => $" · {name} is removed",
+            _ => $" · {name} {(e.Detection == DetectionRule.Exists ? "exists" : "has the value of the package")}"
+        };
     }
 
     private static string Value(RegistryEntry e) => e.ValueKind switch

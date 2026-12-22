@@ -62,6 +62,6 @@ internal sealed class MsixScriptWriter : IComponentScriptWriter
     public void WriteDetection(ScriptBuilder script, PackageComponent component, PackageProject project)
     {
         Query(script, (MsixComponent)component);
-        script.Line("if (-not $packages.Count) { exit 1 }");
+        script.Line("if (-not $packages.Count) { Exit-NotDetected }");
     }
 }

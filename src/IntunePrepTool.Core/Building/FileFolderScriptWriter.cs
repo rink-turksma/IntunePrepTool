@@ -23,10 +23,11 @@ internal sealed class FileFolderScriptWriter(string? staging = null, Cancellatio
 
     private void Write(ScriptBuilder script, FileFolderComponent component, PackageProject project, bool uninstall, bool detect)
     {
-        var actions = component.Items.Where(i => i.OnUninstall == uninstall);
+        var actions = component.Items.Where(i => i.OnUninstall == uninstall && (!detect || i.EffectiveDetection != DetectionRule.None));
         // Keep explicit operations in editor order. Undo linked copies before their parent folders.
         if (uninstall) actions = actions.Concat(component.Items.Where(i => i.RemoveOnUninstall).Reverse());
-        if (!detect && component.Items.Any(i => i.RemoveOnUninstall && i.Action == FileFolderAction.Copy))
+        if (detect && actions.Any(i => i.EffectiveDetection == DetectionRule.Content) ||
+            !detect && component.Items.Any(i => i.RemoveOnUninstall && i.Action == FileFolderAction.Copy))
             WriteHashFunction(script);
         foreach (var item in actions)
         {
@@ -36,10 +37,11 @@ internal sealed class FileFolderScriptWriter(string? staging = null, Cancellatio
                 .Line(@"if ($targetRoot -notmatch '^[A-Za-z]:\\.' -or $targetRoot -match '%[^%]+%') { throw ""Invalid destination: $targetRoot"" }")
                 .Line("$targetRoot = [IO.Path]::GetFullPath($targetRoot)")
                 .Line("if ($targetRoot -eq [IO.Path]::GetPathRoot($targetRoot)) { throw 'Drive roots are not supported.' }");
+            if (detect) script.Line($"$check = \"{(item.Action == FileFolderAction.Remove ? "removal of" : item.EffectiveDetection == DetectionRule.Content ? "content of" : "existence of")} $targetRoot\"");
             if (!detect) script.Line($"Write-Output \"{(cleanup ? "Cleanup" : item.Action)}: $targetRoot\"");
             if (item.Action == FileFolderAction.Remove)
             {
-                if (detect) script.Line("if ([IO.File]::Exists($targetRoot) -or [IO.Directory]::Exists($targetRoot)) { exit 1 }");
+                if (detect) script.Line("if ([IO.File]::Exists($targetRoot) -or [IO.Directory]::Exists($targetRoot)) { Exit-NotDetected }");
                 else script.Line("if ([IO.Directory]::Exists($targetRoot)) { [IO.Directory]::Delete($targetRoot, $false) }")
                     .Line("elseif ([IO.File]::Exists($targetRoot)) { [IO.File]::Delete($targetRoot) }");
                 continue;
@@ -63,10 +65,22 @@ internal sealed class FileFolderScriptWriter(string? staging = null, Cancellatio
 
             if (track) BeginTracking(script, component, item, cleanup);
             if (!cleanup) Folders(script, directories, detect, track, false);
-            if (files.Count > 0)
+            if (files.Count > 0 && detect && item.EffectiveDetection == DetectionRule.Content)
+            {
+                script.Line("foreach ($record in @(");
+                foreach (var file in files) script.Line("    " + Quote(Describe(Path.Combine(staging ?? project.SourceFolderFor(component.Target)!, item.SourcePath!.Replace('/', '\\')), file)));
+                script.Line(")) {")
+                    .Line("    $length, $hash, $part = $record.Split('|')")
+                    .Line("    $dest = [IO.Path]::Combine($targetRoot, $part)")
+                    .Line("    $check = \"content of $dest\"")
+                    .Line("    if (-not [IO.File]::Exists($dest) -or [IO.FileInfo]::new($dest).Length -ne [long]$length) { Exit-NotDetected }")
+                    .Line("    if ($hash -and (Get-IptCopyHash $dest) -ne $hash) { Exit-NotDetected }")
+                    .Line("}");
+            }
+            else if (files.Count > 0)
             {
                 BeginLoop(script, files);
-                if (detect) script.Line("    if (-not [IO.File]::Exists($dest)) { exit 1 }");
+                if (detect) script.Line("    $check = \"existence of $dest\"").Line("    if (-not [IO.File]::Exists($dest)) { Exit-NotDetected }");
                 else if (cleanup)
                     script.Line("    if ($owned.ContainsKey($dest) -and [IO.File]::Exists($dest)) {")
                         .Line("        if ((Get-IptCopyHash $dest) -eq $owned[$dest]) { [IO.File]::Delete($dest) }")
@@ -94,6 +108,21 @@ internal sealed class FileFolderScriptWriter(string? staging = null, Cancellatio
             else if (track)
                 script.Line("} finally { $journal.Dispose() }");
         }
+    }
+
+    // Intune runs detection often, so the content of large files is not read on every device: their size has to match.
+    private const long HashLimit = 20 * 1024 * 1024;
+
+    private static string Describe(string source, string part)
+    {
+        var file = new FileInfo(part.Length == 0 ? source : Path.Combine(source, part));
+        var hash = "";
+        if (file.Length <= HashLimit)
+        {
+            using var stream = file.OpenRead();
+            hash = BitConverter.ToString(System.Security.Cryptography.SHA256.HashData(stream));
+        }
+        return $"{file.Length}|{hash}|{part}";
     }
 
     private (List<string>, List<string>) ReadPayload(string source, string relative)
@@ -130,7 +159,7 @@ internal sealed class FileFolderScriptWriter(string? staging = null, Cancellatio
     {
         if (!paths.Any()) return;
         BeginLoop(script, paths);
-        if (detect) script.Line("    if (-not [IO.Directory]::Exists($dest)) { exit 1 }");
+        if (detect) script.Line("    if (-not [IO.Directory]::Exists($dest)) { Exit-NotDetected }");
         else if (cleanup)
             script.Line("    if ($owned[$dest] -eq 'directory' -and [IO.Directory]::Exists($dest) -and [IO.Directory]::GetFileSystemEntries($dest).Length -eq 0) {")
                 .Line("        [IO.Directory]::Delete($dest, $false)")

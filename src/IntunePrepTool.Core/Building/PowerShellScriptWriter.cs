@@ -42,7 +42,7 @@ internal sealed class PowerShellScriptWriter : IComponentScriptWriter
     public void WriteDetection(ScriptBuilder script, PackageComponent component, PackageProject project)
     {
         if (((PowerShellScriptComponent)component).HasAction(false))
-            script.Line(Marker(component)).Line("if (-not [IO.File]::Exists($marker)) { exit 1 }");
+            script.Line(Marker(component)).Line("if (-not [IO.File]::Exists($marker)) { Exit-NotDetected }");
     }
 
     private static void WriteAction(ScriptBuilder script, PowerShellScriptComponent action, bool uninstall)

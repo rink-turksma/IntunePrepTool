@@ -56,9 +56,9 @@ internal sealed class PackageManagerScriptWriter(ComponentKind kind) : IComponen
         if (operation == "list")
         {
             script.Line("$listing = @(& $manager @managerArgs)")
-                .Line("if ($LASTEXITCODE -ne 0) { exit 1 }");
+                .Line("if ($LASTEXITCODE -ne 0) { Exit-NotDetected }");
             if (component is ChocolateyComponent ch)
-                script.Line($"if (-not ($listing -match {Quote("^" + System.Text.RegularExpressions.Regex.Escape(ch.PackageId) + @"\|")})) {{ exit 1 }}");
+                script.Line($"if (-not ($listing -match {Quote("^" + System.Text.RegularExpressions.Regex.Escape(ch.PackageId) + @"\|")})) {{ Exit-NotDetected }}");
             return;
         }
         script.Line("& $manager @managerArgs")

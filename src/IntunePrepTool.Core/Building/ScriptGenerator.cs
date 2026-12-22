@@ -45,7 +45,10 @@ public sealed class ScriptGenerator : IScriptGenerator
         var files = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var install = Start(app);
         var uninstall = Start(app);
-        var detection = new ScriptBuilder().Line("$ErrorActionPreference = 'Stop'");
+        var detection = new ScriptBuilder().Comment($"Detection of {string.Concat(app.DisplayName.Where(c => !char.IsControl(c)))}. Detected: exit code 0 with output. The first check that fails is reported.")
+            .Line("$ErrorActionPreference = 'Stop'")
+            .Line("$check = 'package'")
+            .Line("function Exit-NotDetected { Write-Output \"Not detected: $check\"; exit 1 }");
         copy.Run(() => { foreach (var component in app.Components) Collect(component); });
         void Collect(PackageComponent component)
         {
@@ -89,6 +92,8 @@ public sealed class ScriptGenerator : IScriptGenerator
                 var fileActions = new FileFolderScriptWriter(staging, token);
                 IComponentScriptWriter Writer(PackageComponent component) =>
                     component.Kind == ComponentKind.FileFolder ? fileActions : _writers[component.Kind];
+                PackageRegistration.WriteStart(install, project, app);
+                PackageRegistration.WriteDetection(detection, project, app);
                 foreach (var component in app.Components)
                 {
                     copy.Check();
@@ -97,15 +102,19 @@ public sealed class ScriptGenerator : IScriptGenerator
                         throw new InvalidOperationException($"{msix.Title}: the MSIX manifest changed. Reload the metadata before building.");
                     var writer = Writer(component);
                     install.WriteStep(component, () => writer.WriteInstall(install, component, project));
+                    var title = $"{component.Descriptor.DisplayName}: {component.Title}";
+                    detection.Line().Comment(string.Concat(title.Select(c => char.IsControl(c) ? ' ' : c))).Line($"$check = {ScriptBuilder.Quote(title)}");
                     writer.WriteDetection(detection, component, project);
                 }
                 if (install.Steps.Count == 0) detection.Comment("Uninstall-only package has no installed state.").Line("exit 1");
+                else PackageRegistration.WriteCompleted(install, project, app);
                 if (!installTest)
                     foreach (var component in app.Components.Reverse())
                     {
                         copy.Check();
                         uninstall.WriteStep(component, () => Writer(component).WriteUninstall(uninstall, component, project));
                     }
+                if (!installTest && install.Steps.Count > 0) PackageRegistration.WriteRemoved(uninstall, project, app);
 
                 foreach (var (name, bytes) in install.ActionFiles.Concat(uninstall.ActionFiles))
                 {
@@ -122,7 +131,7 @@ public sealed class ScriptGenerator : IScriptGenerator
                 result = new GeneratedApp(app, source,
                     Save("install.ps1", Finish(install)),
                     installTest ? string.Empty : Save("uninstall.ps1", Finish(uninstall)),
-                    Save("detection.ps1", detection.Line("Write-Output 'Installed'").Line("exit 0")))
+                    Save("detection.ps1", detection.Line().Line("Write-Output 'Installed'").Line("exit 0")))
                 {
                     InstallSteps = install.Steps.ToArray(),
                     UninstallSteps = uninstall.Steps.ToArray()

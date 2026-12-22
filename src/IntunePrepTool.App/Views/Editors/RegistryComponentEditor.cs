@@ -19,7 +19,7 @@ internal sealed class RegistryComponentEditor : EditorBase
         tools.Controls.AddRange([add, import, capture]);
         AddSection(tools);
         var table = new ActionTable("Registry actions", ("Phase", 84), ("Action", 110),
-            ("Key", 198), ("Name", 112), ("Type", 96), ("Data", 120));
+            ("Key", 178), ("Name", 104), ("Type", 84), ("Data", 100), ("Detection", 98));
         AddSection(table);
         var up = new ModernButton("", ButtonVariant.Subtle, Icons.Up) { AccessibleName = "Move up" };
         var down = new ModernButton("", ButtonVariant.Subtle, Icons.Down) { AccessibleName = "Move down" };
@@ -37,7 +37,8 @@ internal sealed class RegistryComponentEditor : EditorBase
             string.IsNullOrWhiteSpace(e.KeyPath) ? "Enter key" : e.KeyPath,
             e.Action == RegistryAction.RemoveKey ? "—" : e.ValueName.Length == 0 ? "(Default)" : e.ValueName,
             e.Action == RegistryAction.SetValue ? e.ValueKind.ToString() : "—",
-            e.Action == RegistryAction.SetValue ? e.Value.ReplaceLineEndings(" · ") : "—"];
+            e.Action == RegistryAction.SetValue ? e.Value.ReplaceLineEndings(" · ") : "—",
+            e.OnUninstall || e.Detection == DetectionRule.None ? "—" : e.Action != RegistryAction.SetValue ? "Is removed" : e.Detection == DetectionRule.Exists ? "Exists" : "Equal value"];
         void SelectRow()
         {
             var i = table.Index;
@@ -109,13 +110,21 @@ internal sealed class RegistryComponentEditor : EditorBase
             details.Controls.Add(Field("Data", BoundTextBox(item.Value, v => { item.Value = v; Update(); }, project, multiline: true),
                 "DWord and QWord use unsigned decimal. Enter one line per MultiString item or hex bytes for Binary (01 FF 0A)."));
             row.Controls.Add(details);
+            var rules = new[] { DetectionRule.Default, DetectionRule.Exists, DetectionRule.None };
+            var rule = new ModernComboBox { AccessibleName = "Detection" };
+            rule.Items.AddRange(["Must have this result", "Value must exist, data may differ", "Don't check"]);
+            rule.SelectedIndex = Math.Max(0, Array.IndexOf(rules, item.Detection));
+            rule.SelectedIndexChanged += (_, _) => { item.Detection = rules[rule.SelectedIndex]; Update(); project.MarkDirty(); };
+            var detection = Field("Detection", rule, "Choose a looser rule for data that users or the app change. The package version is always checked.");
+            row.Controls.Add(detection);
             void ShowFields()
             {
+                detection.Visible = !item.OnUninstall;
                 name.Visible = item.Action != RegistryAction.RemoveKey;
                 details.Visible = item.Action == RegistryAction.SetValue;
             }
             ShowFields();
-            phase.SelectedIndexChanged += (_, _) => { item.OnUninstall = phase.SelectedIndex == 1; Update(); project.MarkDirty(); };
+            phase.SelectedIndexChanged += (_, _) => { item.OnUninstall = phase.SelectedIndex == 1; ShowFields(); Update(); project.MarkDirty(); };
             kind.SelectedIndexChanged += (_, _) =>
             {
                 if (kind.SelectedItem is RegistryValueKind type) { item.ValueKind = type; Update(); project.MarkDirty(); }

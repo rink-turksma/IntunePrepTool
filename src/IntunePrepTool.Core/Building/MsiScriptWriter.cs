@@ -46,7 +46,7 @@ internal sealed class MsiScriptWriter(Func<InstallContext, string> logFolder) : 
         script.Line("        $found = $true; break")
             .Line("    } finally { $hive.Dispose() }")
             .Line("}")
-            .Line("if (-not $found) { exit 1 }");
+            .Line("if (-not $found) { Exit-NotDetected }");
     }
 
     private static string Literal(string value) => "'" + System.Text.RegularExpressions.Regex.Replace(

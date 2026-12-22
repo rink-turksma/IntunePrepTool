@@ -11,7 +11,7 @@ internal sealed class FileFolderComponentEditor : SourceEditorBase
     private readonly FileFolderComponent _component;
     private readonly PackageProject _project;
     private readonly ActionTable _list = new("File actions", ("Phase", 82), ("Action", 108),
-        ("Source", 135), ("Destination", 230), ("Existing", 88), ("Cleanup", 76));
+        ("Source", 125), ("Destination", 190), ("Existing", 80), ("Cleanup", 72), ("Detection", 104));
     private readonly FlowLayoutPanel _details = Ui.Stack();
     private readonly ModernButton _up = new("", ButtonVariant.Subtle, Icons.Up) { AccessibleName = "Move up" };
     private readonly ModernButton _down = new("", ButtonVariant.Subtle, Icons.Down) { AccessibleName = "Move down" };
@@ -187,7 +187,13 @@ internal sealed class FileFolderComponentEditor : SourceEditorBase
         return [phase, action, Path.GetFileName(entry.SourcePath) ?? "—",
             string.IsNullOrEmpty(entry.DestinationPath) ? "Choose a path" : entry.DestinationPath,
             entry.Action == FileFolderAction.Copy ? entry.Overwrite ? "Replace" : "Skip" : "—",
-            entry.RemoveOnUninstall ? "Yes" : "—"];
+            entry.RemoveOnUninstall ? "Yes" : "—",
+            entry.OnUninstall ? "—" : entry.EffectiveDetection switch
+            {
+                DetectionRule.None => "—",
+                DetectionRule.Content => "Content",
+                _ => entry.Action == FileFolderAction.Remove ? "Is removed" : "Exists"
+            }];
     }
 
     private void RefreshRows(int selected)
@@ -263,6 +269,13 @@ internal sealed class FileFolderComponentEditor : SourceEditorBase
             if (dialog.ShowDialog(this) != DialogResult.OK) return;
             destination.Text = copying && folder != true ? entry.InFolder(dialog.SelectedPath) : dialog.SelectedPath;
         };
+        var rules = copying ? new[] { DetectionRule.Default, DetectionRule.Content, DetectionRule.None } : [DetectionRule.Default, DetectionRule.None];
+        var rule = new ModernComboBox { AccessibleName = "Detection", Width = S(300) };
+        rule.Items.AddRange(copying ? ["Must exist", "Same content as in the package", "Don't check"]
+            : [entry.Action == FileFolderAction.Remove ? "Must be removed" : "Must exist", "Don't check"]);
+        rule.SelectedIndex = Math.Max(0, Array.IndexOf(rules, entry.Detection));
+        var ruleHint = Ui.Caption("", S(530));
+        var detection = Ui.Field("Detection", rule);
         if (copying)
         {
             var policy = Ui.Row(S(4));
@@ -273,10 +286,17 @@ internal sealed class FileFolderComponentEditor : SourceEditorBase
             replace.CheckedChanged += (_, _) => { entry.Overwrite = replace.Checked; Changed(); };
         }
         _details.Controls.Add(cleanup);
+        _details.Controls.Add(detection);
+        _details.Controls.Add(ruleHint);
         _details.Controls.Add(note);
         void Explain()
         {
             cleanup.Visible = !entry.OnUninstall && entry.Action != FileFolderAction.Remove;
+            detection.Visible = ruleHint.Visible = !entry.OnUninstall;
+            ruleHint.Text = entry.Detection == DetectionRule.Content
+                ? entry.Overwrite ? "If someone changes the file, Intune installs the app again. Of files above 20 MB only the size is compared."
+                    : "Works only with Overwrite existing files. Until then detection checks that the file exists."
+                : "The package version is always checked as well.";
             note.Text = entry.RemoveOnUninstall ? "Only new, unchanged copies and empty folders are removed. Overwritten files stay in place and are not restored." :
                 entry.Action == FileFolderAction.Remove ? "Only a single file or an empty directory will be removed." :
                 folder == true ? "The contents of the source folder go directly into this destination." :
@@ -289,6 +309,7 @@ internal sealed class FileFolderComponentEditor : SourceEditorBase
             RefreshStatus();
             _project.MarkDirty();
         }
+        rule.SelectedIndexChanged += (_, _) => { entry.Detection = rules[rule.SelectedIndex]; Changed(); };
         uninstall.CheckedChanged += (_, _) =>
         {
             entry.OnUninstall = uninstall.Checked;

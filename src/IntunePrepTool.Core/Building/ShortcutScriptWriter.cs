@@ -54,7 +54,7 @@ internal sealed class ShortcutScriptWriter : IComponentScriptWriter
                     .Line("    $matchesLink = $existing.TargetPath -eq $linkTarget -and $existing.Arguments -ceq $linkArgs")
                     .Line("}");
             }
-            if (mode == Mode.Detect) script.Line("if (-not $matchesLink) { exit 1 }");
+            if (mode == Mode.Detect) script.Line("if (-not $matchesLink) { Exit-NotDetected }");
             else if (mode == Mode.Uninstall)
                 script.Line("if ($matchesLink) { [IO.File]::Delete($linkPath) }");
             else

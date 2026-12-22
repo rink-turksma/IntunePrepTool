@@ -35,7 +35,7 @@ internal sealed class ExeScriptWriter : IComponentScriptWriter
         var exe = (ExeComponent)component;
         if (string.IsNullOrWhiteSpace(exe.DetectionKey) || exe.DetectionView is not ("Registry32" or "Registry64"))
         {
-            script.Line(Marker(exe)).Line("if (-not [IO.File]::Exists($marker)) { exit 1 }");
+            script.Line(Marker(exe)).Line("if (-not [IO.File]::Exists($marker)) { Exit-NotDetected }");
             return;
         }
         var hive = exe.Context == InstallContext.System ? "LocalMachine" : "CurrentUser";
@@ -43,7 +43,7 @@ internal sealed class ExeScriptWriter : IComponentScriptWriter
         script.Line($"$hive = [Microsoft.Win32.RegistryKey]::OpenBaseKey('{hive}', '{exe.DetectionView}')")
             .Line("try {")
             .Line($"    $key = $hive.OpenSubKey({Quote(path)})")
-            .Line("    if (-not $key) { exit 1 }")
+            .Line("    if (-not $key) { Exit-NotDetected }")
             .Line("    $key.Dispose()")
             .Line("} finally { $hive.Dispose() }");
     }

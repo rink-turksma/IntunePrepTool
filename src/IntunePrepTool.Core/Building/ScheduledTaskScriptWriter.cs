@@ -131,6 +131,6 @@ internal sealed class ScheduledTaskScriptWriter : IComponentScriptWriter
     public void WriteDetection(ScriptBuilder script, PackageComponent component, PackageProject project)
     {
         WriteNames(script, (ScheduledTaskComponent)component);
-        script.Line("if (-not (Get-ScheduledTask -TaskName $taskName -TaskPath $taskPath -ErrorAction SilentlyContinue)) { exit 1 }");
+        script.Line("if (-not (Get-ScheduledTask -TaskName $taskName -TaskPath $taskPath -ErrorAction SilentlyContinue)) { Exit-NotDetected }");
     }
 }

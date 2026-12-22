@@ -594,8 +594,17 @@ internal sealed class ModernComboBox : ComboBox
             TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
     }
 
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern IntPtr SendMessage(IntPtr window, int message, IntPtr wParam, IntPtr lParam);
+
     protected override void WndProc(ref Message m)
     {
+        // Scrolling the page with the pointer over a closed list must not change the choice: scroll the page instead.
+        if (m.Msg == 0x020A && !DroppedDown) // WM_MOUSEWHEEL
+        {
+            if (Parent is { IsHandleCreated: true } parent) m.Result = SendMessage(parent.Handle, m.Msg, m.WParam, m.LParam);
+            return;
+        }
         base.WndProc(ref m);
         const int WmPaint = 0x000F;
         if (m.Msg != WmPaint) return;

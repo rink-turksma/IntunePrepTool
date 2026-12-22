@@ -300,6 +300,17 @@ All ten listed actions have editors and script writers. Check the target device 
 | File or folder | ✓ | ✓ | |
 | Scheduled task | ✓ | ✓ | "At startup" only in System |
 
+## Detection
+
+`detection.ps1` checks two things, in this order. The first check that fails is reported as `Not detected: …` with exit code 1, so you can see the reason when you run the script yourself.
+
+1. **The package version.** After everything has succeeded, `install.ps1` writes the version to the registry, like version 1.x did: `SOFTWARE\Intune_<customer>\<app name>`, value `Version`. System apps use HKLM (32-bit apps below WOW6432Node), User apps HKCU. Without a customer the key is `SOFTWARE\IntunePrepTool\<app name>`. The uninstall script removes the key, unless another version has replaced it. The Win32 app page shows the exact key. There you also choose between exactly this version (default) and this version or newer.
+2. **Every action of the app:** product code, package ID, registry value, file and so on.
+
+Per **registry** action choose *Must have this result* (default), *Value must exist, data may differ* or *Don't check*. Per **file or folder** action choose *Must exist* (default), *Same content as in the package* (only with Overwrite existing files) or *Don't check*. Use a loose rule for settings that users change themselves: otherwise Intune installs the app again after every change.
+
+Apps built before preview 43 keep their old detection in Intune. Create the .intunewin again and upload it to use this.
+
 ## Documentation in Word
 
 **Documentation** in the package editor creates `<package> documentation.docx` next to the package file: package details and, per Win32 app, the settings, install, uninstall and detection actions, assignments and Intune app IDs. An existing document is never replaced. Nothing is built or uploaded.
