@@ -82,6 +82,13 @@ public sealed class PackageApp
 
     public DateTime? LastUploadUtc { get; set; }
 
+    /// <summary>Tenant of <see cref="LastUploadUtc"/> (null in packages from before preview 41).</summary>
+    public string? LastUploadTenant { get; set; }
+
+    /// <summary>True when the last .intunewin is in this tenant already.</summary>
+    public bool IsUploaded(string tenant) => LastUploadUtc > LastBuildUtc && IntuneAppIds.ContainsKey(tenant) &&
+        string.Equals(LastUploadTenant ?? (IntuneAppIds.Count == 1 ? tenant : null), tenant, StringComparison.OrdinalIgnoreCase);
+
     /// <summary>Intune assignments per tenant name, used at every upload to that tenant.</summary>
     public Dictionary<string, List<AppAssignment>> Assignments
     {

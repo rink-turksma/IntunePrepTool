@@ -172,6 +172,8 @@ internal sealed class UploadForm : DialogForm
             _directory = null;
             _tenantApps = [];
             foreach (var row in _rows) { row.Supersedes.Clear(); ShowSummary(row); ShowAssignments(row); }
+            _message.Visible = false;
+            SelectMissing();
             await LoadTenantAppsAsync();
         };
         _reload.Click += async (_, _) => await LoadTenantAppsAsync();
@@ -195,6 +197,7 @@ internal sealed class UploadForm : DialogForm
             }
             if (!_rows.Any(r => r.Built))
                 _message.Show(StatusKind.Warning, "Nothing to upload yet", "Use Build → Create .intunewin first.");
+            SelectMissing();
             await LoadTenantAppsAsync();
         };
         UpdateButtons();
@@ -206,6 +209,19 @@ internal sealed class UploadForm : DialogForm
     {
         if (IsDisposed) return;
         _log.AppendText($"{DateTime.Now:T}  {line}{Environment.NewLine}");
+    }
+
+    // After a partial upload the package can be closed and opened again: don't offer the finished apps a second time.
+    private void SelectMissing()
+    {
+        var built = _rows.Where(r => r.Built).ToList();
+        var done = _external is null && SelectedTenant is { } tenant
+            ? built.Where(r => _project.FindApp(r.App.Target)?.IsUploaded(tenant.Name) == true).ToList() : [];
+        var partial = done.Count > 0 && done.Count < built.Count;
+        foreach (var row in built) row.Include.Checked = !partial || !done.Contains(row);
+        if (partial)
+            _message.Show(StatusKind.Info, "Part of this package is already in this tenant",
+                $"{string.Join(", ", done.Select(r => r.App.DisplayName))}: uploaded from the same build, so not selected. Upload sends only the rest.");
     }
 
     private void UpdateButtons()
@@ -336,6 +352,7 @@ internal sealed class UploadForm : DialogForm
                 if (_project.FindApp(result.Target) is not { } entry) return;
                 entry.IntuneAppIds[tenant.Name] = result.AppId;
                 entry.LastUploadUtc = DateTime.UtcNow;
+                entry.LastUploadTenant = tenant.Name;
                 _project.MarkDirty();
                 Uploaded = true;
             }

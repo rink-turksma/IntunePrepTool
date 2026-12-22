@@ -58,6 +58,7 @@ public static class PackageUpdate
             app.LastBuildUtc = null;
             app.LastBuildFingerprint = null;
             app.LastUploadUtc = null;
+            app.LastUploadTenant = null;
         }
 
         // Publish the project and its source trees together. Never modify the previous version.

@@ -22,6 +22,7 @@ internal sealed class FakeIntune : HttpMessageHandler
     /// <summary>403 for this many requests to the first address of an app.</summary>
     public int Forbidden;
     public bool ForbiddenUntilRenewed { get; init; }
+    public bool FailRenewal { get; init; }
     /// <summary>403 for every request once this many apps exist.</summary>
     public int ForbiddenFromApp { get; init; } = int.MaxValue;
     public int Renewals { get; private set; }
@@ -48,7 +49,7 @@ internal sealed class FakeIntune : HttpMessageHandler
                 {
                     Content = new StringContent("""
                         <?xml version="1.0" encoding="utf-8"?><Error><Code>AuthenticationFailed</Code><Message>Server failed to authenticate the request.</Message>
-                        <AuthenticationErrorDetail>Signature not valid in the specified time frame: Start [17:03:45] - Expiry [17:23:45] - Current [17:03:43]</AuthenticationErrorDetail></Error>
+                        <AuthenticationErrorDetail>SAS identifier cannot be found for specified signed identifier</AuthenticationErrorDetail></Error>
                         """.Trim(), Encoding.UTF8, "application/xml")
                 };
             if (StallStorage) await Task.Delay(Timeout.Infinite, cancellationToken);
@@ -83,7 +84,7 @@ internal sealed class FakeIntune : HttpMessageHandler
             json = FailStorage ? """{"uploadState":"azureStorageUriRequestFailed"}"""
                 : _polls++ < PendingPolls ? """{"uploadState":"azureStorageUriRequestPending"}"""
                 : _renewed && !_awaitingCommit
-                ? """{"uploadState":"azureStorageUriRenewalSuccess","azureStorageUri":"https://storage.example/blob?sig=new"}"""
+                ? FailRenewal ? """{"uploadState":"azureStorageUriRenewalFailed"}""" : """{"uploadState":"azureStorageUriRenewalSuccess","azureStorageUri":"https://storage.example/blob?sig=new"}"""
                 : !_awaitingCommit
                 ? """{"uploadState":"azureStorageUriRequestSuccess","azureStorageUri":"https://storage.example/blob?sig=abc"}"""
                 : """{"uploadState":"commitFileSuccess"}""";
@@ -298,28 +299,85 @@ public sealed class UploadTests : IDisposable
         Assert.Single(fake.Apps);
     }
 
-    [Theory]
-    [InlineData(1, 0)]  // refused once because of a clock difference: waiting is enough
-    [InlineData(0, 1)] // refused until renewed: one new address for all parallel blocks
-    public async Task A_refused_storage_address_is_retried_and_then_renewed(int forbidden, int renewals)
+    private async Task<List<string>> UploadOne(FakeIntune fake, TimeSpan patience, TimeSpan giveUp)
     {
         var project = Project();
         project.RemoveApp(project.Targets[1]);
         project.Apps[0].LastIntuneWin = FakeBuild(project.SourceFolderName(project.Targets[0]), 1_500_000);
         var plan = IntuneUploader.Plan(project, project.Targets);
-        var fake = new FakeIntune { Forbidden = forbidden, ForbiddenUntilRenewed = renewals > 0 };
         using var http = new HttpClient(fake);
         var log = new List<string>();
-        await new IntuneUploader(http, "token") { PollInterval = TimeSpan.Zero, StallTimeout = TimeSpan.FromSeconds(4) }
-            .UploadAsync(project, plan, null, new Dictionary<AppTarget, string>(), new SyncProgress(log), CancellationToken.None);
-        Assert.Equal(renewals, fake.Renewals);
+        try
+        {
+            await new IntuneUploader(http, "token")
+            {
+                PollInterval = TimeSpan.Zero, AddressPause = TimeSpan.FromMilliseconds(1), AddressPatience = patience, AddressGiveUp = giveUp
+            }.UploadAsync(project, plan, null, new Dictionary<AppTarget, string>(), new SyncProgress(log), CancellationToken.None);
+        }
+        finally
+        {
+            lock (log)
+            {
+                Assert.Contains(log, l => l.Contains("SAS identifier cannot be found") && l.Contains("30 seconds"));
+                Assert.DoesNotContain(log, l => l.Contains("sig=")); // the address is a secret
+            }
+        }
+        return log;
+    }
+
+    private static readonly TimeSpan Long = TimeSpan.FromMinutes(5);
+
+    [Fact]
+    public async Task A_new_storage_address_gets_time_without_using_up_the_attempts()
+    {
+        var fake = new FakeIntune { Forbidden = 60 }; // far more than BlockAttempts for the 5 blocks
+        await UploadOne(fake, Long, Long);
+        Assert.Equal(0, fake.Renewals);
         Assert.Single(fake.Apps);
         Assert.DoesNotContain(fake.Requests, r => r.Method == HttpMethod.Delete);
-        lock (log)
-        {
-            Assert.Contains(log, l => l.Contains("Start [17:03:45]") && l.Contains("retrying"));
-            Assert.DoesNotContain(log, l => l.Contains("sig=")); // the address is a secret
-        }
+    }
+
+    [Fact]
+    public async Task An_address_that_stays_refused_is_renewed_once_for_all_blocks()
+    {
+        var fake = new FakeIntune { ForbiddenUntilRenewed = true };
+        await UploadOne(fake, TimeSpan.Zero, Long);
+        Assert.Equal(1, fake.Renewals);
+        Assert.Single(fake.Apps);
+    }
+
+    [Fact]
+    public async Task A_refused_renewal_does_not_end_the_upload()
+    {
+        // What Intune did on 22 December 2026: 403 on the new address, then azureStorageUriRenewalFailed.
+        var fake = new FakeIntune { Forbidden = 60, FailRenewal = true };
+        var log = await UploadOne(fake, TimeSpan.Zero, Long);
+        Assert.Contains(log, l => l.Contains("azureStorageUriRenewalFailed") && l.Contains("current one"));
+        Assert.DoesNotContain(fake.Requests, r => r.Method == HttpMethod.Delete);
+    }
+
+    [Fact]
+    public async Task An_address_that_is_never_accepted_ends_with_the_explanation_of_Azure()
+    {
+        var fake = new FakeIntune { ForbiddenFromApp = 1 };
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => UploadOne(fake, Long, TimeSpan.FromMilliseconds(300)));
+        Assert.Contains("SAS identifier cannot be found", error.Message);
+        Assert.Contains(fake.Requests, r => r.Method == HttpMethod.Delete);
+    }
+
+    [Fact]
+    public void Only_an_upload_of_the_last_build_to_the_same_tenant_counts_as_uploaded()
+    {
+        var built = new DateTime(2026, 12, 22, 17, 0, 0, DateTimeKind.Utc);
+        var app = new PackageApp { LastBuildUtc = built, LastUploadUtc = built.AddMinutes(5), IntuneAppIds = new() { ["Contoso"] = "1" } };
+        Assert.True(app.IsUploaded("contoso")); // package from before the tenant was saved
+        app.IntuneAppIds["Fabrikam"] = "2";
+        Assert.False(app.IsUploaded("Contoso"));
+        app.LastUploadTenant = "Contoso";
+        Assert.True(app.IsUploaded("Contoso"));
+        Assert.False(app.IsUploaded("Fabrikam"));
+        app.LastBuildUtc = built.AddHours(1);
+        Assert.False(app.IsUploaded("Contoso"));
     }
 
     [Fact]
@@ -335,7 +393,7 @@ public sealed class UploadTests : IDisposable
         using var http = new HttpClient(fake);
         var kept = new List<UploadedApp>();
         var error = await Assert.ThrowsAsync<PartialUploadException>(() =>
-            new IntuneUploader(http, "token") { PollInterval = TimeSpan.Zero, StallTimeout = TimeSpan.FromSeconds(4) }
+            new IntuneUploader(http, "token") { PollInterval = TimeSpan.Zero, AddressPause = TimeSpan.Zero, AddressGiveUp = TimeSpan.FromMilliseconds(50) }
                 .UploadAsync(project, plan, null, new Dictionary<AppTarget, string>(), null, CancellationToken.None, new Keep(kept)));
         Assert.Equal("app-1", Assert.Single(kept).AppId);
         Assert.True(Assert.Single(error.Uploaded).Relationships!.Success);

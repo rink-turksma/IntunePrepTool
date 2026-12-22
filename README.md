@@ -134,7 +134,7 @@ File and folder imports, installer preparation and script generation run in the 
 
 **Large packages.** Intune accepts Win32 apps up to 30 GB. Packaging and uploading use temporary space on the drive with your `%TEMP%` folder: IntunePrepTool warns when that is tight before packaging, and stops before the upload when the content does not fit.
 
-**When an upload fails halfway.** A new storage address can be refused for a few seconds (HTTP 403) when the clocks of Intune and Azure Storage differ. IntunePrepTool waits, tries again and then asks for a new address. If one app of a package still fails, the apps that are already in Intune get their supersedence, dependencies and assignments, and their IDs are saved. They are no longer selected, so **Upload** then sends only the rest.
+**When an upload fails halfway.** Azure Storage can refuse a new upload address (HTTP 403) for about 30 seconds, until it knows the access policy behind it. Small apps run into this most. IntunePrepTool keeps trying for up to 3 minutes and shows that in the log. If one app of a package still fails, the apps that are already in Intune get their supersedence, dependencies and assignments, and their IDs are saved. They are no longer selected, so **Upload** then sends only the rest. That also works after you close and reopen the package.
 
 Choose one context at a time for a combined project. Each app has one install entry point, one uninstall entry
 point in reverse action order, and one detection script. The action files in that folder belong to the package.

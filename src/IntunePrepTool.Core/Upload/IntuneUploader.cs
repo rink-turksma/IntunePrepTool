@@ -104,6 +104,15 @@ public sealed class IntuneUploader(HttpClient http, string accessToken)
     /// <summary>The SAS address is valid for a limited time; renew it when the upload takes longer than this.</summary>
     public TimeSpan RenewAfter { get; init; } = TimeSpan.FromMinutes(7);
 
+    /// <summary>Pause between two attempts while Azure Storage refuses the address with 403.</summary>
+    public TimeSpan AddressPause { get; init; } = TimeSpan.FromSeconds(3);
+
+    /// <summary>How long a new address may be refused before a new one is requested (Azure documents about 30 seconds).</summary>
+    public TimeSpan AddressPatience { get; init; } = TimeSpan.FromSeconds(75);
+
+    /// <summary>The upload fails when an address is still refused after this time.</summary>
+    public TimeSpan AddressGiveUp { get; init; } = TimeSpan.FromMinutes(3);
+
     /// <summary>detection.ps1 of the same build: &lt;build&gt;\&lt;app&gt;\output\install.intunewin → &lt;build&gt;\&lt;app&gt;\source\detection.ps1.</summary>
     public static string DetectionScriptFor(string intuneWin) =>
         Path.Combine(Path.GetDirectoryName(Path.GetDirectoryName(intuneWin)!)!, "source", "detection.ps1");
@@ -493,7 +502,7 @@ public sealed class IntuneUploader(HttpClient http, string accessToken)
     {
         var (total, chunkSize) = BlockLayout(size, ParallelBlocks);
         var host = new Uri(storageUri).Host;
-        using var address = new StorageAddress(storageUri, async token =>
+        using var address = new StorageAddress(this, storageUri, progress, async token =>
         {
             progress?.Report("Renewing the Azure Storage address…");
             await _graph.PostAsync($"{filePath}/renewUpload", [], token).ConfigureAwait(false);
@@ -560,18 +569,23 @@ public sealed class IntuneUploader(HttpClient http, string accessToken)
         for (var attempt = 1; ; attempt++)
         {
             string reason;
+            var current = address.Uri;
             try
             {
-                using var commit = new HttpRequestMessage(HttpMethod.Put, $"{address.Uri}&comp=blocklist")
+                using var commit = new HttpRequestMessage(HttpMethod.Put, $"{current}&comp=blocklist")
                 {
                     Content = new StringContent(list.ToString(), Encoding.UTF8, "application/xml")
                 };
                 using var result = await http.SendAsync(commit, ct).ConfigureAwait(false);
                 if (result.IsSuccessStatusCode) return;
                 reason = await StorageErrorAsync(result, ct).ConfigureAwait(false);
-                if (attempt >= BlockAttempts || (int)result.StatusCode is not (403 or 408 or 429 or >= 500 and < 600))
+                if (result.StatusCode == System.Net.HttpStatusCode.Forbidden && await address.WaitAsync(current, reason, ct).ConfigureAwait(false))
+                {
+                    attempt--;
+                    continue;
+                }
+                if (attempt >= BlockAttempts || (int)result.StatusCode is not (408 or 429 or >= 500 and < 600))
                     throw new InvalidOperationException($"Azure Storage refused the block list: {reason}");
-                if (result.StatusCode == System.Net.HttpStatusCode.Forbidden && attempt > 1) await address.RenewAsync(address.Uri, ct).ConfigureAwait(false);
             }
             catch (HttpRequestException ex) when (attempt < BlockAttempts) { reason = ex.Message; }
             progress?.Report($"Completing the transfer failed ({reason}), retrying ({attempt + 1}/{BlockAttempts})…");
@@ -590,27 +604,89 @@ public sealed class IntuneUploader(HttpClient http, string accessToken)
         public void Confirm(long bytes) => Interlocked.Add(ref _confirmed, bytes);
     }
 
-    /// <summary>The signed upload address, shared by all parallel blocks.</summary>
-    private sealed class StorageAddress(string uri, Func<CancellationToken, Task<string>> renew) : IDisposable
+    /// <summary>
+    /// The signed upload address, shared by all parallel blocks. It refers to an access policy on the storage container, and
+    /// Azure needs up to about 30 seconds before it knows a new policy. Until then a good address is refused with 403
+    /// ("SAS identifier cannot be found"). A large app doesn't notice: its first block takes longer than that to send.
+    /// </summary>
+    private sealed class StorageAddress(IntuneUploader owner, string uri, IProgress<string>? progress, Func<CancellationToken, Task<string>> renew) : IDisposable
     {
         private readonly SemaphoreSlim _lock = new(1, 1);
         private readonly System.Diagnostics.Stopwatch _age = System.Diagnostics.Stopwatch.StartNew();
         private string _uri = uri;
+        private System.Diagnostics.Stopwatch? _refused;
+        private TimeSpan _nextReport;
+        private bool _renewTried;
 
         public string Uri => Volatile.Read(ref _uri);
         public TimeSpan Age => _age.Elapsed;
 
-        /// <summary>Asks for a new address, unless another block already replaced <paramref name="rejected"/>.</summary>
-        public async Task RenewAsync(string rejected, CancellationToken ct)
+        /// <summary>Asks for a new address, unless another block already replaced <paramref name="current"/>.</summary>
+        public async Task RenewAsync(string current, CancellationToken ct)
         {
             await _lock.WaitAsync(ct).ConfigureAwait(false);
             try
             {
-                if (Uri != rejected) return;
-                Volatile.Write(ref _uri, await renew(ct).ConfigureAwait(false));
-                _age.Restart();
+                if (Uri == current) await ReplaceAsync(ct).ConfigureAwait(false);
             }
             finally { _lock.Release(); }
+        }
+
+        private async Task ReplaceAsync(CancellationToken ct)
+        {
+            Volatile.Write(ref _uri, await renew(ct).ConfigureAwait(false));
+            _age.Restart();
+            _refused = null;
+        }
+
+        public async Task AcceptedAsync(CancellationToken ct)
+        {
+            if (Volatile.Read(ref _refused) is null) return;
+            await _lock.WaitAsync(ct).ConfigureAwait(false);
+            _refused = null;
+            _renewTried = false;
+            _lock.Release();
+        }
+
+        /// <summary>After a 403: waits until the request can be tried again. False when it has taken too long.</summary>
+        public async Task<bool> WaitAsync(string rejected, string reason, CancellationToken ct)
+        {
+            await _lock.WaitAsync(ct).ConfigureAwait(false);
+            try
+            {
+                if (Uri != rejected) return true;
+                if (_refused is null)
+                {
+                    _refused = System.Diagnostics.Stopwatch.StartNew();
+                    _nextReport = TimeSpan.Zero;
+                }
+                var waited = _refused.Elapsed;
+                if (waited >= owner.AddressGiveUp) return false;
+                if (waited >= _nextReport)
+                {
+                    progress?.Report(waited < TimeSpan.FromSeconds(1)
+                        ? $"Azure Storage does not know the new upload address yet ({reason}). This can take about 30 seconds; trying again…"
+                        : $"Still waiting for Azure Storage to accept the upload address ({waited.TotalSeconds:N0} s)…");
+                    _nextReport = waited + TimeSpan.FromSeconds(10);
+                }
+                // An old address has probably expired. A new one only needs time: Intune refuses to renew it that early.
+                if (!_renewTried && (Age >= owner.RenewAfter || waited >= owner.AddressPatience))
+                {
+                    _renewTried = true;
+                    try
+                    {
+                        await ReplaceAsync(ct).ConfigureAwait(false);
+                        return true;
+                    }
+                    catch (Exception ex) when (!ct.IsCancellationRequested && ex is InvalidOperationException or TimeoutException or GraphException or InvalidDataException)
+                    {
+                        progress?.Report($"No new address ({ex.Message}) Trying the current one again…");
+                    }
+                }
+            }
+            finally { _lock.Release(); }
+            await Task.Delay(owner.AddressPause, ct).ConfigureAwait(false);
+            return true;
         }
 
         public void Dispose() => _lock.Dispose();
@@ -653,10 +729,23 @@ public sealed class IntuneUploader(HttpClient http, string accessToken)
                 };
                 request.Headers.ExpectContinue = false;
                 using var response = await http.SendAsync(request, stall.Token).ConfigureAwait(false);
-                if (response.IsSuccessStatusCode) return;
+                if (response.IsSuccessStatusCode)
+                {
+                    await address.AcceptedAsync(ct).ConfigureAwait(false);
+                    return;
+                }
                 var status = (int)response.StatusCode;
                 var reason = await StorageErrorAsync(response, ct).ConfigureAwait(false);
-                if (attempt >= BlockAttempts || status is not (403 or 408 or 429 or >= 500 and < 600))
+                if (status == 403)
+                {
+                    counter.Add(-content.Sent);
+                    watchdog.Cancel();
+                    if (!await address.WaitAsync(uri, reason, ct).ConfigureAwait(false))
+                        throw new InvalidOperationException($"Azure Storage kept refusing the upload address: {reason}");
+                    attempt--; // waiting for the address is not a failed transfer
+                    continue;
+                }
+                if (attempt >= BlockAttempts || status is not (408 or 429 or >= 500 and < 600))
                     throw new InvalidOperationException($"Azure Storage refused block {index + 1}/{total}: {reason}");
                 counter.Add(-content.Sent);
                 var retry = response.Headers.RetryAfter;
@@ -664,9 +753,6 @@ public sealed class IntuneUploader(HttpClient http, string accessToken)
                     ?? TimeSpan.FromSeconds(Math.Min(10, attempt * 2)) * (StallTimeout < TimeSpan.FromSeconds(5) ? 0 : 1);
                 progress?.Report($"Block {index + 1}/{total} failed ({reason}), retrying ({attempt + 1}/{BlockAttempts})…");
                 if (delay > TimeSpan.Zero) await Task.Delay(delay, ct).ConfigureAwait(false);
-                // A new address can be refused for a few seconds when the clocks of Intune and Azure Storage differ.
-                // Waiting solves that; when it doesn't, the address itself is no longer good.
-                if (status == 403 && attempt > 1) await address.RenewAsync(uri, ct).ConfigureAwait(false);
             }
             catch (Exception ex) when (!ct.IsCancellationRequested && ex is HttpRequestException or TaskCanceledException)
             {
