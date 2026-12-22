@@ -1002,7 +1002,7 @@ internal static class Program
         host.Controls.Add(editor);
         render(host, "registry");
         var table = Descendants(editor).OfType<DataGridView>().Single();
-        if (table.Rows.Count != 12 || table.Columns.Count != 6) throw new InvalidOperationException("Missing registry table.");
+        if (table.Rows.Count != 12 || table.Columns.Count != 7 || table.Rows[0].Cells[6].Value as string != "Equal value") throw new InvalidOperationException("Missing registry table.");
         table.CurrentCell = table.Rows[10].Cells[0];
         Descendants(editor).OfType<TextBox>().Single(b => b.Text == "Setting 11").Text = "Updated";
         if (table.Rows[10].Cells[3].Value as string != "Updated" || component.Entries[10].ValueName != "Updated")
