@@ -40,7 +40,7 @@ public sealed class MsiGenerationTests : IDisposable
         msi.ProductVersion = "2.10.0";
         var saved = PackageProjectSerializer.Deserialize(PackageProjectSerializer.Serialize(_project));
         var build = new ScriptGenerator().Generate(saved, saved.GetWin32Apps().Single(), _root);
-        var detection = File.ReadAllText(build.DetectionScript);
+        var detection = MsixMetadataTests.Registered(File.ReadAllText(build.DetectionScript));
         Assert.Contains("DisplayVersion", detection);
         const string open = "[Microsoft.Win32.RegistryKey]::OpenBaseKey('LocalMachine', $view)";
         Assert.Contains(open, detection);

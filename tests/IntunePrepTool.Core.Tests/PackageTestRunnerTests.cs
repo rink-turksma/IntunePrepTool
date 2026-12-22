@@ -76,7 +76,7 @@ public sealed class PackageTestRunnerTests : IDisposable
     public async Task Generated_install_reports_output_and_preserves_restart_across_actions()
     {
         if (!OperatingSystem.IsWindows()) return;
-        var project = new PackageProject { Name = "Example" };
+        var project = new PackageProject { Name = "Example", CustomerName = TestCustomer.New() };
         foreach (var name in new[] { "first setup.msi", "second.msi" })
         {
             var msi = (MsiComponent)project.AddComponent(ComponentKind.Msi, InstallContext.System);
@@ -87,7 +87,8 @@ public sealed class PackageTestRunnerTests : IDisposable
         }
         var generated = new ScriptGenerator(_folder).Generate(project, project.GetWin32Apps().Single(), _folder);
         // Replace the process invocation itself. Never launch Windows Installer in a test.
-        var script = File.ReadAllText(generated.InstallScript).Replace("Start-Process", "Invoke-FakeInstaller");
+        var script = File.ReadAllText(generated.InstallScript).Replace("Start-Process", "Invoke-FakeInstaller")
+            .Replace("OpenBaseKey('LocalMachine'", "OpenBaseKey('CurrentUser'"); // no administrator rights needed
         Assert.DoesNotContain("Start-Process", script);
         var stub = """
             function Invoke-FakeInstaller($FilePath, $ArgumentList, [switch]$Wait, [switch]$PassThru) {

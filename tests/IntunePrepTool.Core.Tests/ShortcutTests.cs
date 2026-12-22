@@ -13,7 +13,7 @@ public sealed class ShortcutTests
         var root = Directory.CreateTempSubdirectory("ipt-links");
         try
         {
-            var project = new PackageProject { Name = "Links", ContextMode = PackageContextMode.User };
+            var project = new PackageProject { Name = "Links", CustomerName = TestCustomer.New(), ContextMode = PackageContextMode.User };
             var links = (ShortcutComponent)project.AddComponent(ComponentKind.Shortcut, InstallContext.User);
             links.Shortcuts.Add(new() { Name = "Example's site", Target = "https://example.com/?a=1&b=2" });
             links.Shortcuts.Add(new() { Name = "Editor", Target = @"%SystemRoot%\System32\notepad.exe", Arguments = "sample.txt" });

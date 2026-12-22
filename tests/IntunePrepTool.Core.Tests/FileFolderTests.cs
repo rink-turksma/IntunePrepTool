@@ -8,7 +8,7 @@ namespace IntunePrepTool.Core.Tests;
 public sealed class FileFolderTests : IDisposable
 {
     private readonly string _root = Directory.CreateTempSubdirectory("ipt files ' test ").FullName;
-    private readonly PackageProject _project = new() { Name = "Files" };
+    private readonly PackageProject _project = new() { Name = "Files", CustomerName = TestCustomer.New() };
     private FileFolderComponent Add()
     {
         var files = (FileFolderComponent)_project.AddComponent(ComponentKind.FileFolder, InstallContext.System);

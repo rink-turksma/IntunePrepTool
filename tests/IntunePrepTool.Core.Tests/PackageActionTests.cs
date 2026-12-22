@@ -8,7 +8,7 @@ namespace IntunePrepTool.Core.Tests;
 public sealed class PackageActionTests : IDisposable
 {
     private readonly string _root = Directory.CreateTempSubdirectory("ipt actions ").FullName;
-    private readonly PackageProject _project = new() { Name = "Example" };
+    private readonly PackageProject _project = new() { Name = "Example", CustomerName = TestCustomer.New() };
     private string ProjectPath => Path.Combine(_root, "Example.iptpkg");
     private GeneratedApp Build(PackageProject p) => new ScriptGenerator().Generate(p, p.GetWin32Apps().Single(),
         Path.Combine(_root, Guid.NewGuid().ToString("N")));

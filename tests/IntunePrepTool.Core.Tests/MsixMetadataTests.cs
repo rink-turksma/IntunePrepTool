@@ -70,7 +70,7 @@ public sealed class MsixMetadataTests : IDisposable
     }
 
     // Nothing is installed here: act as if install.ps1 has registered this version.
-    private static string Registered(string detection)
+    internal static string Registered(string detection)
     {
         const string check = "if ($null -eq $registeredVersion) { Exit-NotDetected }";
         Assert.Contains(check, detection);
