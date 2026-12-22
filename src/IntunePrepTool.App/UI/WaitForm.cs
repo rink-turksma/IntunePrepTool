@@ -9,26 +9,31 @@ namespace IntunePrepTool.App.UI;
 internal sealed class WaitForm : DialogForm
 {
     private const int PatienceMilliseconds = 400;
+    private static readonly TimeSpan AbandonAfter = TimeSpan.FromSeconds(2);
     private readonly Task _work;
+    private bool _abandoned;
     private readonly CancellationTokenSource _stop;
     private readonly Label _state;
     private readonly ModernButton _cancel = new("Cancel");
 
+    /// <param name="work">Only reading, or writing that checks the token before it replaces something: after Cancel
+    /// a call that Windows can't abort may still end in the background.</param>
     /// <exception cref="OperationCanceledException">The user chose Cancel.</exception>
-    public static T Run<T>(IWin32Window? owner, string text, Func<T> work)
+    public static T Run<T>(IWin32Window? owner, string text, Func<CancellationToken, T> work)
     {
-        using var stop = new CancellationTokenSource();
-        var task = Task.Factory.StartNew(() => BlockingIo.Run(work, stop.Token), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        var stop = new CancellationTokenSource();
+        var task = Task.Factory.StartNew(() => BlockingIo.Run(() => work(stop.Token), stop.Token), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
         if (Task.WaitAny([task], PatienceMilliseconds) < 0)
         {
             using var form = new WaitForm(text, task, stop);
             form.ShowDialog(owner);
+            if (form._abandoned && !task.IsCompleted) throw new OperationCanceledException("Cancelled.");
         }
         return task.GetAwaiter().GetResult();
     }
 
-    public static void Run(IWin32Window? owner, string text, Action work) =>
-        Run<object?>(owner, text, () => { work(); return null; });
+    public static void Run(IWin32Window? owner, string text, Action<CancellationToken> work) =>
+        Run<object?>(owner, text, token => { work(token); return null; });
 
     private WaitForm(string text, Task work, CancellationTokenSource stop)
     {
@@ -63,8 +68,7 @@ internal sealed class WaitForm : DialogForm
 
     protected override void OnFormClosing(FormClosingEventArgs e)
     {
-        // The window stays until the work has really ended, so nothing changes files behind the user's back.
-        if (!_work.IsCompleted)
+        if (!_work.IsCompleted && !_abandoned)
         {
             e.Cancel = true;
             Stop();
@@ -72,10 +76,15 @@ internal sealed class WaitForm : DialogForm
         base.OnFormClosing(e);
     }
 
-    private void Stop()
+    private async void Stop()
     {
+        if (!_cancel.Enabled) return;
         _cancel.Enabled = false;
         _state.Text = "Cancelling…";
         _stop.Cancel();
+        // Usually this ends at once. Connecting to a server that is gone can't be aborted: don't wait for that.
+        if (await Task.WhenAny(_work, Task.Delay(AbandonAfter)) == _work || IsDisposed) return;
+        _abandoned = true;
+        Close();
     }
 }

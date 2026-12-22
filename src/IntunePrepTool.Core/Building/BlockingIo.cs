@@ -6,6 +6,7 @@ namespace IntunePrepTool.Core.Building;
 /// <summary>
 /// Runs blocking file calls in such a way that Cancel also works while Windows waits for a network path.
 /// A lost share can hold a call for a minute or longer; Windows is then asked to abort the call.
+/// Exception: Windows doesn't abort the first connection to a server that doesn't answer (about 20 seconds).
 /// Only for reading and for writing to a private staging folder, never for cleaning up or the final move.
 /// </summary>
 public static class BlockingIo

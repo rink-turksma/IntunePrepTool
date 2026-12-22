@@ -83,7 +83,7 @@ public sealed class SlowPathTests : IDisposable
         var source = Path.Combine(_root, "source");
         var input = Path.Combine(_root, "folder");
         Directory.CreateDirectory(input);
-        File.WriteAllText(Path.Combine(input, "a.txt"), "x");
+        File.WriteAllText(Path.Combine(input, "a.txt"), ""); // empty, so b.bin still counts as the first progress
         using (var stream = File.OpenWrite(Path.Combine(input, "b.bin"))) stream.SetLength(8 * 1024 * 1024);
         using var cancel = new CancellationTokenSource();
         FileStream? locked = null;
@@ -133,18 +133,5 @@ public sealed class SlowPathTests : IDisposable
             File.Delete(file);
             Thread.Sleep(1);
         }
-    }
-
-    [Fact]
-    public void Cancel_does_not_wait_for_an_unreachable_share()
-    {
-        if (!OperatingSystem.IsWindows()) return;
-        using var cancel = new CancellationTokenSource();
-        cancel.CancelAfter(500);
-        var watch = Stopwatch.StartNew();
-        // 192.0.2.0/24 is reserved for documentation, so nothing answers. A PC can also refuse the address at once.
-        try { Assert.False(BlockingIo.Run(() => File.Exists(@"\\192.0.2.1\packages\setup.exe"), cancel.Token)); }
-        catch (OperationCanceledException) { }
-        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(15), $"Took {watch.Elapsed}");
     }
 }

@@ -49,9 +49,21 @@ internal sealed class ProgressForm : UserControl
 
         _button.Click += (_, _) =>
         {
-            if (ResultText == null) { _cts.Cancel(); _button.Enabled = false; _state.Text = "Cancelling…"; }
+            if (ResultText == null)
+            {
+                _cts.Cancel();
+                _button.Enabled = false;
+                _state.Text = "Cancelling…";
+                _ = ExplainDelayAsync();
+            }
             else _dismissed.TrySetResult();
         };
+    }
+
+    private async Task ExplainDelayAsync()
+    {
+        await Task.Delay(TimeSpan.FromSeconds(4));
+        if (!IsDisposed && ResultText == null) _state.Text = "Cancelling… still waiting for the network, up to a minute.";
     }
 
     private void Append(string line)

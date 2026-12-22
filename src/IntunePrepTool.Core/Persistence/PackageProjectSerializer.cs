@@ -40,7 +40,7 @@ public static class PackageProjectSerializer
     }
 
     /// <summary>The slow part of <see cref="Save"/>: doesn't touch the project, so it can run in the background.</summary>
-    public static void Write(string content, string path)
+    public static void Write(string content, string path, CancellationToken token = default)
     {
         var directory = Path.GetDirectoryName(Path.GetFullPath(path));
         if (!string.IsNullOrEmpty(directory))
@@ -49,6 +49,7 @@ public static class PackageProjectSerializer
         // Write to a temp file first so a crash never leaves a half-written package file.
         var temp = path + ".tmp";
         File.WriteAllText(temp, content);
+        token.ThrowIfCancellationRequested(); // a cancelled save must not replace a newer file later
         File.Move(temp, path, overwrite: true);
     }
 

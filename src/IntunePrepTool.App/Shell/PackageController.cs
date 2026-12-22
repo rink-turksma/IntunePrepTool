@@ -159,7 +159,7 @@ internal sealed class PackageController(IShell shell)
         if (Session.Project is not { } project) return;
         try
         {
-            var folders = WaitForm.Run(shell.Window, "Looking for the latest build", () => BuildFolders.Latest(project, output));
+            var folders = WaitForm.Run(shell.Window, "Looking for the latest build", _ => BuildFolders.Latest(project, output));
             if (folders.Count == 0)
             {
                 shell.SetStatus(output ? "Create an .intunewin file first." : "Generate scripts first.");
@@ -190,7 +190,7 @@ internal sealed class PackageController(IShell shell)
         var builds = Path.Combine(folder, Path.GetFileNameWithoutExtension(project.FilePath) + ".build");
         try
         {
-            folder = WaitForm.Run(shell.Window, "Looking for the latest build", () => Directory.Exists(builds)
+            folder = WaitForm.Run(shell.Window, "Looking for the latest build", _ => Directory.Exists(builds)
                 ? Directory.GetDirectories(builds).OrderDescending(StringComparer.Ordinal).FirstOrDefault() ?? folder : folder);
             using var process = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(folder) { UseShellExecute = true });
         }
@@ -207,7 +207,7 @@ internal sealed class PackageController(IShell shell)
         if (picker.ShowDialog(shell.Window) != DialogResult.OK) return;
         try
         {
-            var archive = WaitForm.Run(shell.Window, "Reading the archive", () => Core.Upload.IntuneWinFile.Read(picker.FileName));
+            var archive = WaitForm.Run(shell.Window, "Reading the archive", _ => Core.Upload.IntuneWinFile.Read(picker.FileName));
             using var details = new ExistingInstallerForm(archive);
             if (details.ShowDialog(shell.Window) != DialogResult.OK) return;
             var customer = Session.CustomerName is { } name ? shell.Services.Customers.Find(name) : null;
@@ -521,7 +521,7 @@ internal sealed class PackageController(IShell shell)
         try
         {
             using var dialog = new UpdatePackageForm(
-                WaitForm.Run(shell.Window, "Opening the package", () => PackageProjectSerializer.Load(picker.FileName)));
+                WaitForm.Run(shell.Window, "Opening the package", _ => PackageProjectSerializer.Load(picker.FileName)));
             if (dialog.ShowDialog(shell.Window) != DialogResult.OK || dialog.Result is not { } project) return;
             Session.SetProject(project);
             if (!string.IsNullOrWhiteSpace(project.CustomerName)) Session.CustomerName = project.CustomerName;
@@ -559,7 +559,7 @@ internal sealed class PackageController(IShell shell)
 
         try
         {
-            var project = WaitForm.Run(shell.Window, $"Opening {Path.GetFileName(path)}", () => PackageProjectSerializer.Load(path));
+            var project = WaitForm.Run(shell.Window, $"Opening {Path.GetFileName(path)}", _ => PackageProjectSerializer.Load(path));
             Session.SetProject(project);
             AddRecent(path);
             if (!string.IsNullOrWhiteSpace(project.CustomerName))
@@ -647,7 +647,7 @@ internal sealed class PackageController(IShell shell)
         {
             project.ModifiedUtc = DateTime.UtcNow;
             var content = PackageProjectSerializer.Serialize(project);
-            WaitForm.Run(shell.Window, $"Saving {Path.GetFileName(path)}", () => PackageProjectSerializer.Write(content, path));
+            WaitForm.Run(shell.Window, $"Saving {Path.GetFileName(path)}", token => PackageProjectSerializer.Write(content, path, token));
             project.MarkSaved(path);
             AddRecent(path);
             shell.SetStatus($"Saved {path}");
@@ -680,7 +680,7 @@ internal sealed class PackageController(IShell shell)
         {
             try
             {
-                WaitForm.Run(shell.Window, $"Opening the package folder of {customer.Name}", customer.EnsureFolders);
+                WaitForm.Run(shell.Window, $"Opening the package folder of {customer.Name}", _ => customer.EnsureFolders());
                 return customer.PackageFolder;
             }
             catch (Exception ex) when (ex is OperationCanceledException or IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)

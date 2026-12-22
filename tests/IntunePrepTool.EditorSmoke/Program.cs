@@ -62,7 +62,7 @@ internal static class Program
         var run = type.GetMethods(BindingFlags.Public | BindingFlags.Static).Single(m => m.Name == "Run" && !m.IsGenericMethod);
         Exception? Run(Action work)
         {
-            try { run.Invoke(null, [null, "Opening Demo.iptpkg", work]); return null; }
+            try { run.Invoke(null, [null, "Opening Demo.iptpkg", (Action<CancellationToken>)(_ => work())]); return null; }
             catch (TargetInvocationException ex) { return ex.InnerException; }
         }
         var shown = 0;
@@ -100,6 +100,12 @@ internal static class Program
         var result = Run(() => client.ReadByte());
         if (result is not OperationCanceledException || watch.Elapsed > TimeSpan.FromSeconds(10))
             throw new InvalidOperationException($"Cancel did not end a hanging call ({watch.Elapsed}, {result?.GetType().Name}).");
+        // 192.0.2.0/24 is reserved for documentation, so nothing answers. Some networks refuse the address at once.
+        var share = System.Diagnostics.Stopwatch.StartNew();
+        result = Run(() => File.Exists(@"\\192.0.2.1\packages\setup.exe"));
+        if (result is not (null or OperationCanceledException) || share.Elapsed > TimeSpan.FromSeconds(10))
+            throw new InvalidOperationException($"Cancel waited for an unreachable share ({share.Elapsed}, {result?.GetType().Name}).");
+        Console.WriteLine($"Unreachable share: {(result == null ? "answered" : "cancelled")} after {share.Elapsed.TotalSeconds:F1} s.");
         Console.WriteLine($"Wait window closes by itself; Cancel ended a hanging call in {watch.Elapsed.TotalSeconds:F1} s.");
     }
 
