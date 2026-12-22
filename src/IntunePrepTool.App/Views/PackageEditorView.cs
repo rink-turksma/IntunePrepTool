@@ -162,6 +162,9 @@ internal sealed class PackageEditorView : AppView
         bar.Controls.Add(Step("3  Test uninstall", AppCommandId.TestUninstall, Icons.Refresh));
         WithFolder(Step("4  Create .intunewin", AppCommandId.CreateIntunewin, Icons.Package),
             "Output", AppCommandId.OpenBuildOutput, "Open the latest .intunewin output");
+        var document = Step("Documentation", AppCommandId.CreateDocumentation, Icons.Document);
+        tips.SetToolTip(document, "Create a Word document that describes this package");
+        bar.Controls.Add(document);
         bar.Controls.Add(Step("5  Upload", AppCommandId.UploadToIntune, Icons.Upload));
         bar.Controls.Add(validation);
         card.Controls.Add(bar);

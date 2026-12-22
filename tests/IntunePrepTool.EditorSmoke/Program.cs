@@ -228,7 +228,7 @@ internal static class Program
         {
             barHost.Width = width;
             barHost.PerformLayout();
-            foreach (var label in new[] { "Source", "Output", "5  Upload", "Package is complete" })
+            foreach (var label in new[] { "Source", "Output", "Documentation", "5  Upload", "Package is complete" })
             {
                 var button = Descendants(wrapper).Single(b => b.Text == label);
                 for (Control? child = button; child != wrapper; child = child!.Parent)

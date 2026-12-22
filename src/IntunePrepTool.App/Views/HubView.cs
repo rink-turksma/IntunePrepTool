@@ -65,6 +65,7 @@ internal sealed class HubView : AppView
         new(AppCommandId.TestUninstall, Icons.Refresh, "Test uninstall", "Review uninstall.ps1 and run a local test with live output."),
         new(AppCommandId.CreateIntunewin, Icons.Package, "Create .intunewin", "Package each Win32 app with the Win32 Content Prep Tool."),
         new(AppCommandId.OpenBuildOutput, Icons.FolderOpen, "Open output", "Open the latest successful .intunewin output."),
+        new(AppCommandId.CreateDocumentation, Icons.Document, "Documentation", "Describe the package in a Word document, with your own template if you like."),
         new(AppCommandId.OpenPackageFolder, Icons.FolderOpen, "Open package folder", "Show the source and output folders in Explorer."),
     ], shell.Services.Session.HasProject ? null : "Open or create a package to use these steps.");
 

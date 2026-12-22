@@ -165,6 +165,7 @@ internal sealed class MainForm : Form, IShell
         };
         yield return new NavItem { Key = "customers", Text = "Customers", Glyph = Icons.People, Section = "Settings", Click = () => Commands.Execute(AppCommandId.Customers) };
         yield return new NavItem { Key = "tenants", Text = "Tenants", Glyph = Icons.Cloud, Section = "Settings", Click = () => Commands.Execute(AppCommandId.Tenants) };
+        yield return new NavItem { Key = "templates", Text = "Templates", Glyph = Icons.Document, Section = "Settings", Click = () => Commands.Execute(AppCommandId.Templates) };
         yield return new NavItem { Key = "appearance", Text = "Appearance", Glyph = Icons.Palette, Section = "Settings", Click = () => Commands.Execute(AppCommandId.Appearance) };
 
         yield return new NavItem { Key = "help", Text = "Help", Glyph = Icons.Help, Footer = true, Click = () => ShowHub(HubView.Help) };
@@ -199,9 +200,11 @@ internal sealed class MainForm : Form, IShell
         Commands.Handle(AppCommandId.OpenPackageFolder, _packages.OpenPackageFolder, HasProject);
         Commands.Handle(AppCommandId.OpenGeneratedSource, () => _packages.OpenBuildFolders(false), HasProject);
         Commands.Handle(AppCommandId.OpenBuildOutput, () => _packages.OpenBuildFolders(true), HasProject);
+        Commands.Handle(AppCommandId.CreateDocumentation, _packages.CreateDocumentation, HasProject);
 
         // Settings
         Commands.Handle(AppCommandId.Prerequisites, ShowPrerequisites);
+        Commands.Handle(AppCommandId.Templates, () => ShowView(new TemplatesView(this)));
         Commands.Handle(AppCommandId.Appearance, () => ShowView(new AppearanceView(this)));
         Commands.Handle(AppCommandId.Customers, () => ShowView(new CustomersView(this)));
         Commands.Handle(AppCommandId.Tenants, () => ShowView(new TenantsView(this)));

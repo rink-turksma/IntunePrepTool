@@ -32,6 +32,9 @@ public sealed class AppSettings
     /// <summary>The user closed the message about this version; a later version is announced again.</summary>
     public string? DismissedUpdate { get; set; }
 
+    /// <summary>Word template for the package documentation (null = the standard template).</summary>
+    public string? DocumentTemplate { get; set; }
+
     public void AddRecent(string path)
     {
         RecentPackages.RemoveAll(p => string.Equals(p, path, StringComparison.OrdinalIgnoreCase));

@@ -37,6 +37,7 @@ internal static class CommandDefinitions
             PlannedDescription = "Open the package source folder of the current package in Explorer." });
         r.Add(new(AppCommandId.OpenGeneratedSource, "Open generated source"));
         r.Add(new(AppCommandId.OpenBuildOutput, "Open build output"));
+        r.Add(new(AppCommandId.CreateDocumentation, "Create &documentation"));
 
         // Upload
         r.Add(new(AppCommandId.UploadToIntune, "&Upload package to Intune...") { ShortcutKeys = Keys.Control | Keys.U,
@@ -71,6 +72,7 @@ internal static class CommandDefinitions
         r.Add(new(AppCommandId.Prerequisites, "&Prerequisites...") {
             PlannedDescription = "Check and install the required tools: Winget, Chocolatey, Orca, the Win32 Content Prep Tool, required PowerShell modules and the libwebp image converter." });
 
+        r.Add(new(AppCommandId.Templates, "&Templates"));
         r.Add(new(AppCommandId.Appearance, "&Appearance"));
 
         // Help

@@ -25,6 +25,7 @@ internal enum AppCommandId
     OpenPackageFolder,
     OpenGeneratedSource,
     OpenBuildOutput,
+    CreateDocumentation,
 
     // Upload
     UploadToIntune,
@@ -46,6 +47,7 @@ internal enum AppCommandId
     Customers,
     Tenants,
     Prerequisites,
+    Templates,
     Appearance,
 
     // Help

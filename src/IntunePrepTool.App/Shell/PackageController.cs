@@ -2,6 +2,7 @@ using IntunePrepTool.App.UI;
 using IntunePrepTool.App.Wizard;
 using IntunePrepTool.App.Views;
 using IntunePrepTool.Core.Building;
+using IntunePrepTool.Core.Documentation;
 using IntunePrepTool.Core.Packaging;
 using IntunePrepTool.Core.Packaging.Components;
 using IntunePrepTool.Core.Persistence;
@@ -174,6 +175,69 @@ internal sealed class PackageController(IShell shell)
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception or ArgumentException or OperationCanceledException)
         {
             shell.SetStatus($"Could not open folder. {ex.Message}");
+        }
+    }
+
+    /// <summary>Creates a Word document next to the package file. Nothing is built or uploaded.</summary>
+    public void CreateDocumentation()
+    {
+        if (Session.Project is not { } project) return;
+        if (project.FilePath is null && !SaveAs()) return;
+        try
+        {
+            var path = shell.Services.Settings.DocumentTemplate;
+            byte[] template;
+            try
+            {
+                template = path is null ? WordTemplate.Default() : WaitForm.Run(shell.Window, $"Reading {Path.GetFileName(path)}", _ => WordTemplate.Read(path));
+            }
+            catch (Exception ex) when (path is not null && ex is IOException or UnauthorizedAccessException or InvalidDataException)
+            {
+                var standard = new TaskDialogButton("Use standard template");
+                var answer = TaskDialog.ShowDialog(shell.Window, new TaskDialogPage
+                {
+                    Caption = "Documentation", Heading = "Your template could not be read", Text = $"{path}\n\n{ex.Message}",
+                    Icon = TaskDialogIcon.Warning, Buttons = { standard, TaskDialogButton.Cancel }
+                });
+                if (answer != standard) return;
+                template = WordTemplate.Default();
+            }
+            var problems = WordTemplate.Check(template);
+            var document = WordTemplate.Fill(template, new PackageDocument(project, Environment.UserName, DateTime.Now));
+            var folder = Path.GetDirectoryName(Path.GetFullPath(project.FilePath!))!;
+            var name = SafeFileName($"{project.FullName} documentation");
+            var file = WaitForm.Run(shell.Window, "Saving the document", token => SaveNew(folder, name, document, token));
+            shell.SetStatus($"Created {file}");
+
+            var open = new TaskDialogButton("Open document");
+            var show = new TaskDialogButton("Open folder");
+            var choice = TaskDialog.ShowDialog(shell.Window, new TaskDialogPage
+            {
+                Caption = "Documentation", Heading = "Documentation created",
+                Text = Path.GetFileName(file) + (problems.Count == 0 ? "" : "\n\nCheck the template (Settings → Templates):\n" + string.Join("\n", problems.Take(8))),
+                Icon = problems.Count == 0 ? TaskDialogIcon.Information : TaskDialogIcon.Warning, Buttons = { open, show, TaskDialogButton.Close }, AllowCancel = true
+            });
+            if (choice != open && choice != show) return;
+            using var process = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(choice == open ? file : folder) { UseShellExecute = true });
+        }
+        catch (OperationCanceledException) { shell.SetStatus("Cancelled."); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or System.ComponentModel.Win32Exception)
+        {
+            MessageBox.Show(shell.Window, ex.Message, "Documentation", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+    }
+
+    // An earlier document can contain your own additions, so it is never replaced.
+    private static string SaveNew(string folder, string name, byte[] content, CancellationToken token)
+    {
+        for (var number = 1; ; number++)
+        {
+            token.ThrowIfCancellationRequested();
+            var file = Path.Combine(folder, number == 1 ? $"{name}.docx" : $"{name} ({number}).docx");
+            if (File.Exists(file)) continue;
+            using var stream = new FileStream(file, FileMode.CreateNew);
+            stream.Write(content);
+            return file;
         }
     }
 

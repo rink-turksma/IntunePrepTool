@@ -300,6 +300,17 @@ All ten listed actions have editors and script writers. Check the target device 
 | File or folder | ✓ | ✓ | |
 | Scheduled task | ✓ | ✓ | "At startup" only in System |
 
+## Documentation in Word
+
+**Documentation** in the package editor creates `<package> documentation.docx` next to the package file: package details and, per Win32 app, the settings, install, uninstall and detection actions, assignments and Intune app IDs. An existing document is never replaced. Nothing is built or uploaded.
+
+Use your own layout with **Settings → Templates**: save a copy of the standard template, change it in Word and choose it (.docx or .dotx, no macros). The page lists all fields.
+- `{{Package.Name}}` and the other `Package` and `Document` fields work everywhere, also in the header and footer.
+- Everything between a paragraph `{{#Apps}}` and a paragraph `{{/Apps}}` repeats per Win32 app.
+- A table row, or a paragraph outside a table, with a field such as `{{Install.Title}}` repeats per action.
+
+Script code and full source paths are left out. Values of arguments and registry entries with names such as password, token or license key are shown as •••. Check the document before you share it: other names are not recognized.
+
 ## Build and upload (2.0)
 - **Update existing package** keeps previous tenant IDs for supersedence and dependencies. Build each new version before uploading it.
 - **Create .intunewin** (Build → 4) generates fresh scripts per Win32 app and runs IntuneWinAppUtil.exe. The output goes to `<package>.build\<time>\<app>\output\install.intunewin`; the path is stored in the package.
