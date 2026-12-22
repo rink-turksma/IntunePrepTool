@@ -29,7 +29,7 @@ internal sealed class ContextStep : WizardStep
             "1 Win32 app  ·  most packages", Theme.Accent, Theme.AccentSubtle);
         _multi = new OptionCard(Icons.Library, "Multi",
             "Several Win32 apps from one IntunePrepTool package. Mix System/User and 32/64-bit, set the install order and dependencies. Apps can be added, removed and reordered later.",
-            "2 to 4 Win32 apps  ·  e.g. runtimes, per-user settings", Theme.Accent, Theme.AccentSubtle);
+            "Multiple Win32 apps  ·  repeat any variant", Theme.Accent, Theme.AccentSubtle);
 
         _simplePanel = new TableLayoutPanel { ColumnCount = 2, RowCount = 2, Height = S(196), BackColor = Color.Transparent, Margin = new Padding(0, 0, 0, S(10)) };
         _simplePanel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
@@ -66,7 +66,7 @@ internal sealed class ContextStep : WizardStep
     public override string Title => "What kind of package is this?";
     public override string Subtitle => "You choose the parts (MSI, Registry, Shortcuts, ...) in the next step.";
 
-    private static string Label(AppTarget target) => $"{target.Context.DisplayName()}  ·  {target.Architecture.DisplayName()}";
+    private static string Label(AppTarget target) => $"{target.Context.DisplayName()}  ·  {target.Architecture.DisplayName()}{target.Suffix}";
 
     private static string Caption(AppTarget target) => (target.Context == InstallContext.System
         ? "Installs machine-wide as SYSTEM. "
@@ -82,7 +82,7 @@ internal sealed class ContextStep : WizardStep
         _multiPanel.Visible = multi;
         _variantTitle.Text = multi ? "Win32 apps and install order" : "Variant";
         _variantHint.Text = multi
-            ? "Tick the apps to create and put them in install order. A User app depends on the System app of the same bitness by default."
+            ? "Select apps in install order. Use Add another to create a separate .intunewin of the same type."
             : "System 32-bit is the default. The scripts always run in this bitness, also when Intune starts them as a 32-bit process.";
         if (multi) RebuildMulti();
     }
@@ -103,9 +103,9 @@ internal sealed class ContextStep : WizardStep
         for (var i = 0; i < _order.Count; i++)
         {
             var target = _order[i];
-            var row = new TableLayoutPanel { AutoSize = true, ColumnCount = 4, BackColor = Color.Transparent, Margin = new Padding(0, 0, 0, S(6)) };
+            var row = new TableLayoutPanel { AutoSize = true, ColumnCount = 5, BackColor = Color.Transparent, Margin = new Padding(0, 0, 0, S(6)) };
             row.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, S(230)));
-            row.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, S(420)));
+            row.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, S(300)));
             row.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             row.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             var box = new ModernCheckBox(Label(target)) { Checked = _checked.Contains(target), Margin = new Padding(0, S(6), 0, 0), AccessibleName = Label(target) };
@@ -120,9 +120,19 @@ internal sealed class ContextStep : WizardStep
             up.Click += (_, _) => MoveVariant(index, -1);
             down.Click += (_, _) => MoveVariant(index, +1);
             row.Controls.Add(box, 0, 0);
-            row.Controls.Add(Ui.Caption(Caption(target), S(410)).With(l => l.Margin = new Padding(0, S(9), 0, 0)), 1, 0);
+            row.Controls.Add(Ui.Caption(Caption(target), S(290)).With(l => l.Margin = new Padding(0, S(9), 0, 0)), 1, 0);
             row.Controls.Add(up, 2, 0);
             row.Controls.Add(down, 3, 0);
+            var more = new ModernButton("Add another") { AccessibleName = $"Add another {Label(target)}" };
+            more.Click += (_, _) =>
+            {
+                var extra = target.NextAvailable(_order);
+                _order.Insert(index + 1, extra);
+                _checked.Add(target);
+                _checked.Add(extra);
+                BeginInvoke(() => { RebuildMulti(); UpdateCount(); });
+            };
+            row.Controls.Add(more, 4, 0);
             _multiPanel.Controls.Add(row);
         }
         _multiPanel.ResumeLayout();

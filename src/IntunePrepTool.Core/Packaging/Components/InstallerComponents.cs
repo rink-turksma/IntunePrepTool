@@ -58,7 +58,7 @@ public sealed class MsixComponent : PackageComponent
     {
         foreach (var issue in Required(PackagePath, "MSIX file")) yield return issue;
         // Provisioning uses DISM, and a 32-bit DISM cannot service a running 64-bit Windows.
-        if (Target == new AppTarget(InstallContext.System, PackageArchitecture.X86))
+        if (Target.Variant == new AppTarget(InstallContext.System, PackageArchitecture.X86))
             yield return Warning("Provisioning an MSIX from a 32-bit app fails on 64-bit Windows. Change this app to System, 64-bit.");
         if (string.IsNullOrEmpty(PackageFamilyName) ||
             !System.Text.RegularExpressions.Regex.IsMatch(PackageFamilyName, @"\A[A-Za-z0-9.-]+_[a-zA-Z0-9]{13}\z"))

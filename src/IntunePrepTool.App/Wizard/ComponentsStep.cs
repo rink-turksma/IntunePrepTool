@@ -20,6 +20,11 @@ internal sealed class ComponentsStep : WizardStep
     private readonly ToolTip _toolTip = new() { AutoPopDelay = 10000, InitialDelay = 300 };
     private readonly Dictionary<ComponentSelection, CheckBox> _boxes = [];
     private PackageWizardState? _state;
+    private readonly FlowLayoutPanel _pages = Ui.Row();
+    private readonly ModernButton _previous = new("Previous apps");
+    private readonly ModernButton _next = new("Next apps");
+    private readonly Label _range = Ui.Caption("", S(200));
+    private int _offset;
 
     public ComponentsStep()
     {
@@ -27,6 +32,11 @@ internal sealed class ComponentsStep : WizardStep
         _card.Controls.Add(_header);
         _scroll.Layout += (_, _) => _header.RightInset = _scroll.VerticalScroll.Visible ? SystemInformation.VerticalScrollBarWidth : 0;
         Controls.Add(_card);
+        _pages.Dock = DockStyle.Top;
+        _pages.Controls.AddRange([_previous, _range, _next]);
+        _previous.Click += (_, _) => ShowPage(_state!, _offset - 4);
+        _next.Click += (_, _) => ShowPage(_state!, _offset + 4);
+        Controls.Add(_pages);
         Controls.Add(_count);
     }
 
@@ -35,11 +45,18 @@ internal sealed class ComponentsStep : WizardStep
     public override string Title => "What does the package contain?";
     public override string Subtitle => "Tick each part. You configure the details (files, parameters, values) afterwards in the package editor.";
 
-    public override void LoadState(PackageWizardState state)
+    public override void LoadState(PackageWizardState state) => ShowPage(state, 0);
+
+    private void ShowPage(PackageWizardState state, int offset)
     {
         _state = state;
         state.PruneSelections();
-        var targets = state.Targets.ToList();
+        _offset = offset;
+        var targets = state.Targets.Skip(offset).Take(4).ToList();
+        _pages.Visible = state.AppCount > 4;
+        _range.Text = $"Apps {offset + 1}–{offset + targets.Count} of {state.AppCount}";
+        _previous.Enabled = offset > 0;
+        _next.Enabled = offset + targets.Count < state.AppCount;
         _header.SetColumns(targets, ColumnWidth);
 
         _scroll.SuspendLayout();
@@ -176,7 +193,7 @@ internal sealed class ComponentsStep : WizardStep
             {
                 var c = _targets[i].Context;
                 var r = new Rectangle(left + i * _columnWidth, 0, _columnWidth, Height);
-                var text = c.DisplayName();
+                var text = c.DisplayName() + _targets[i].Suffix;
                 var w = TextRenderer.MeasureText(text, Theme.CaptionStrong).Width + S(18);
                 var x = r.X + (r.Width - w) / 2;
                 Icons.Draw(g, Icons.For(c), 8.5f, Theme.ContextColor(c), new Rectangle(x, 0, S(16), S(30)));

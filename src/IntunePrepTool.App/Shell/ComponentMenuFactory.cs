@@ -106,12 +106,12 @@ internal static class ComponentMenuFactory
         }
     }
 
-    /// <summary>"Add Win32 app" items: the variants the package does not have yet.</summary>
+    /// <summary>All four variants, including additional apps of an existing variant.</summary>
     public static IEnumerable<ToolStripMenuItem> AddAppItems(PackageProject project, Action<AppTarget> onAddApp)
     {
-        foreach (var variant in PackageProject.AllVariants.Where(v => !project.Targets.Contains(v)))
+        foreach (var variant in PackageProject.AllVariants.Select(v => v.NextAvailable(project.Targets)))
         {
-            var item = new ToolStripMenuItem($"{variant.Context.DisplayName()}  ·  {variant.Architecture.DisplayName()}")
+            var item = new ToolStripMenuItem($"{variant.Context.DisplayName()}  ·  {variant.Architecture.DisplayName()}{variant.Suffix}")
             {
                 Image = Icons.ToBitmap(Icons.For(variant.Context), Theme.ContextColor(variant.Context)),
                 Padding = new Padding(0, S(3), 0, S(3))

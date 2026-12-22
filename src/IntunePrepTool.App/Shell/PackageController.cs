@@ -28,7 +28,7 @@ internal sealed class PackageController(IShell shell)
         }
         else if (apps.Count > 1)
         {
-            // One button per Win32 app (up to 4: System/User × 64-bit/32-bit).
+            // Each Win32 app has an independent set of scripts.
             var buttons = apps.ToDictionary(a => new TaskDialogButton($"{a.DisplayName}  ({a.Target.DisplayName(project.ShowArchitecture)})"), a => a);
             var page = new TaskDialogPage
             {
@@ -316,9 +316,20 @@ internal sealed class PackageController(IShell shell)
             var result = await GenerateAppAsync(project, uninstall, single);
             if (result is null) return;
             using var dialog = new PackageTestForm(result, uninstall, single != null);
-            dialog.UninstallFound += (exe, suggestion) => ApplyUninstall(project, exe, suggestion);
+            ExeComponent? updated = null;
+            dialog.UninstallFound += (exe, suggestion) =>
+            {
+                suggestion.ApplyTo(exe);
+                project.MarkDirty();
+                updated = exe;
+            };
             dialog.ShowDialog(shell.Window);
-            shell.SetStatus(dialog.ResultText ?? "Test closed without running.");
+            if (updated != null)
+            {
+                UninstallUpdated?.Invoke(updated);
+                shell.SetStatus($"Updated uninstall settings for {updated.Title}. Review the command and save the package.");
+            }
+            else shell.SetStatus(dialog.ResultText ?? "Test closed without running.");
         }
         catch (Exception ex)
         {

@@ -69,7 +69,17 @@ public static class UninstallDiscovery
         if (string.IsNullOrWhiteSpace(command) || command.IndexOfAny(['\r', '\n', '\0']) >= 0) return null;
         var msi = Msi.Match(command);
         if (msi.Success && Guid.TryParse(msi.Groups[1].Value, out var code) && code != Guid.Empty)
-            return new(entry, added, ExeUninstallMode.MsiExec, code.ToString("B").ToUpperInvariant(), "/qn /norestart", true);
+        {
+            // Retain vendor properties and quoted arguments after the code. Supply silent defaults only when absent.
+            var tail = command[msi.Length..].Trim();
+            if (Regex.IsMatch(tail, @"(?i)(?:^|\s)(?:[/-](?:forcerestart|promptrestart)\b|REBOOT=(?!ReallySuppress\b))"))
+                return null; // A restart request needs explicit manual review.
+            var options = new List<string>();
+            if (!Regex.IsMatch(tail, @"(?i)(?:^|\s)[/-](?:q\w*[!+_-]*|passive)(?:\s|$)")) options.Add("/qn");
+            if (!Regex.IsMatch(tail, @"(?i)(?:^|\s)(?:[/-]norestart\b|REBOOT=)")) options.Add("/norestart");
+            if (tail.Length > 0) options.Add(tail);
+            return new(entry, added, ExeUninstallMode.MsiExec, code.ToString("B").ToUpperInvariant(), string.Join(" ", options), true);
+        }
 
         var match = Exe.Match(command);
         if (!match.Success || !IsInstalledExe(match.Groups["path"].Value)) return null;

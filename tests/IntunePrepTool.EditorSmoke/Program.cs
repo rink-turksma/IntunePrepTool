@@ -5,6 +5,7 @@ using IntunePrepTool.Core.Packaging;
 using IntunePrepTool.Core.Packaging.Components;
 using IntunePrepTool.Core.Upload;
 using IntunePrepTool.Core.Persistence;
+using IntunePrepTool.Core.Wizard;
 
 internal static class Program
 {
@@ -54,9 +55,96 @@ internal static class Program
         finally { temp.Delete(true); }
     }
 
+    private static void MeasureCaptureMemory()
+    {
+        const int count = 1_000_000;
+        static CapturedValue Sample(int i, bool changed = false) =>
+            new($@"HKEY_LOCAL_MACHINE\Software\Demo\Settings\{i}", "Mode", changed ? "dword:00000002" : "dword:00000001");
+        var before = new List<CapturedValue>(count);
+        for (int i = 0; i < count; i++) before.Add(Sample(i));
+        var index = new RegistryCapture.BaselineIndex(before);
+        var after = new List<CapturedValue>(count);
+        for (int i = 1; i <= count; i++) after.Add(index.Reuse(Sample(i, i == 42)));
+        var result = index.Compare(after);
+        if (result.Count != 3 || result[0].After != Sample(42, true) || result[0].Before != Sample(42) ||
+            result[1].After != Sample(count) || result[2].Before != Sample(0))
+            throw new InvalidOperationException("Unexpected differences.");
+        using var process = System.Diagnostics.Process.GetCurrentProcess();
+        Console.WriteLine($"2 x {count:N0} values, 1 added, 1 changed, 1 removed. Peak working set {process.PeakWorkingSet64 / 1048576d:F1} MiB.");
+        GC.KeepAlive(before);
+        GC.KeepAlive(after);
+    }
+
+    // Opt-in, read-only. Report aggregate measurements only, never paths, names or data.
+    private static void MeasureLiveCaptureMemory()
+    {
+        using var process = System.Diagnostics.Process.GetCurrentProcess();
+        var timer = System.Diagnostics.Stopwatch.StartNew();
+        var first = new CaptureStats();
+        var last = new CaptureStats();
+        const Microsoft.Win32.RegistryHive hive = Microsoft.Win32.RegistryHive.LocalMachine;
+        const Microsoft.Win32.RegistryView view = Microsoft.Win32.RegistryView.Registry64;
+        void Report(string phase, CaptureStats stats, int count)
+        {
+            process.Refresh();
+            Console.WriteLine($"{phase}: {stats.Scanned} keys, {count} values, {stats.Skipped} skipped, " +
+                $"{timer.Elapsed.TotalSeconds:F2}s, peak working set {process.PeakWorkingSet64 / 1048576d:F1} MiB.");
+            if (count == 0) throw new InvalidOperationException("Empty snapshot.");
+        }
+
+        var before = RegistryCapture.Read(hive, view, "Software", default, first);
+        Report("Baseline", first, before.Count);
+        timer.Restart();
+        var index = new RegistryCapture.BaselineIndex(before);
+        var after = RegistryCapture.Read(hive, view, "Software", default, last, baseline: index);
+        Report("Index and second scan", last, after.Count);
+        timer.Restart();
+        var changes = index.Compare(after);
+        var visible = changes.Where(c => first.Includes(c.ExportValue.Key, c.ExportValue.Name) &&
+            last.Includes(c.ExportValue.Key, c.ExportValue.Name)).ToList();
+        var added = visible.Count(c => c.Before == null);
+        var removed = visible.Count(c => c.After == null);
+        process.Refresh();
+        Console.WriteLine($"Comparison: {added} added, {visible.Count - added - removed} changed, {removed} removed, " +
+            $"{changes.Count - visible.Count} excluded, {timer.Elapsed.TotalSeconds:F2}s, peak working set {process.PeakWorkingSet64 / 1048576d:F1} MiB.");
+        if (after.Count - before.Count != changes.Count(c => c.Before == null) - changes.Count(c => c.After == null))
+            throw new InvalidOperationException("Snapshot counts do not match the differences.");
+        GC.KeepAlive(before);
+        GC.KeepAlive(after);
+    }
+
     [STAThread]
     private static void Main(string[] args)
     {
+        if (args is ["--large-archive"])
+        {
+            LargeArchiveProbe.Run(Environment.GetEnvironmentVariable("IPT_CONTENT_TOOL")
+                ?? throw new InvalidOperationException("Set IPT_CONTENT_TOOL to the Microsoft Content Prep Tool."));
+            return;
+        }
+        if (args is ["--hklm-memory"])
+        {
+            try { MeasureLiveCaptureMemory(); }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"HKLM measurement failed ({ex.GetType().Name}).");
+                Environment.ExitCode = 1;
+            }
+            return;
+        }
+        if (args is ["--capture-memory"]) { MeasureCaptureMemory(); return; }
+        if (args is ["--software-counts"])
+        {
+            foreach (var hive in new[] { Microsoft.Win32.RegistryHive.LocalMachine, Microsoft.Win32.RegistryHive.CurrentUser })
+            {
+                var elapsed = System.Diagnostics.Stopwatch.StartNew();
+                var stats = new CaptureStats();
+                var count = RegistryCapture.Read(hive, Microsoft.Win32.RegistryView.Registry64, "Software", default, stats).Count;
+                Console.WriteLine($"{hive}: {stats.Scanned} keys, {count} values, {stats.Skipped} skipped in {elapsed.Elapsed.TotalSeconds:F1}s.");
+                if (count < 1) throw new InvalidOperationException("Empty Software snapshot.");
+            }
+            return;
+        }
         if (args is ["--calculator-detection"])
         {
             CheckCalculatorDetectionAsync().GetAwaiter().GetResult();
@@ -71,6 +159,7 @@ internal static class Program
         ApplicationConfiguration.Initialize();
         if (Environment.GetEnvironmentVariable("IPT_CONTENT_TOOL") is { Length: > 0 } tool)
             CheckRealBuild(tool);
+        CheckRepeatedVariants(Assembly.Load("IntunePrepTool"));
         var project = new PackageProject { Name = "MSI Demo" };
         var component = (MsiComponent)project.AddComponent(ComponentKind.Msi, InstallContext.System);
         var app = Assembly.Load("IntunePrepTool");
@@ -426,6 +515,23 @@ internal static class Program
                 if (found.Items.Count != 0 || views.OfType<TextBox>().Any(b => b.Text.EndsWith(" /quiet")))
                     throw new InvalidOperationException("Stale uninstall proposal.");
             }
+            foreach (var suggestion in new[] { matches[0], matches[0] with { Mode = ExeUninstallMode.MsiExec,
+                Target = "{1177A8AD-2E30-4300-9003-9A4EADDB983D}", Arguments = "/qn /norestart" } })
+            {
+                suggestion.ApplyTo(exe);
+                var reopened = PackageProjectSerializer.Deserialize(PackageProjectSerializer.Serialize(exeProject));
+                using var updated = (UserControl)factory.GetMethod("Create")!.Invoke(null, [reopened.Components.Single(), reopened])!;
+                updated.Size = new Size(620, 480);
+                updated.CreateControl();
+                updated.GetType().GetMethod("ShowUninstall", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(updated, null);
+                var boxes = Descendants(updated).OfType<TextBox>().ToList();
+                var preview = boxes.Single(b => b.AccessibleName == "Effective uninstall command");
+                if (!preview.Visible || !preview.Text.Contains(suggestion.Target) || !preview.Text.EndsWith(suggestion.Arguments)
+                    || !boxes.Any(b => b.Visible && b.Text == suggestion.Target)
+                    || !boxes.Any(b => b.Visible && b.Text == suggestion.Arguments))
+                    throw new InvalidOperationException("Applied uninstall suggestion not visible in EXE editor.");
+            }
+            exe.DetectionKey = exe.DetectionView = exe.ProductCode = null;
             Console.WriteLine("EXE editor, MSI argument fields, directory buttons, lookup and uninstall proposals OK");
             exe.UninstallMode = ExeUninstallMode.SameExe;
             exe.UninstallArguments = "--ipt-probe \"remove demo\"";
@@ -468,6 +574,16 @@ internal static class Program
             project.MarkSaved(Path.Combine(folder, "Example project.iptpkg"));
             using var update = (Form)Activator.CreateInstance(app.GetType("IntunePrepTool.App.Views.UpdatePackageForm", true)!,
                 project)!;
+            if (Environment.GetEnvironmentVariable("IPT_RENDER_DIR") == null)
+                CheckCapture(app, (form, _) =>
+                {
+                    form.StartPosition = FormStartPosition.Manual;
+                    form.Location = new Point(-10000, -10000);
+                    form.ShowInTaskbar = false;
+                    form.Show();
+                    form.PerformLayout();
+                    form.Hide();
+                });
             if (Environment.GetEnvironmentVariable("IPT_RENDER_DIR") is { } previewDir)
             {
                 void Render(Form form, string name)
@@ -598,6 +714,37 @@ internal static class Program
         finally { Directory.Delete(folder, true); }
     }
 
+    private static void CheckRepeatedVariants(Assembly app)
+    {
+        var state = new PackageWizardState { MultiMode = true, Name = "Suite" };
+        state.SetMultiTargets(PackageProject.AllVariants);
+        using var step = (UserControl)Activator.CreateInstance(app.GetType("IntunePrepTool.App.Wizard.ContextStep", true)!)!;
+        step.Size = new Size(880, 710);
+        step.CreateControl();
+        step.GetType().GetMethod("LoadState")!.Invoke(step, [state]);
+        var more = Descendants(step).First(c => c.Text == "Add another");
+        more.GetType().GetMethod("PerformClick")!.Invoke(more, null);
+        Application.DoEvents();
+        step.GetType().GetMethod("SaveState")!.Invoke(step, [state]);
+        if (state.AppCount != 5 || state.Targets[1].Key != "System-x86-2")
+            throw new InvalidOperationException("Wizard did not add another System 32-bit app.");
+        using var grid = (UserControl)Activator.CreateInstance(app.GetType("IntunePrepTool.App.Wizard.ComponentsStep", true)!)!;
+        grid.Size = step.Size;
+        grid.CreateControl();
+        grid.GetType().GetMethod("LoadState")!.Invoke(grid, [state]);
+        var boxes = Descendants(grid).OfType<CheckBox>().Where(c => c.Enabled).ToList();
+        var extra = boxes.First(b => b.AccessibleName?.Contains("#2") == true);
+        extra.Checked = true;
+        foreach (var caption in new[] { "Next apps", "Previous apps" })
+        {
+            var button = Descendants(grid).Single(c => c.Text == caption);
+            button.GetType().GetMethod("PerformClick")!.Invoke(button, null);
+        }
+        if (!Descendants(grid).OfType<CheckBox>().Any(b => b.Checked && b.AccessibleName?.Contains("#2") == true))
+            throw new InvalidOperationException("Wizard lost the selection on the previous page.");
+        Console.WriteLine("Repeated wizard variant and selection across five apps OK.");
+    }
+
     private static void CheckRealBuild(string tool)
     {
         var temp = Directory.CreateTempSubdirectory("ipt multi app ");
@@ -605,6 +752,7 @@ internal static class Program
         {
             var project = new PackageProject { Name = "Local demo", Version = "1.0", ContextMode = PackageContextMode.SystemAndUser };
             var path = Path.Combine(temp.FullName, "Local demo.iptpkg");
+            project.AddApp(project.Targets.First());
             IntunePrepTool.Core.Persistence.PackageProjectSerializer.Save(project, path);
             foreach (var target in project.Targets.ToArray())
             {
@@ -636,10 +784,10 @@ internal static class Program
             }
             IntunePrepTool.Core.Persistence.PackageProjectSerializer.Save(project, path);
             var saved = IntunePrepTool.Core.Persistence.PackageProjectSerializer.Load(path);
-            if (BuildFolders.Latest(saved, false).Count != 2 || BuildFolders.Latest(saved, true).Count != 2 ||
-                IntunePrepTool.Core.Upload.IntuneUploader.Plan(saved, saved.Targets).Count != 2)
+            if (BuildFolders.Latest(saved, false).Count != 3 || BuildFolders.Latest(saved, true).Count != 3 ||
+                IntunePrepTool.Core.Upload.IntuneUploader.Plan(saved, saved.Targets).Count != 3)
                 throw new InvalidOperationException("Saved multi-app build is incomplete.");
-            Console.WriteLine("Reopened real two-app package. Source, output and local upload plan OK.");
+            Console.WriteLine("Reopened three apps including two System-x64. Source, output and local upload plan OK.");
         }
         finally { temp.Delete(true); }
     }
@@ -706,10 +854,11 @@ internal static class Program
         using var form = (Form)Activator.CreateInstance(type, project, (AppTarget?)target)!;
         if (Descendants(form).OfType<ComboBox>().Any(c => c.Enabled))
             throw new InvalidOperationException("Capture allowed changing the action target.");
-        var set = type.GetMethod("SetSnapshot", flags)!;
+        var set = type.GetMethod("ShowChanges", flags)!;
         Descendants(form).OfType<TextBox>().Single(c => c.AccessibleName == "Application key").Text = @"Software\Contoso\Reader";
-        set.Invoke(form, [true, new List<CapturedValue> { new(key, "Theme", "\"Light\""), new(key, "Old", "\"old\"") }]);
-        set.Invoke(form, [false, new List<CapturedValue> { new(key, "Theme", "\"Dark\""), new(key, "Welcome", "dword:00000000") }]);
+        var changes = RegistryCapture.Compare([new(key, "Theme", "\"Light\""), new(key, "Old", "\"old\"")],
+            [new(key, "Theme", "\"Dark\""), new(key, "Welcome", "dword:00000000")]);
+        set.Invoke(form, [changes, new List<FileChange>(), false]);
         type.GetMethod("RefreshButtons", flags)!.Invoke(form, null);
         render(form, "capture-action");
         Click(form, "Clear selection");
@@ -725,6 +874,68 @@ internal static class Program
         hive.SelectedIndex = 0;
         if (!Descendants(tools).OfType<Label>().Any(l => l.Text.Contains("No matching")))
             throw new InvalidOperationException("Missing target warning.");
+        var scratch = Directory.CreateTempSubdirectory("ipt-combined-");
+        try
+        {
+            var user = new PackageProject { Name = "Profile settings", ContextMode = PackageContextMode.User };
+            var second = user.AddApp(user.Targets.Single()).Target;
+            user.FilePath = Path.Combine(scratch.FullName, "profile.iptpkg");
+            var folder = scratch.CreateSubdirectory("settings").FullName;
+            var config = Path.Combine(folder, "preferences.ini");
+            File.WriteAllText(config, "Light");
+            using var combined = (Form)Activator.CreateInstance(type, user, null)!;
+            combined.StartPosition = FormStartPosition.Manual;
+            combined.Location = new Point(-10000, -10000);
+            combined.Show();
+            var controls = Descendants(combined).ToArray();
+            controls.OfType<CheckBox>().Single(c => c.Text == "Files and folders").Checked = true;
+            controls.OfType<TextBox>().Single(c => c.AccessibleName == "Application key").Text = @"HKCU\Software\IptMissing_" + Guid.NewGuid().ToString("N");
+            controls.OfType<TextBox>().Single(c => c.AccessibleName == "Capture folder").Text = folder;
+            controls.OfType<ComboBox>().Single(c => c.AccessibleName == "File destination").SelectedIndex = 1;
+            controls.OfType<ComboBox>().Single(c => c.AccessibleName == "Registry destination").SelectedIndex = 1;
+            void Run(string method, bool value)
+            {
+                var task = (Task)type.GetMethod(method, flags)!.Invoke(combined, [value])!;
+                var until = DateTime.UtcNow.AddSeconds(20);
+                while (!task.IsCompleted && DateTime.UtcNow < until) { Application.DoEvents(); Thread.Sleep(5); }
+                if (!task.IsCompletedSuccessfully) throw new InvalidOperationException(method, task.Exception);
+            }
+            Run("CaptureAsync", true);
+            // Inject a synthetic baseline value so both kinds of differences are tested without writing the registry.
+            var baseline = (List<CapturedValue>?)type.GetField("_first", flags)!.GetValue(combined);
+            if (baseline == null) throw new InvalidOperationException("Combined baseline missing.");
+            baseline.Add(new(@"HKEY_CURRENT_USER\Software\Example", "OldSetting", "\"old\""));
+            File.WriteAllText(config, "Dark");
+            Directory.CreateDirectory(Path.Combine(folder, "Themes"));
+            Run("CaptureAsync", false);
+            var list = controls.OfType<ListView>().Single();
+            if (list.Items.Count != 3 || list.CheckedItems.Count != 0)
+                throw new InvalidOperationException($"Unexpected combined result: {list.Items.Count}");
+            Click(combined, "Select added / changed");
+            if (list.CheckedItems.Count != 2) throw new InvalidOperationException("Unexpected file selection.");
+            list.Items[0].Checked = true;
+            render(combined, "combined");
+            Run("AddToPackage", false);
+            var imports = (List<FileFolderEntry>)type.GetProperty("FileEntries")!.GetValue(combined)!;
+            if (imports.Count != 2 || !imports.Any(i => i.Overwrite && i.DestinationPath == FileFolderEntry.SuggestedDestination(config, InstallContext.User)) ||
+                (AppTarget)type.GetProperty("FileTarget")!.GetValue(combined)! != second ||
+                (AppTarget)type.GetProperty("ResultTarget")!.GetValue(combined)! != second ||
+                ((List<RegistryEntry>)type.GetProperty("Entries")!.GetValue(combined)!).Count != 1)
+                throw new InvalidOperationException("Combined capture lost a file, registry value or selected app.");
+            var captured = (FileFolderComponent)user.AddComponent(ComponentKind.FileFolder, second);
+            captured.Items.AddRange(imports);
+            var capturedRegistry = (RegistryComponent)user.AddComponent(ComponentKind.Registry, second);
+            capturedRegistry.Entries.AddRange((List<RegistryEntry>)type.GetProperty("Entries")!.GetValue(combined)!);
+            var saved = PackageProjectSerializer.Deserialize(PackageProjectSerializer.Serialize(user));
+            var output = new ScriptGenerator().Generate(saved, saved.GetWin32Apps().Single(a => a.Target == second),
+                Path.Combine(scratch.FullName, "build"));
+            string install = File.ReadAllText(output.InstallScript);
+            if (!install.Contains("OldSetting") || !install.Contains("preferences.ini") ||
+                File.ReadAllText(Path.Combine(output.SourceFolder, imports.Single(i => i.Overwrite).SourcePath!)) != "Dark")
+                throw new InvalidOperationException("Combined capture did not survive generation.");
+            Console.WriteLine("Combined capture, selection, import, reopen and script generation in a second User app OK.");
+        }
+        finally { scratch.Delete(true); }
         var component = (RegistryComponent)project.AddComponent(ComponentKind.Registry, target);
         for (int i = 1; i <= 12; i++) component.Entries.Add(new() { KeyPath = @"Software\Contoso", ValueName = $"Setting {i}" });
         using var editor = (UserControl)Activator.CreateInstance(app.GetType("IntunePrepTool.App.Views.Editors.RegistryComponentEditor", true)!,
@@ -732,13 +943,15 @@ internal static class Program
         using var host = new Form { ClientSize = new Size(710, 790) };
         host.Controls.Add(editor);
         render(host, "registry");
-        Click(editor, "Next");
-        if (Descendants(editor).Count(c => c.Text == "Delete row") != 4)
-            throw new InvalidOperationException("Registry paging failed.");
-        Click(editor, "Previous");
-        if (Descendants(editor).Count(c => c.Text == "Delete row") != 8)
-            throw new InvalidOperationException("Registry first page failed.");
-        Console.WriteLine("Capture selection, phase, context, architecture and registry paging OK.");
+        var table = Descendants(editor).OfType<DataGridView>().Single();
+        if (table.Rows.Count != 12 || table.Columns.Count != 6) throw new InvalidOperationException("Missing registry table.");
+        table.CurrentCell = table.Rows[10].Cells[0];
+        Descendants(editor).OfType<TextBox>().Single(b => b.Text == "Setting 11").Text = "Updated";
+        if (table.Rows[10].Cells[3].Value as string != "Updated" || component.Entries[10].ValueName != "Updated")
+            throw new InvalidOperationException("Registry table out of sync.");
+        Click(editor, "Delete row");
+        if (component.Entries.Count != 11 || table.Rows.Count != 11) throw new InvalidOperationException("Wrong registry row removed.");
+        Console.WriteLine("Capture selection, phase, context, architecture and registry table OK.");
     }
 
     /// <summary>Narrow window, such as a laptop at 150%: the fields give way instead of a horizontal scroll bar, and grow back.</summary>
@@ -762,7 +975,7 @@ internal static class Program
     }
 
     private static int[] FieldWidths(Control root) =>
-        Descendants(root).Where(c => c.GetType().Name == "InputFrame" || c is ComboBox or ListBox).Select(c => c.Width).ToArray();
+        Descendants(root).Where(c => c.GetType().Name == "InputFrame" || c is ComboBox or ListBox or DataGridView).Select(c => c.Width).ToArray();
 
     private static IEnumerable<Control> Descendants(Control root) =>
         root.Controls.Cast<Control>().SelectMany(c => Descendants(c).Prepend(c));

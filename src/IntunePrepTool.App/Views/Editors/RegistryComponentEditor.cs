@@ -5,7 +5,7 @@ using IntunePrepTool.Core.Persistence;
 
 namespace IntunePrepTool.App.Views.Editors;
 
-internal sealed class RegistryComponentEditor : EntryEditor<RegistryEntry>
+internal sealed class RegistryComponentEditor : EditorBase
 {
     public RegistryComponentEditor(RegistryComponent component, PackageProject project)
     {
@@ -13,10 +13,79 @@ internal sealed class RegistryComponentEditor : EntryEditor<RegistryEntry>
             "Add separate rows for install and uninstall. Key removal requires an empty key.", component, project));
         var import = new ModernButton("Import .reg…", ButtonVariant.Secondary, Icons.FolderOpen);
         var capture = new ModernButton("Capture registry…");
-        var tools = Ui.Row();
-        tools.Controls.AddRange([import, capture]);
-        var append = AddEntries(component, project, component.Entries, "Add registry action", item =>
+        AddActionName(component, project);
+        var add = new ModernButton("Add registry action", ButtonVariant.Primary, Icons.Add);
+        var tools = Ui.Row(S(6));
+        tools.Controls.AddRange([add, import, capture]);
+        AddSection(tools);
+        var table = new ActionTable("Registry actions", ("Phase", 84), ("Action", 110),
+            ("Key", 198), ("Name", 112), ("Type", 96), ("Data", 120));
+        AddSection(table);
+        var up = new ModernButton("", ButtonVariant.Subtle, Icons.Up) { AccessibleName = "Move up" };
+        var down = new ModernButton("", ButtonVariant.Subtle, Icons.Down) { AccessibleName = "Move down" };
+        var delete = new ModernButton("Delete row", ButtonVariant.Subtle, Icons.Delete);
+        var commands = Ui.Row(S(6));
+        commands.Controls.AddRange([up, down, delete]);
+        AddSection(commands);
+        var status = Ui.Caption("", S(530));
+        AddSection(status);
+        var editor = Ui.Stack();
+        AddSection(editor);
+        var entries = component.Entries;
+        string[] Summary(RegistryEntry e) => [e.OnUninstall ? "Uninstall" : "Install",
+            e.Action switch { RegistryAction.SetValue => "Set value", RegistryAction.RemoveValue => "Remove value", _ => "Remove key" },
+            string.IsNullOrWhiteSpace(e.KeyPath) ? "Enter key" : e.KeyPath,
+            e.Action == RegistryAction.RemoveKey ? "—" : e.ValueName.Length == 0 ? "(Default)" : e.ValueName,
+            e.Action == RegistryAction.SetValue ? e.ValueKind.ToString() : "—",
+            e.Action == RegistryAction.SetValue ? e.Value.ReplaceLineEndings(" · ") : "—"];
+        void SelectRow()
         {
+            var i = table.Index;
+            up.Enabled = i > 0;
+            down.Enabled = i >= 0 && i < entries.Count - 1;
+            delete.Enabled = i >= 0;
+            status.Text = i < 0 ? "Add a row, import a .reg file or capture changes." :
+                $"Editing row {i + 1} of {entries.Count}. Select a row to edit it below. Delete row only removes the action.";
+            editor.SuspendLayout();
+            foreach (var c in editor.Controls.Cast<Control>().ToArray()) c.Dispose();
+            if (i >= 0) editor.Controls.Add(Fields(entries[i]));
+            editor.ResumeLayout(true);
+        }
+        void Reload(int i)
+        {
+            table.Reload(entries.Select(Summary), i);
+            SelectRow();
+        }
+        void append(IEnumerable<RegistryEntry> incoming)
+        {
+            var first = entries.Count;
+            entries.AddRange(incoming);
+            Reload(first);
+            project.MarkDirty();
+        }
+        void MoveRow(int step)
+        {
+            var i = table.Index;
+            if (i < 0 || i + step < 0 || i + step >= entries.Count) return;
+            (entries[i], entries[i + step]) = (entries[i + step], entries[i]);
+            Reload(i + step);
+            project.MarkDirty();
+        }
+        table.RowPicked += SelectRow;
+        add.Click += (_, _) => append([new()]);
+        up.Click += (_, _) => MoveRow(-1);
+        down.Click += (_, _) => MoveRow(1);
+        delete.Click += (_, _) =>
+        {
+            var i = table.Index;
+            if (i < 0) return;
+            entries.RemoveAt(i);
+            Reload(i);
+            project.MarkDirty();
+        };
+        Control Fields(RegistryEntry item)
+        {
+            void Update() => table.UpdateCurrent(Summary(item));
             var row = Ui.Stack();
             var header = Ui.Row(S(12));
             var phase = new ModernComboBox { AccessibleName = "Run during", Width = S(140) };
@@ -27,9 +96,9 @@ internal sealed class RegistryComponentEditor : EntryEditor<RegistryEntry>
             action.SelectedIndex = Enum.IsDefined(item.Action) ? (int)item.Action : -1;
             header.Controls.AddRange([phase, action]);
             row.Controls.Add(header);
-            row.Controls.Add(Field($"Key below {component.Hive}", BoundTextBox(item.KeyPath, v => item.KeyPath = v, project,
+            row.Controls.Add(Field($"Key below {component.Hive}", BoundTextBox(item.KeyPath, v => { item.KeyPath = v; Update(); }, project,
                 placeholder: @"SOFTWARE\Contoso\Reader")));
-            var name = Field("Value name", BoundTextBox(item.ValueName, v => item.ValueName = v, project),
+            var name = Field("Value name", BoundTextBox(item.ValueName, v => { item.ValueName = v; Update(); }, project),
                 "Leave blank for the default value.");
             row.Controls.Add(name);
             var kind = new ModernComboBox { AccessibleName = "Value type" };
@@ -37,7 +106,7 @@ internal sealed class RegistryComponentEditor : EntryEditor<RegistryEntry>
             kind.SelectedItem = item.ValueKind;
             var details = Ui.Stack();
             details.Controls.Add(Field("Type", kind));
-            details.Controls.Add(Field("Data", BoundTextBox(item.Value, v => item.Value = v, project, multiline: true),
+            details.Controls.Add(Field("Data", BoundTextBox(item.Value, v => { item.Value = v; Update(); }, project, multiline: true),
                 "DWord and QWord use unsigned decimal. Enter one line per MultiString item or hex bytes for Binary (01 FF 0A)."));
             row.Controls.Add(details);
             void ShowFields()
@@ -46,19 +115,23 @@ internal sealed class RegistryComponentEditor : EntryEditor<RegistryEntry>
                 details.Visible = item.Action == RegistryAction.SetValue;
             }
             ShowFields();
-            phase.SelectedIndexChanged += (_, _) => { item.OnUninstall = phase.SelectedIndex == 1; project.MarkDirty(); };
+            phase.SelectedIndexChanged += (_, _) => { item.OnUninstall = phase.SelectedIndex == 1; Update(); project.MarkDirty(); };
             kind.SelectedIndexChanged += (_, _) =>
             {
-                if (kind.SelectedItem is RegistryValueKind type) { item.ValueKind = type; project.MarkDirty(); }
+                if (kind.SelectedItem is RegistryValueKind type) { item.ValueKind = type; Update(); project.MarkDirty(); }
             };
             action.SelectedIndexChanged += (_, _) =>
             {
                 item.Action = (RegistryAction)action.SelectedIndex;
                 ShowFields();
+                Update();
                 project.MarkDirty();
             };
             return row;
-        }, tools, pageSize: 8);
+        }
+        Reload(0);
+        AddStatusSection(component.Validate);
+        LayoutSections();
         capture.Click += (_, _) =>
         {
             using var form = new RegistryCaptureForm(project, component.Target);

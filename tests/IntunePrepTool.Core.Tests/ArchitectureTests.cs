@@ -147,6 +147,35 @@ public sealed class ArchitectureTests : IDisposable
     }
 
     [Fact]
+    public void Repeated_variant_keeps_its_own_actions_sources_and_dependencies()
+    {
+        var wizard = new PackageWizardState { Name = "Reader", MultiMode = true };
+        var extra = SystemX64.NextAvailable([SystemX64]);
+        wizard.SetMultiTargets([SystemX64, extra, UserX64]);
+        foreach (var target in wizard.Targets) wizard.SetSelected(ComponentKind.Registry, target, true);
+        var project = wizard.BuildProject();
+        project.SetDependency(UserX64, extra, true);
+        project.SetSourceFolder(extra, _root);
+        project.FindApp(extra)!.IntuneAppIds["Demo"] = "Second";
+        var action = project.GetComponents(extra).Single();
+        var json = PackageProjectSerializer.Serialize(project);
+        Assert.Contains("\"schemaVersion\": 4", json);
+        var copy = PackageProjectSerializer.Deserialize(json);
+        Assert.Equal(action.Id, copy.GetComponents(extra).Single().Id);
+        Assert.Equal(3, copy.GetWin32Apps().Select(a => a.SourceFolderName).Distinct().Count());
+        Assert.Equal(3, copy.GetWin32Apps().Select(a => a.DisplayName).Distinct().Count());
+        Assert.Equal(_root, copy.SourceFolderFor(extra));
+        Assert.Null(copy.SourceFolderFor(SystemX64));
+        Assert.Empty(copy.FindApp(SystemX64)!.IntuneAppIds);
+        Assert.Equal([SystemX64, extra], copy.DependenciesOf(UserX64));
+        copy.MoveApp(extra, -1);
+        copy.RemoveApp(SystemX64);
+        Assert.Equal([extra], copy.DependenciesOf(UserX64));
+        Assert.Equal(action.Id, copy.GetComponents(extra).Single().Id);
+        Assert.Equal("Second", copy.FindApp(extra)!.IntuneAppIds["Demo"]);
+    }
+
+    [Fact]
     public void Apps_can_be_added_removed_and_changed_afterwards()
     {
         var project = new PackageProject { Name = "Runtime" };
@@ -158,7 +187,9 @@ public sealed class ArchitectureTests : IDisposable
         project.AddApp(UserX86);
         Assert.Equal([SystemX86], project.DependenciesOf(UserX86));
         Assert.Equal("Runtime (System 32-bit)", project.AppName(SystemX86));
-        Assert.Throws<InvalidOperationException>(() => project.AddApp(UserX86));
+        var second = project.AddApp(UserX86).Target;
+        Assert.Equal("User-x86-2", second.Key);
+        project.RemoveApp(second);
 
         project.ChangeAppTarget(SystemX86, SystemX64);
         Assert.Equal(SystemX64, project.Components.Single().Target);

@@ -79,15 +79,24 @@ public sealed class ExeTests : IDisposable
     }
 
     [Theory]
-    [InlineData("MsiExec.exe /I{1177A8AD-2E30-4300-9003-9A4EADDB983D}")]
-    [InlineData("\"C:\\Windows\\System32\\msiexec.exe\" /X {1177A8AD-2E30-4300-9003-9A4EADDB983D} /quiet")]
-    public void Msi_wrappers_become_product_code_removal(string command)
+    [InlineData("MsiExec.exe /I{1177A8AD-2E30-4300-9003-9A4EADDB983D}", "/qn /norestart")]
+    [InlineData("\"C:\\Windows\\System32\\msiexec.exe\" /X {1177A8AD-2E30-4300-9003-9A4EADDB983D} /quiet", "/norestart /quiet")]
+    [InlineData("msiexec /x {1177A8AD-2E30-4300-9003-9A4EADDB983D} /qn /norestart CONFIG=\"Data Folder\"", "/qn /norestart CONFIG=\"Data Folder\"")]
+    public void Msi_wrappers_become_product_code_removal(string command, string options)
     {
         var exe = Setup();
         var proposal = Assert.Single(UninstallDiscovery.Compare([], [Sample(command)]));
         proposal.ApplyTo(exe);
         Assert.Equal(ExeUninstallMode.MsiExec, exe.UninstallMode);
-        Assert.Contains("/x {1177A8AD-2E30-4300-9003-9A4EADDB983D} /qn /norestart", File.ReadAllText(Build().UninstallScript));
+        Assert.Equal(options, exe.UninstallArguments);
+        Assert.Contains("/x {1177A8AD-2E30-4300-9003-9A4EADDB983D} " + options, File.ReadAllText(Build().UninstallScript));
+    }
+
+    [Fact]
+    public void Restart_request_is_not_proposed_as_a_silent_removal()
+    {
+        var candidate = Sample("msiexec.exe /X {1177A8AD-2E30-4300-9003-9A4EADDB983D} /forcerestart");
+        Assert.Equal(ExeUninstallMode.Unconfigured, Assert.Single(UninstallDiscovery.Compare([], [candidate])).Mode);
     }
 
     [Fact]

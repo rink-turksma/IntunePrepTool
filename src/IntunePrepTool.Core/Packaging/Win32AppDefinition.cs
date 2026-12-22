@@ -1,7 +1,7 @@
 namespace IntunePrepTool.Core.Packaging;
 
 /// <summary>
-/// One Win32 app (= one .intunewin file) produced from a package. A package gives 1 to 4 apps:
+/// One Win32 app (= one .intunewin file) produced from a package. A package gives one or more apps:
 /// System and/or User, each in 64-bit and/or 32-bit, each with its own source folder, scripts and detection.
 /// </summary>
 /// <param name="DependsOn">Apps Intune must install first (Intune dependencies with automatic install).</param>

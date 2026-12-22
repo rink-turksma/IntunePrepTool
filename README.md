@@ -148,16 +148,17 @@ Use a test machine. Closing the preview before Run leaves the snapshot on disk w
 A Win32 app has one of four **variants**: System 32-bit (default), System 64-bit, User 32-bit, User 64-bit.
 
 - **New package → Simple:** one Win32 app (.intunewin); pick one variant. The app gets the package name.
-- **New package → Multi:** several Win32 apps from one IntunePrepTool package. Tick the variants (each at most once)
-  and put them in install order. In step 2 every app is a column, so each app gets its own parts. Apps without a
-  custom name are named `<package> (<System|User> <32|64>-bit)`.
+- **New package → Multi** creates several Win32 apps in install order. Use **Add another** to repeat a variant.
+  Each app has its own column in step 2. Use **Next apps** for more than four apps.
+  Extra instances get a suffix such as **#2** and can be renamed independently.
 - **Afterwards** (package editor): *Package details → Win32 apps* lists the apps in install order with up/down,
   remove and **Add Win32 app**; adding a second app turns a simple package into a multi package. Select an app in the
   structure to change its **variant** (components move along; Chocolatey cannot move to User), its name and the apps
   it **depends on** (only apps above it, so there are never cycles; moving an app removes dependencies that would point
   to a later app). A new User app depends on the System app of the same bitness when the package has one.
-- **Package file (schema 3):** `apps` is the only source of the Win32 apps, in install order (`key` such as
-  `System-x86`, optional `name`, `dependsOn`, `sourceFolder`); every component stores `context` and `architecture`.
+- **Package file** stores apps in install order with their keys, names, dependencies and source folders.
+  Projects with numbered apps require schema 4. Each extra app has its own key such as `System-x64-2`,
+  source and output folders, and an `appInstance` on its actions. Other projects retain schema 3.
   Schema 1/2 files are converted when loaded (schema 1 without a bitness becomes 64-bit).
 - **Folders:** build snapshots and editable sources use `System x86`, `System x64`, `User x86`, `User x64`.
 - **Bitness is enforced by the scripts.** Intune starts install commands in a 32-bit process by default.
@@ -214,8 +215,9 @@ Add **Scheduled task** (Scripts and automation) to the System or User app and co
 Choose the setup file, enter its silent arguments and select **Test this EXE**. Running the test makes real
 changes on the test PC. The helper records selected HKLM and HKCU uninstall values before and after the
 test in `%LOCALAPPDATA%\IntunePrepTool\TestRuns`. Keep these local JSON files private.
-Review the changed entry and use **Use suggestion** to update the action. Verify the parameters before
-testing removal. A full build requires an uninstall method.
+Review the changed entry and choose **Use suggestion**. After closing the test window, check the selected
+action's method, path or product code, parameters and **Effective uninstall command**. Save the project.
+Verify the parameters before testing removal. A full build requires an uninstall method.
 
 For applications already installed, use **Find uninstall strings** in the EXE editor or **Tools**.
 Search by name, publisher, registry key or command. This lookup runs in memory. It also works without
@@ -239,12 +241,17 @@ The same buttons are on **Build & test**. Build progress appears inside the appl
 
 ## Additional actions
 
-- **File or folder** starts with **Add file** (multi-select) or **Add folder**. Imports go to the app's editable source folder. The proposed destination follows the original path. User profile paths use environment variables. Check the destination before testing on the same PC. Select a row to change the source, use a variable shortcut, browse to a new destination or move the row. A folder copies its contents directly into the destination. Files are skipped by default. Overwrite replaces existing content without a backup.
+- **File or folder** offers **Copy files…**, **Copy folder…**, **Create empty folder**, **Add removal** and **Capture files…**. Select a table row to edit its phase, source, destination, overwrite policy and cleanup. Imports go to the app's editable source folder. A folder copies its contents directly into the destination. Review the proposed destination before testing. Manual copies skip existing files by default. Overwrite replaces files without a backup.
 - **Remove on uninstall** tracks newly created files and directories per action in `IntunePrepTool\FileActions` under ProgramData or LocalAppData. Each successful copy or folder creation is recorded as it completes, so a failed copy can be retried or uninstalled. Explicit uninstall rows run in editor order, followed by automatic cleanup in reverse order within the component. Cleanup checks each file against the installed copy. Modified, previously existing and unrelated files stay in place. Overwritten content is not restored. Only empty directories created by that action are removed. **Add removal** is an independent explicit delete of a file or empty folder. Removing an editor row leaves the source files in place.
 - **Import .reg…** reads Windows Registry Editor 5.00 exports into editable rows without running the export. Choose install or uninstall. Use separate files for HKLM and HKCU. An incompatible hive, unsupported value or malformed entry rejects the import. Empty section headings do not create keys.
 - **Registry** uses the app's registry view and hive. Add separate rows for installation and cleanup. Enter paths below the hive. DWord and QWord use unsigned decimal, Binary uses hex bytes and MultiString uses one line per entry. Detection checks type and data or absence as configured. Only empty keys can be removed.
-- **Tools → Capture registry** reads an application branch under HKCU or HKLM Software in the selected 32-bit or 64-bit view. Choose **Capture before**, change the application's settings, then choose **Compare**. Removed values start unchecked. Check the destination and select **Add to install** or **Add to uninstall** to create a Registry action in the open package. HKCU requires a User app and HKLM requires a System app with matching bitness. Both buttons apply the selected changes as shown. Uninstall does not invert them.
-- **Registry → Capture registry** appends the checked changes to the current action with its hive and bitness locked. Review the rows and save the package. Larger lists show eight rows per page. **Export changes** remains available without an open package. Snapshots contain values only. Review private settings before sharing.
+- **Tools → Capture registry and files** compares either source or both together. Choose `HKCU\Software`, `HKLM\Software` or a narrower branch and the registry view. For files, browse to a folder or start with `%APPDATA%`, `%LOCALAPPDATA%` or `%ProgramData%` and append the vendor and application folders.
+  1. Choose **Start capture** and wait for **Baseline ready**. Change settings in the application and save them.
+  2. Click **Compare**. Check the added, changed and removed rows. Full Software scans and file scans start with nothing selected. **Select added / changed** leaves removals unchecked.
+  3. Check both destinations. HKCU needs a User app, HKLM a System app with matching bitness. Profile files need a User app. Choose **Add to install** or **Add to uninstall** and save. Both apply the changes as shown. Changed files overwrite existing copies. A folder addition creates the folder and only selected files are copied. Deletion targets one file or an empty directory.
+  4. Without a project, **Save report** exports selected differences as JSON. **Export .reg** exports checked registry values. **Save before** and **Save after** contain the full registry snapshots. Review private settings before sharing.
+- **Capture limits** include skipped inaccessible entries, links, offline files and binary registry values above 128 KiB during a full Software scan. Use a smaller branch for large binary values. File comparison uses size and modification time plus a content hash up to 8 MiB. Registry capture compares values, so empty keys are omitted.
+- **Registry** and **File or folder** also offer capture for the current action. Select a row to edit it below the table. Use the arrows to change order. **Delete row** removes the instruction from the project and leaves source files in place.
 - **Shortcuts** creates .lnk files or HTTP(S) .url links. Enter the icon path as it will exist on the device. Uninstall checks the target and arguments of a .lnk or the content of a .url before removal. An identical pre-existing link also matches.
 - **MSIX** reads the manifest of a selected .msix, .appx, .msixbundle or .appxbundle. Use **Reload metadata** for an existing action or a replaced file. Windows [derives the package family](https://learn.microsoft.com/en-us/windows/win32/api/appmodel/nf-appmodel-packagefamilynamefromid) from the identity. Add dependencies manually. Reading the manifest does not verify its signature.
   - Detection and the post-install check use the family and optional minimum version. Clear the minimum to accept any version. Reloading resets it to the suggested value. Bundles need a common application version for a suggestion. In System context it must also match the bundle version.

@@ -110,7 +110,7 @@ internal static class WidthFitter
     {
         { Dock: not DockStyle.None } => null,
         Label { AutoSize: true, MaximumSize.Width: > 0 } label => label.MaximumSize.Width,
-        InputFrame or ComboBox or ListBox or TextBoxBase => control.Width,
+        InputFrame or ComboBox or ListBox or TextBoxBase or ActionTable => control.Width,
         _ => null
     };
 

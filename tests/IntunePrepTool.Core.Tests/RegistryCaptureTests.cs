@@ -11,6 +11,62 @@ public sealed class RegistryCaptureTests
     private const string Key = @"HKEY_CURRENT_USER\Software\Demo";
 
     [Fact]
+    public void Reuse_preserves_exports_and_can_repeat_a_comparison()
+    {
+        var original = new CapturedValue(Key, "Theme", "\"Blue\"");
+        var index = new RegistryCapture.BaselineIndex([original]);
+        var exact = original with { };
+        var casing = original with { Name = "THEME" };
+        var changed = original with { Data = "\"Green\"" };
+        Assert.Same(original, index.Reuse(exact));
+        Assert.Same(casing, index.Reuse(casing));
+        Assert.Same(changed, index.Reuse(changed));
+        Assert.Empty(index.Compare([casing]));
+        Assert.Equal("Changed", Assert.Single(index.Compare([changed])).Kind);
+        Assert.Equal("Removed", Assert.Single(index.Compare([])).Kind);
+        Assert.Empty(index.Compare([exact]));
+    }
+
+    [Fact]
+    public void Parallel_scans_keep_all_counts_and_exclusions()
+    {
+        var stats = new CaptureStats();
+        Parallel.For(0, 10000, i =>
+        {
+            stats.CountItem();
+            stats.Skip($@"HKLM\Software\Vendor{i % 500}");
+        });
+        Assert.Equal(10000, stats.Scanned);
+        Assert.Equal(500, stats.Skipped);
+        Assert.False(stats.Includes(@"HKLM\Software\Vendor499\Child"));
+        Assert.True(stats.Includes(@"HKLM\Software\Vendor500\Child"));
+    }
+
+    [Fact]
+    public void Cancelled_capture_does_not_start_a_full_scan()
+    {
+        Assert.Throws<OperationCanceledException>(() =>
+        {
+            if (OperatingSystem.IsWindows())
+                RegistryCapture.Read(Microsoft.Win32.RegistryHive.LocalMachine, Microsoft.Win32.RegistryView.Registry64,
+                    "Software", new CancellationToken(true));
+            else
+                RegistryCapture.Compare([new(Key, "", "test")], [], new CancellationToken(true));
+        });
+    }
+
+    [Fact]
+    public void Direct_values_on_software_are_supported_but_the_key_cannot_be_removed()
+    {
+        var target = new AppTarget(InstallContext.System, PackageArchitecture.X64);
+        var rows = RegistryCapture.ToEntries([new(null, new(@"HKEY_LOCAL_MACHINE\Software", "Demo", "\"yes\""))],
+            target, target, false);
+        Assert.Equal("Software", Assert.Single(rows).KeyPath);
+        rows[0].Action = RegistryAction.RemoveKey;
+        Assert.NotEmpty(new RegistryComponent { Entries = rows }.Validate());
+    }
+
+    [Fact]
     public void Direct_transfer_validates_target_and_preserves_phase_and_deletions()
     {
         var target = new AppTarget(InstallContext.User, PackageArchitecture.X86);
@@ -100,9 +156,13 @@ public sealed class RegistryCaptureTests
         var hive = Microsoft.Win32.RegistryHive.CurrentUser;
         var view = Microsoft.Win32.RegistryView.Default;
         Assert.Empty(RegistryCapture.Read(hive, view, @"Software\IptMissing_" + Guid.NewGuid().ToString("N"), default));
+        Assert.Equal("software", RegistryCapture.NormalizePath(hive, @"HKCU\software\"));
+        Assert.Equal("Software", RegistryCapture.NormalizePath(Microsoft.Win32.RegistryHive.LocalMachine, @"HKLM\Software"));
         Assert.Throws<ArgumentException>(() =>
         {
-            if (OperatingSystem.IsWindows()) RegistryCapture.Read(hive, view, "Software", default);
+            if (OperatingSystem.IsWindows()) RegistryCapture.Read(hive, view, "HKCU", default);
         });
+        Assert.Throws<ArgumentException>(() => { if (OperatingSystem.IsWindows()) RegistryCapture.NormalizePath(hive, @"HKLM\Software"); });
+        Assert.Throws<ArgumentException>(() => { if (OperatingSystem.IsWindows()) RegistryCapture.NormalizePath(hive, @"Software\..\System"); });
     }
 }

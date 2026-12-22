@@ -268,8 +268,11 @@ internal sealed class PackageEditorView : AppView
 
     public void RefreshExe(PackageComponent component)
     {
+        if (Project?.Components.Contains(component) != true) return;
         if (_list.SelectedItem is ComponentList.ComponentNode node && node.Component == component)
             ShowEditorForSelection();
+        else Select(component);
+        if (_editor is ExeComponentEditor editor) editor.ShowUninstall();
     }
 
     private void ShowEditor(EditorBase? editor)
@@ -358,8 +361,7 @@ internal sealed class PackageEditorView : AppView
             menu.Items.Add(new ToolStripSeparator());
             var sub = new ToolStripMenuItem("Add Win32 app (.intunewin)")
             {
-                Image = Icons.ToBitmap(Icons.Package, Theme.Accent), Enabled = appItems.Length > 0,
-                ToolTipText = appItems.Length > 0 ? null : "The package already has all four variants."
+                Image = Icons.ToBitmap(Icons.Package, Theme.Accent)
             };
             sub.DropDownItems.AddRange(appItems);
             menu.Items.Add(sub);
@@ -368,8 +370,6 @@ internal sealed class PackageEditorView : AppView
         {
             menu.Items.Add(new ToolStripLabel("ADD WIN32 APP (.INTUNEWIN)")
                 { Font = Theme.CaptionStrong, ForeColor = Theme.Accent, Padding = new Padding(0, S(4), 0, S(2)) });
-            if (appItems.Length == 0)
-                menu.Items.Add(new ToolStripMenuItem("The package already has all four variants") { Enabled = false });
             menu.Items.AddRange(appItems);
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(new ToolStripLabel("Select an app to add components to it.") { ForeColor = Theme.TextTertiary, Font = Theme.Caption });
@@ -423,9 +423,9 @@ internal sealed class PackageEditorView : AppView
     private void AddApp(AppTarget target)
     {
         if (Project is null) return;
-        Project.AddApp(target);
+        var added = Project.AddApp(target);
         RebuildList();
-        _list.SelectApp(target);
+        _list.SelectApp(added.Target);
     }
 
     private void RemoveSelected()

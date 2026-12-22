@@ -59,7 +59,8 @@ public sealed class RegistryComponent : PackageComponent
         foreach (var entry in Entries)
         {
             var parts = entry.KeyPath.Split('\\');
-            if (parts.Length < 2 || parts.Any(p => string.IsNullOrWhiteSpace(p) || p is "." or "..") ||
+            bool softwareValue = entry.KeyPath.Equals("Software", StringComparison.OrdinalIgnoreCase) && entry.Action != RegistryAction.RemoveKey;
+            if ((parts.Length < 2 && !softwareValue) || parts.Any(p => string.IsNullOrWhiteSpace(p) || p is "." or "..") ||
                 entry.KeyPath.IndexOfAny([':', '/', '\0', '\r', '\n']) >= 0 ||
                 System.Text.RegularExpressions.Regex.IsMatch(parts[0], @"^(HK(LM|CU|CR|U|CC)|HKEY_.*)$", System.Text.RegularExpressions.RegexOptions.IgnoreCase))
                 yield return Error($"Use a key path below {Hive}, e.g. SOFTWARE\\Contoso.");

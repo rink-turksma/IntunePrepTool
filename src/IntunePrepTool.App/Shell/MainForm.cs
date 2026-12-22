@@ -63,7 +63,11 @@ internal sealed class MainForm : Form, IShell
         services.Prerequisites.StatusChanged += (_, _) => OnPrerequisitesChanged();
         services.Prerequisites.BusyChanged += (_, _) => OnPrerequisitesChanged();
         _packages.ProjectOpened += (_, _) => ShowPackageEditor();
-        _packages.UninstallUpdated += exe => _editorView?.RefreshExe(exe);
+        _packages.UninstallUpdated += exe =>
+        {
+            if (!ReferenceEquals(_currentView, _editorView) || _editorView == null) ShowPackageEditor();
+            _editorView?.RefreshExe(exe);
+        };
 
         OnSessionChanged();
         ShowView(new HomeView(this, _packages));
@@ -206,14 +210,26 @@ internal sealed class MainForm : Form, IShell
         Commands.Handle(AppCommandId.CaptureRegistry, () =>
         {
             var project = session.Project;
-            using var capture = new RegistryCaptureForm(project);
-            if (capture.ShowDialog(this) != DialogResult.OK || project == null || capture.Entries.Count == 0) return;
-            var registry = (Core.Packaging.Components.RegistryComponent)project.AddComponent(ComponentKind.Registry, capture.ResultTarget);
-            registry.Entries.AddRange(capture.Entries);
+            using var capture = new RegistryCaptureForm(project) { RequestSave = _packages.Save };
+            if (capture.ShowDialog(this) != DialogResult.OK || project == null) return;
+            PackageComponent? selected = null;
+            if (capture.FileEntries.Count > 0)
+            {
+                var files = (Core.Packaging.Components.FileFolderComponent)project.AddComponent(ComponentKind.FileFolder, capture.FileTarget);
+                files.Items.AddRange(capture.FileEntries);
+                selected = files;
+            }
+            if (capture.Entries.Count > 0)
+            {
+                var registry = (Core.Packaging.Components.RegistryComponent)project.AddComponent(ComponentKind.Registry, capture.ResultTarget);
+                registry.Entries.AddRange(capture.Entries);
+                selected = registry;
+            }
+            if (selected == null) return;
             project.MarkDirty();
             ShowPackageEditor();
-            _editorView?.Select(registry);
-            SetStatus($"Added {registry.Entries.Count} registry actions to {project.AppName(registry.Target)}. Review and save the package.");
+            _editorView?.Select(selected);
+            SetStatus($"Added {capture.Entries.Count} registry and {capture.FileEntries.Count} file/folder actions. Review and save the package.");
         });
         Commands.Handle(AppCommandId.SearchWinget, () => SearchCatalog(Core.Packaging.CatalogSource.Winget));
         Commands.Handle(AppCommandId.SearchChocolatey, () => SearchCatalog(Core.Packaging.CatalogSource.Chocolatey));

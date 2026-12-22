@@ -23,19 +23,34 @@ public enum ArchitectureMode
 }
 
 /// <summary>
-/// One Win32 app of a package: a context combined with a bitness. A package has 1 to 4 of these
-/// (System/User × 64-bit/32-bit). Components belong to exactly one target.
+/// One Win32 app. The zero-based instance stays stable across reordering and deletion.
 /// </summary>
-public readonly record struct AppTarget(InstallContext Context, PackageArchitecture Architecture)
+public readonly record struct AppTarget(InstallContext Context, PackageArchitecture Architecture, int Instance = 0)
 {
+    [System.Text.Json.Serialization.JsonIgnore]
+    public AppTarget Variant => this with { Instance = 0 };
+    public string Suffix => Instance == 0 ? "" : $" #{Instance + 1}";
+
+    public AppTarget NextAvailable(IEnumerable<AppTarget> existing)
+    {
+        var used = existing.ToHashSet();
+        var candidate = Variant;
+        while (used.Contains(candidate)) candidate = candidate with { Instance = candidate.Instance + 1 };
+        return candidate;
+    }
+
     /// <summary>Stable key stored in the package file, e.g. "System-x64".</summary>
-    public string Key => $"{Context}-{Architecture.ShortName()}";
+    public string Key => $"{Context}-{Architecture.ShortName()}" + (Instance == 0 ? "" : $"-{Instance + 1}");
 
     public static bool TryParse(string? key, out AppTarget target)
     {
         target = default;
         var parts = key?.Split('-') ?? [];
-        if (parts.Length != 2 || !Enum.TryParse<InstallContext>(parts[0], true, out var context)) return false;
+        if (parts.Length is not (2 or 3) || !Enum.TryParse<InstallContext>(parts[0], true, out var context)
+            || !Enum.IsDefined(context)) return false;
+        var number = 1;
+        if (parts.Length == 3 && (!int.TryParse(parts[2], System.Globalization.NumberStyles.None,
+            System.Globalization.CultureInfo.InvariantCulture, out number) || number < 2)) return false;
         PackageArchitecture? architecture = parts[1].ToLowerInvariant() switch
         {
             "x64" => PackageArchitecture.X64,
@@ -43,13 +58,13 @@ public readonly record struct AppTarget(InstallContext Context, PackageArchitect
             _ => null
         };
         if (architecture is null) return false;
-        target = new AppTarget(context, architecture.Value);
+        target = new AppTarget(context, architecture.Value, number - 1);
         return true;
     }
 
     /// <summary>"System app", or "System app (64-bit)" when the package has both bitnesses.</summary>
     public string DisplayName(bool showArchitecture) =>
-        showArchitecture ? $"{Context.DisplayName()} app ({Architecture.DisplayName()})" : $"{Context.DisplayName()} app";
+        (showArchitecture ? $"{Context.DisplayName()} app ({Architecture.DisplayName()})" : $"{Context.DisplayName()} app") + Suffix;
 
     public override string ToString() => Key;
 }

@@ -58,11 +58,12 @@ internal abstract class EditorBase : UserControl
 
     protected static readonly int FieldWidth = S(460);
 
-    protected static Control Arguments(string label, string value, Action<string> setter, PackageProject project, string hint)
+    protected static Control Arguments(string label, string value, Action<string> setter, PackageProject project, string hint, Action? onEdit = null)
     {
         var input = BoundTextBox(value, setter, project, multiline: true);
         var box = input.Controls.OfType<TextBox>().Single();
         box.AccessibleName = label;
+        if (onEdit != null) box.TextChanged += (_, _) => onEdit();
         box.MaxLength = 0;
         box.WordWrap = true;
         box.ScrollBars = ScrollBars.Vertical;
@@ -87,10 +88,10 @@ internal abstract class EditorBase : UserControl
     /// <summary>Header for a component: the pill names its app, with the bitness when the package has both.</summary>
     protected Control Header(string glyph, string title, string subtitle, PackageComponent component, PackageProject project) =>
         Header(glyph, title, subtitle, Theme.ContextColor(component.Context), Theme.ContextSubtle(component.Context), component.Context,
-            project.ShowArchitecture ? component.Architecture : null);
+            project.ShowArchitecture ? component.Architecture : null, component.Target.Suffix);
 
     protected Control Header(string glyph, string title, string subtitle, Color fore, Color back, InstallContext? context = null,
-        PackageArchitecture? architecture = null)
+        PackageArchitecture? architecture = null, string suffix = "")
     {
         var row = new TableLayoutPanel { AutoSize = true, ColumnCount = 2, BackColor = Color.Transparent, Margin = new Padding(0, 0, 0, S(8)) };
         row.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, S(64)));
@@ -106,7 +107,7 @@ internal abstract class EditorBase : UserControl
             titleRow.Controls.Add(new Pill().With(p =>
             {
                 var label = architecture is { } a ? $"{c.DisplayName()} app · {a.DisplayName()}" : $"{c.DisplayName()} app";
-                p.Set(label, Theme.ContextColor(c), Theme.ContextSubtle(c), Icons.For(c));
+                p.Set(label + suffix, Theme.ContextColor(c), Theme.ContextSubtle(c), Icons.For(c));
                 p.Margin = new Padding(0, S(10), 0, 0);
             }));
         text.Controls.Add(titleRow);

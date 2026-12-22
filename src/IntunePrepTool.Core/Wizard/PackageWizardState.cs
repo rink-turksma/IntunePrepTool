@@ -11,7 +11,7 @@ public readonly record struct ComponentSelection(ComponentKind Kind, AppTarget T
 /// and so other front-ends (command line, templates) can create packages the same way.
 ///
 /// Simple mode: one Win32 app, one of the four variants (System/User × 32/64-bit; default System 32-bit).
-/// Multi mode: several Win32 apps in a chosen order, each variant at most once.
+/// Multi mode: several Win32 apps in a chosen order, including repeated variants.
 /// </summary>
 public sealed class PackageWizardState
 {

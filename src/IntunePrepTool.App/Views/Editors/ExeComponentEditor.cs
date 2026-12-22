@@ -11,6 +11,15 @@ internal sealed class ExeComponentEditor : EditorBase
     internal event Action? SavePackage;
     internal event Action<ExeComponent, bool>? TestAction;
     internal event Action<ExeComponent>? FindUninstall;
+    private readonly ModernComboBox _method = new() { AccessibleName = "Uninstall method" };
+
+    internal void ShowUninstall()
+    {
+        if (IsDisposed) return;
+        PerformLayout();
+        ScrollControlIntoView(_method);
+        _method.Focus();
+    }
 
     public ExeComponentEditor(ExeComponent exe, PackageProject project)
     {
@@ -45,20 +54,27 @@ internal sealed class ExeComponentEditor : EditorBase
         AddSection(tests);
 
         AddSection(SubHeading("3   Uninstall"));
-        var mode = new ModernComboBox();
+        var mode = _method;
         mode.Items.AddRange(["Choose after testing", "Same setup EXE", "Installed uninstaller", "Windows Installer (MSI product code)"]);
         var modes = new[] { ExeUninstallMode.Unconfigured, ExeUninstallMode.SameExe, ExeUninstallMode.OtherExe, ExeUninstallMode.MsiExec };
         mode.SelectedIndex = Math.Max(0, Array.IndexOf(modes, exe.UninstallMode));
         AddSection(Field("Uninstall method", mode));
-        var pathInput = BoundTextBox(exe.UninstallExePath ?? "", v => exe.UninstallExePath = v, project);
+        var pathInput = BoundTextBox(exe.UninstallExePath ?? "", v => exe.UninstallExePath = v, project, multiline: true);
+        pathInput.Height = S(56);
         var codeInput = BoundTextBox(exe.ProductCode ?? "", v => exe.ProductCode = v, project);
         var path = Field("Installed EXE path", pathInput, @"Path on the target device, e.g. %ProgramFiles%\Contoso\uninstall.exe");
         var code = Field("MSI product code", codeInput, "The script adds msiexec /x and the product code.");
+        var commandInput = InputFrame.ForText(out var preview, multiline: true);
+        preview.AccessibleName = "Effective uninstall command";
+        preview.ReadOnly = true;
+        preview.ScrollBars = ScrollBars.Vertical;
+        var command = Field("Effective uninstall command", commandInput);
         var args = Arguments("Uninstall parameters", exe.UninstallArguments, v => exe.UninstallArguments = v, project,
-            "Check silent switches before testing. An uninstall string may show a dialog.");
+            "Check silent switches before testing. An uninstall string may show a dialog.", UpdatePreview);
         AddSection(path);
         AddSection(code);
         AddSection(args);
+        AddSection(command);
         var detection = Ui.Caption("", S(520));
         AddSection(detection);
         var remove = new ModernButton("Test uninstall", ButtonVariant.Secondary, Icons.Refresh);
@@ -71,9 +87,20 @@ internal sealed class ExeComponentEditor : EditorBase
             open.Enabled = Directory.Exists(project.SourceFolderFor(exe.Target));
             path.Visible = exe.UninstallMode == ExeUninstallMode.OtherExe;
             code.Visible = exe.UninstallMode == ExeUninstallMode.MsiExec;
-            args.Visible = remove.Visible = exe.UninstallMode != ExeUninstallMode.Unconfigured;
+            args.Visible = command.Visible = remove.Visible = exe.UninstallMode != ExeUninstallMode.Unconfigured;
+            UpdatePreview();
             detection.Text = exe.DetectionKey == null ? "Detection uses a successful installation marker." :
                 $"Detection uses {exe.DetectionView} · {exe.DetectionKey}";
+        }
+        void UpdatePreview()
+        {
+            var program = exe.UninstallMode switch
+            {
+                ExeUninstallMode.MsiExec => $"msiexec.exe /x {exe.ProductCode}",
+                ExeUninstallMode.OtherExe => $"\"{exe.UninstallExePath}\"",
+                _ => $"\".\\{Path.GetFileName(exe.ExePath)}\""
+            };
+            preview.Text = $"{program} {InstallerArguments.SingleLine(exe.UninstallArguments)}".TrimEnd();
         }
         void ResetDetection()
         {
@@ -81,8 +108,14 @@ internal sealed class ExeComponentEditor : EditorBase
             RefreshActions();
         }
 
-        pathInput.Controls.OfType<TextBox>().Single().TextChanged += (_, _) => ResetDetection();
-        codeInput.Controls.OfType<TextBox>().Single().TextChanged += (_, _) => ResetDetection();
+        var pathBox = pathInput.Controls.OfType<TextBox>().Single();
+        var codeBox = codeInput.Controls.OfType<TextBox>().Single();
+        pathBox.AccessibleName = "Installed EXE path";
+        pathBox.AcceptsReturn = false;
+        pathBox.ScrollBars = ScrollBars.Vertical;
+        codeBox.AccessibleName = "MSI product code";
+        pathBox.TextChanged += (_, _) => ResetDetection();
+        codeBox.TextChanged += (_, _) => ResetDetection();
         mode.SelectedIndexChanged += (_, _) =>
         {
             if (mode.SelectedIndex < 0) return;

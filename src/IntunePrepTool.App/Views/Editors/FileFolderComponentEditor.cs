@@ -10,19 +10,14 @@ internal sealed class FileFolderComponentEditor : SourceEditorBase
 {
     private readonly FileFolderComponent _component;
     private readonly PackageProject _project;
-    private readonly ListBox _list = new()
-    {
-        AccessibleName = "File actions", Size = new Size(S(536), S(94)), IntegralHeight = false,
-        HorizontalScrollbar = true, BorderStyle = BorderStyle.FixedSingle,
-        BackColor = Theme.SurfaceSubtle, ForeColor = Theme.Text, Font = Theme.Body
-    };
+    private readonly ActionTable _list = new("File actions", ("Phase", 82), ("Action", 108),
+        ("Source", 135), ("Destination", 230), ("Existing", 88), ("Cleanup", 76));
     private readonly FlowLayoutPanel _details = Ui.Stack();
     private readonly ModernButton _up = new("", ButtonVariant.Subtle, Icons.Up) { AccessibleName = "Move up" };
     private readonly ModernButton _down = new("", ButtonVariant.Subtle, Icons.Down) { AccessibleName = "Move down" };
     private readonly ModernButton _delete = new("Delete row", ButtonVariant.Subtle, Icons.Delete);
     private readonly ModernButton _change = new("Change source…", ButtonVariant.Subtle, Icons.FolderOpen);
     private readonly Label _message = Ui.Caption("", S(536));
-    private bool _refreshing;
 
     public FileFolderComponentEditor(FileFolderComponent component, PackageProject project)
     {
@@ -32,12 +27,29 @@ internal sealed class FileFolderComponentEditor : SourceEditorBase
             "Choose a file or folder to copy. The package keeps its own copy. Review the destination before testing.", component, project));
         AddActionName(component, project);
         var buttons = Ui.Row(S(6));
-        var file = new ModernButton("Add file", ButtonVariant.Primary, Icons.Document);
-        var folder = new ModernButton("Add folder", ButtonVariant.Primary, Icons.FolderOpen);
-        var create = new ModernButton("Create folder");
+        var file = new ModernButton("Copy files…", ButtonVariant.Primary, Icons.Document);
+        var folder = new ModernButton("Copy folder…", ButtonVariant.Primary, Icons.FolderOpen);
+        var create = new ModernButton("Create empty folder");
         var remove = new ModernButton("Add removal");
-        buttons.Controls.AddRange([file, folder, create, remove]);
+        var capture = new ModernButton("Capture files…");
+        buttons.Controls.AddRange([file, folder, capture]);
+        capture.Click += (_, _) =>
+        {
+            using var form = new RegistryCaptureForm(project, component.Target, true)
+            {
+                RequestSave = () => { SaveSource(); return project.FilePath != null; }
+            };
+            if (form.ShowDialog(this) != DialogResult.OK || form.FileEntries.Count == 0) return;
+            var first = component.Items.Count;
+            component.Items.AddRange(form.FileEntries);
+            RefreshRows(first);
+            RefreshSourceButtons(project, component);
+            project.MarkDirty();
+        };
         AddSection(buttons);
+        var other = Ui.Row(S(6));
+        other.Controls.AddRange([create, remove]);
+        AddSection(other);
         file.Click += (_, _) => Browse(false);
         folder.Click += (_, _) => Browse(true);
         create.Click += (_, _) => Add(new() { Action = FileFolderAction.CreateFolder });
@@ -51,17 +63,17 @@ internal sealed class FileFolderComponentEditor : SourceEditorBase
         AddSection(SubHeading("Package files"));
         AddSourceButtons(component, project);
         AddStatusSection(component.Validate);
-        _list.SelectedIndexChanged += (_, _) => { if (!_refreshing) ShowSelected(); };
+        _list.RowPicked += ShowSelected;
         _up.Click += (_, _) => MoveRow(-1);
         _down.Click += (_, _) => MoveRow(1);
         _change.Click += (_, _) =>
         {
-            var entry = component.Items[_list.SelectedIndex];
+            var entry = component.Items[_list.Index];
             Browse(IsFolder(entry), entry);
         };
         _delete.Click += (_, _) =>
         {
-            var index = _list.SelectedIndex;
+            var index = _list.Index;
             if (index < 0) return;
             component.Items.RemoveAt(index);
             RefreshRows(index);
@@ -154,7 +166,7 @@ internal sealed class FileFolderComponentEditor : SourceEditorBase
 
     private void MoveRow(int delta)
     {
-        int i = _list.SelectedIndex, next = i + delta;
+        int i = _list.Index, next = i + delta;
         var items = _component.Items;
         if (i < 0 || next < 0 || next >= items.Count) return;
         (items[i], items[next]) = (items[next], items[i]);
@@ -162,40 +174,37 @@ internal sealed class FileFolderComponentEditor : SourceEditorBase
         _project.MarkDirty();
     }
 
-    private static string Summary(FileFolderEntry entry)
+    private string[] Summary(FileFolderEntry entry)
     {
         var phase = entry.OnUninstall ? "Uninstall" : "Install";
         var action = entry.Action switch
         {
-            FileFolderAction.Copy => entry.SourcePath + (entry.Overwrite ? " (overwrite)" : " (skip existing)"),
+            FileFolderAction.Copy => IsFolder(entry) ? "Copy folder" : "Copy file",
             FileFolderAction.CreateFolder => "Create folder",
             _ => "Remove"
         };
-        var cleanup = entry.RemoveOnUninstall ? " + cleanup" : "";
-        return $"{phase}{cleanup}   ·   {action}   →   {entry.DestinationPath}";
+        return [phase, action, Path.GetFileName(entry.SourcePath) ?? "—",
+            string.IsNullOrEmpty(entry.DestinationPath) ? "Choose a path" : entry.DestinationPath,
+            entry.Action == FileFolderAction.Copy ? entry.Overwrite ? "Replace" : "Skip" : "—",
+            entry.RemoveOnUninstall ? "Yes" : "—"];
     }
 
     private void RefreshRows(int selected)
     {
-        _refreshing = true;
-        _list.BeginUpdate();
-        _list.Items.Clear();
-        foreach (var entry in _component.Items) _list.Items.Add(Summary(entry));
-        _list.SelectedIndex = Math.Min(selected, _list.Items.Count - 1);
-        _list.EndUpdate();
-        _refreshing = false;
+        _list.Reload(_component.Items.Select(Summary), selected);
         ShowSelected();
         RefreshStatus();
     }
 
     private void ShowSelected()
     {
-        var index = _list.SelectedIndex;
+        var index = _list.Index;
         _up.Enabled = index > 0;
         _down.Enabled = index >= 0 && index < _component.Items.Count - 1;
         _delete.Enabled = index >= 0;
         _change.Enabled = index >= 0 && _component.Items[index].Action == FileFolderAction.Copy;
-        _message.Text = index < 0 ? "Start with Add file or Add folder." : "Uninstall runs listed actions first, then automatic cleanup in reverse order.";
+        _message.Text = index < 0 ? "Copy an item, create an empty folder or schedule a removal." :
+            $"Editing row {index + 1} of {_component.Items.Count}. Select a row to edit it below. Delete row only removes the action.";
         _details.SuspendLayout();
         foreach (var control in _details.Controls.Cast<Control>().ToArray()) control.Dispose();
         if (index >= 0) Edit(_component.Items[index]);
@@ -274,9 +283,7 @@ internal sealed class FileFolderComponentEditor : SourceEditorBase
         }
         void Changed()
         {
-            _refreshing = true;
-            _list.Items[_list.SelectedIndex] = Summary(entry);
-            _refreshing = false;
+            _list.UpdateCurrent(Summary(entry));
             Explain();
             RefreshStatus();
             _project.MarkDirty();

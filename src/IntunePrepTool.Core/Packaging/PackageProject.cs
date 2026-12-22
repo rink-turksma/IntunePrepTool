@@ -103,9 +103,9 @@ public sealed class PackageProject
 {
     /// <summary>
     /// 3 = <see cref="Apps"/> is the only source of the Win32 apps (any mix of System/User × 32/64-bit).
-    /// Version 1 and 2 files are migrated when loaded.
+    /// Version 1 and 2 files are migrated when loaded. Version 4 adds numbered app instances.
     /// </summary>
-    public const int CurrentSchemaVersion = 3;
+    public const int CurrentSchemaVersion = 4;
 
     /// <summary>The four Win32 app variants; a package uses one (simple) or several (multi).</summary>
     public static readonly IReadOnlyList<AppTarget> AllVariants =
@@ -120,7 +120,13 @@ public sealed class PackageProject
     public static readonly AppTarget DefaultVariant = new(InstallContext.System, PackageArchitecture.X86);
     public const string FileExtension = ".iptpkg";
 
-    public int SchemaVersion { get; set; } = CurrentSchemaVersion;
+    // Older readers would silently merge actions with the first app. Block them only for numbered apps.
+    private int _schemaVersion = 3;
+    public int SchemaVersion
+    {
+        get => Math.Max(_schemaVersion, Apps.Any(a => a.Target.Instance > 0) ? CurrentSchemaVersion : 3);
+        set => _schemaVersion = value;
+    }
 
     public string Name { get; set; } = string.Empty;
     public string Version { get; set; } = "1.0.0";
@@ -207,7 +213,7 @@ public sealed class PackageProject
     /// are added, e.g. "Contoso (System 32-bit)".
     /// </summary>
     public static string DefaultAppName(string name, AppTarget target, bool multipleApps) =>
-        multipleApps ? $"{name} ({target.Context.DisplayName()} {target.Architecture.DisplayName()})" : name;
+        multipleApps ? $"{name} ({target.Context.DisplayName()} {target.Architecture.DisplayName()}){target.Suffix}" : name;
 
     public string DefaultAppName(AppTarget target) => DefaultAppName(Name.Trim(), target, HasMultipleApps);
 
@@ -326,7 +332,7 @@ public sealed class PackageProject
         UserAppName = null;
         UserAppDependsOnSystemApp = null;
         SystemSourceFolder = UserSourceFolder = null;
-        SchemaVersion = CurrentSchemaVersion;
+        SchemaVersion = 3;
 
         RemoveBackwardDependencies();
     }
@@ -338,7 +344,7 @@ public sealed class PackageProject
     public PackageApp AddApp(AppTarget target)
     {
         NormalizeApps();
-        if (FindApp(target) is not null) throw new InvalidOperationException($"The package already has a {target.DisplayName(true)}.");
+        if (FindApp(target) is not null) target = target.NextAvailable(Targets);
         var app = new PackageApp { Key = target.Key };
         var system = new AppTarget(InstallContext.System, target.Architecture);
         if (target.Context == InstallContext.User && FindApp(system) is not null) app.DependsOn.Add(system.Key);
@@ -402,7 +408,7 @@ public sealed class PackageProject
     }
 
     /// <summary>Folder name of an app in build snapshots and source trees, e.g. "System x86".</summary>
-    public string SourceFolderName(AppTarget target) => $"{target.Context.DisplayName()} {target.Architecture.ShortName()}";
+    public string SourceFolderName(AppTarget target) => $"{target.Context.DisplayName()} {target.Architecture.ShortName()}{target.Suffix}";
 
     public IEnumerable<PackageComponent> GetComponents(AppTarget target) =>
         Components.Where(c => c.Target == target);
@@ -421,7 +427,7 @@ public sealed class PackageProject
             throw new InvalidOperationException($"This package does not have a {target.DisplayName(true)}.");
 
         var component = ComponentCatalog.Create(kind, target.Context);
-        component.Architecture = target.Architecture;
+        component.Target = target;
         // A PowerShell action follows the bitness of its app unless the user forces 64-bit.
         if (component is Components.PowerShellScriptComponent script && target.Architecture == PackageArchitecture.X86)
             script.Force64BitPowerShell = false;

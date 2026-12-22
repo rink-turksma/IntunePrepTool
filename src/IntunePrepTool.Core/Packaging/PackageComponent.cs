@@ -30,12 +30,15 @@ public abstract class PackageComponent
     /// <summary>Bitness of the Win32 app this component belongs to. Older package files default to 64-bit.</summary>
     public PackageArchitecture Architecture { get; set; } = PackageArchitecture.X64;
 
-    /// <summary>The Win32 app (context + bitness) this component belongs to.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public int AppInstance { get; set; }
+
+    /// <summary>The Win32 app this component belongs to.</summary>
     [JsonIgnore]
     public AppTarget Target
     {
-        get => new(Context, Architecture);
-        set { Context = value.Context; Architecture = value.Architecture; }
+        get => new(Context, Architecture, AppInstance);
+        set { Context = value.Context; Architecture = value.Architecture; AppInstance = value.Instance; }
     }
 
     /// <summary>Optional friendly name shown in the package editor.</summary>

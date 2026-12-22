@@ -6,10 +6,7 @@ using Microsoft.Win32;
 
 namespace IntunePrepTool.Core.Persistence;
 
-public sealed record CapturedValue(string Key, string Name, string Data)
-{
-    internal string Id => Key + '\0' + Name;
-}
+public sealed record CapturedValue(string Key, string Name, string Data);
 
 public sealed record RegistryChange(CapturedValue? Before, CapturedValue? After)
 {
@@ -29,82 +26,220 @@ public static class RegistryCapture
         return RegistryImport.Parse(export, destination.Context, uninstall);
     }
 
-    public static List<RegistryChange> Compare(IEnumerable<CapturedValue> before, IEnumerable<CapturedValue> after)
+    public static List<RegistryChange> Compare(IEnumerable<CapturedValue> before, IEnumerable<CapturedValue> after,
+        CancellationToken token = default) => new BaselineIndex(before, token).Compare(after, token);
+
+    // Build once before the second scan. Workers may read this index concurrently.
+    public sealed class BaselineIndex
     {
-        var old = before.ToDictionary(v => v.Id, StringComparer.OrdinalIgnoreCase);
-        var changes = new List<RegistryChange>();
-        foreach (var value in after)
+        private readonly Dictionary<CapturedValue, int> _positions;
+        private readonly IReadOnlyList<CapturedValue> _values;
+
+        public BaselineIndex(IEnumerable<CapturedValue> before, CancellationToken token = default)
         {
-            old.Remove(value.Id, out var previous);
-            if (previous?.Data != value.Data) changes.Add(new(previous, value));
+            token.ThrowIfCancellationRequested();
+            _values = before as IReadOnlyList<CapturedValue> ?? before.ToArray();
+            _positions = new(_values.Count, IdentityComparer.Instance);
+            for (int i = 0; i < _values.Count; i++)
+            {
+                token.ThrowIfCancellationRequested();
+                _positions[_values[i]] = i;
+            }
         }
-        foreach (var previous in old.Values) changes.Add(new(previous, null));
-        return changes;
+
+        // Preserve the exact casing in Save after, even though Windows matches names case-insensitively.
+        public CapturedValue Reuse(CapturedValue current) =>
+            _positions.TryGetValue(current, out int i) && _values[i] == current ? _values[i] : current;
+
+        public List<RegistryChange> Compare(IEnumerable<CapturedValue> after, CancellationToken token = default)
+        {
+            var seen = new System.Collections.BitArray(_values.Count);
+            var changes = new List<RegistryChange>();
+            foreach (var value in after)
+            {
+                token.ThrowIfCancellationRequested();
+                if (!_positions.TryGetValue(value, out var i) || seen[i])
+                    changes.Add(new(null, value));
+                else
+                {
+                    seen[i] = true;
+                    if (_values[i].Data != value.Data) changes.Add(new(_values[i], value));
+                }
+            }
+            foreach (var i in _positions.Values)
+            {
+                token.ThrowIfCancellationRequested();
+                if (!seen[i]) changes.Add(new(_values[i], null));
+            }
+            return changes;
+        }
+    }
+
+    private sealed class IdentityComparer : IEqualityComparer<CapturedValue>
+    {
+        internal static readonly IdentityComparer Instance = new();
+        private static readonly StringComparer Text = StringComparer.OrdinalIgnoreCase;
+        public bool Equals(CapturedValue? a, CapturedValue? b) => Text.Equals(a?.Key, b?.Key) && Text.Equals(a?.Name, b?.Name);
+        public int GetHashCode(CapturedValue value) => HashCode.Combine(Text.GetHashCode(value.Key), Text.GetHashCode(value.Name));
     }
 
     private static string Quote(string text) => "\"" + text.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"";
 
     public static string Export(IEnumerable<CapturedValue> values)
     {
-        var text = new StringBuilder("Windows Registry Editor Version 5.00\r\n");
-        foreach (var key in values.GroupBy(v => v.Key, StringComparer.OrdinalIgnoreCase))
+        using var output = new StringWriter();
+        WriteExport(output, values, default);
+        return output.ToString();
+    }
+
+    public static void WriteExport(TextWriter output, IEnumerable<CapturedValue> values, CancellationToken token)
+    {
+        output.Write("Windows Registry Editor Version 5.00\r\n");
+        string? key = null;
+        foreach (var value in values)
         {
-            text.Append("\r\n[").Append(key.Key).Append("]\r\n");
-            foreach (var value in key)
+            token.ThrowIfCancellationRequested();
+            if (value.Name.IndexOfAny(['\r','\n']) >= 0 || value.Key.IndexOfAny(['\r','\n']) >= 0)
+                throw new InvalidDataException("A key or value name contains a line break.");
+            if (!string.Equals(key, value.Key, StringComparison.OrdinalIgnoreCase))
             {
-                if (value.Name.IndexOfAny(['\r','\n']) >= 0 || value.Key.IndexOfAny(['\r','\n']) >= 0)
-                    throw new InvalidDataException("A key or value name contains a line break.");
-                text.Append(value.Name == "" ? "@" : Quote(value.Name)).Append('=');
-                var data = value.Data;
-                if (data.StartsWith("hex", StringComparison.Ordinal))
-                {
-                    var offset = 0;
-                    while (data.Length - offset > 78)
-                    {
-                        var end = data.LastIndexOf(',', offset + 76);
-                        if (end <= offset) break;
-                        text.Append(data, offset, end + 1 - offset).Append("\\\r\n  ");
-                        offset = end + 1;
-                    }
-                    data = data[offset..];
-                }
-                text.Append(data).Append("\r\n");
+                key = value.Key;
+                output.Write($"\r\n[{key}]\r\n");
             }
+            output.Write(value.Name == "" ? "@" : Quote(value.Name));
+            output.Write('=');
+            var data = value.Data;
+            var offset = 0;
+            if (data.StartsWith("hex", StringComparison.Ordinal))
+            {
+                while (data.Length - offset > 78)
+                {
+                    var end = data.LastIndexOf(',', offset + 76);
+                    if (end <= offset) break;
+                    output.Write(data.AsSpan(offset, end + 1 - offset));
+                    output.Write("\\\r\n  ");
+                    offset = end + 1;
+                }
+            }
+            output.Write(data.AsSpan(offset));
+            output.Write("\r\n");
         }
-        return text.ToString();
     }
 
     [SupportedOSPlatform("windows")]
-    public static List<CapturedValue> Read(RegistryHive hive, RegistryView view, string path, CancellationToken token)
+    public static List<CapturedValue> Read(RegistryHive hive, RegistryView view, string path, CancellationToken token,
+        CaptureStats? stats = null, IProgress<string>? progress = null, BaselineIndex? baseline = null)
     {
-        if (hive is not (RegistryHive.CurrentUser or RegistryHive.LocalMachine) ||
-            !path.StartsWith(@"Software\", StringComparison.OrdinalIgnoreCase) ||
-            path.Split('\\').Any(s => string.IsNullOrWhiteSpace(s) || s is "." or ".."))
-            throw new ArgumentException(@"Select an application key such as Software\Contoso.");
+        stats ??= new();
+        path = NormalizePath(hive, path);
+        token.ThrowIfCancellationRequested();
         using var root = RegistryKey.OpenBaseKey(hive, view);
         using var start = root.OpenSubKey(path, writable: false);
         var values = new List<CapturedValue>();
-        int keys = 0;
-        if (start != null) Visit(start);
-        return values;
+        static string Share(string text, HashSet<string> common)
+        {
+            if (common.TryGetValue(text, out var known)) return known;
+            if (common.Count < 20_000 && text.Length < 256) common.Add(text);
+            return text;
+        }
+        bool broad = path.Equals("Software", StringComparison.OrdinalIgnoreCase);
+        if (start == null) return values;
+        int total = 0;
+        var branches = new List<string>();
+        Visit(start, values, new(StringComparer.Ordinal), 0);
+        if (branches.Count == 0) return values;
 
-        void Visit(RegistryKey key)
+        // Split below vendor level, so large branches such as Microsoft and Classes share the work.
+        // Workers open independent handles. Merge by index to keep the result order reproducible.
+        var parts = new List<CapturedValue>?[branches.Count];
+        var options = new ParallelOptions { CancellationToken = token, MaxDegreeOfParallelism = Math.Min(4, Environment.ProcessorCount) };
+        try
+        {
+            Parallel.For(0, branches.Count, options, () => new HashSet<string>(StringComparer.Ordinal),
+                (i, _, pool) =>
+                {
+                    ReadChild(start, branches[i], parts[i] = [], pool, 2);
+                    return pool;
+                }, _ => { });
+        }
+        catch (AggregateException ex)
         {
             token.ThrowIfCancellationRequested();
-            if (++keys > 10000) throw new InvalidDataException("More than 10,000 keys. Select a smaller branch.");
+            throw new InvalidDataException(ex.Flatten().InnerExceptions[0].Message, ex);
+        }
+        values.EnsureCapacity(total);
+        foreach (var part in parts)
+        {
+            token.ThrowIfCancellationRequested();
+            values.AddRange(part!);
+        }
+        return values;
+
+        void ReadChild(RegistryKey parent, string name, List<CapturedValue> output, HashSet<string> pool, int depth)
+        {
+            token.ThrowIfCancellationRequested();
+            try
+            {
+                using var child = parent.OpenSubKey(name, false);
+                if (child == null) stats.Skip(parent.Name + "\\" + name);
+                else Visit(child, output, pool, depth);
+            }
+            catch (Exception ex) when (CaptureStats.Unavailable(ex)) { stats.Skip(parent.Name + "\\" + name); }
+        }
+
+        void Visit(RegistryKey key, List<CapturedValue> output, HashSet<string> pool, int depth)
+        {
+            token.ThrowIfCancellationRequested();
+            if (stats.CountItem() % 1000 == 0)
+                progress?.Report($"{stats.Scanned:N0} keys · {Volatile.Read(ref total):N0} values · {stats.Skipped:N0} skipped");
+            var keyPath = key.Name;
             foreach (var name in key.GetValueNames())
             {
                 token.ThrowIfCancellationRequested();
-                if (values.Count >= 25000) throw new InvalidDataException("More than 25,000 values. Select a smaller branch.");
-                var data = key.GetValue(name, null, RegistryValueOptions.DoNotExpandEnvironmentNames);
-                values.Add(new(key.Name, name, Encode(key.GetValueKind(name), data)));
+                try
+                {
+                    var data = key.GetValue(name, null, RegistryValueOptions.DoNotExpandEnvironmentNames);
+                    if (broad && data is byte[] { Length: > 131072 })
+                    {
+                        stats.Skip(keyPath + '\0' + name);
+                        continue;
+                    }
+                    var encoded = Encode(key.GetValueKind(name), data);
+                    var current = new CapturedValue(keyPath, Share(name, pool), Share(encoded, pool));
+                    output.Add(baseline?.Reuse(current) ?? current);
+                }
+                catch (Exception ex) when (CaptureStats.Unavailable(ex) || ex is InvalidDataException)
+                {
+                    stats.Skip(keyPath + '\0' + name);
+                    continue;
+                }
+                var count = Interlocked.Increment(ref total);
+                if (count > 4_000_000 || (count % 8192 == 0 &&
+                    GC.GetTotalMemory(false) > GC.GetGCMemoryInfo().TotalAvailableMemoryBytes * 0.6))
+                    throw new InvalidDataException("This snapshot is too large for memory. Select a smaller registry branch.");
             }
             foreach (var name in key.GetSubKeyNames())
             {
-                using var child = key.OpenSubKey(name, false) ?? throw new IOException("Registry changed while reading. Try again.");
-                Visit(child);
+                token.ThrowIfCancellationRequested();
+                if (broad && depth == 1) branches.Add(keyPath[(start.Name.Length + 1)..] + "\\" + name);
+                else ReadChild(key, name, output, pool, depth + 1);
             }
         }
+    }
+
+    [SupportedOSPlatform("windows")]
+    public static string NormalizePath(RegistryHive hive, string path)
+    {
+        path = path.Trim().TrimEnd('\\');
+        var aliases = hive == RegistryHive.CurrentUser ? new[] { "HKCU", "HKEY_CURRENT_USER" }
+            : new[] { "HKLM", "HKEY_LOCAL_MACHINE" };
+        foreach (var prefix in aliases)
+            if (path.StartsWith(prefix + "\\", StringComparison.OrdinalIgnoreCase)) { path = path[(prefix.Length + 1)..]; break; }
+        if (hive is not (RegistryHive.CurrentUser or RegistryHive.LocalMachine) ||
+            !(path.Equals("Software", StringComparison.OrdinalIgnoreCase) || path.StartsWith(@"Software\", StringComparison.OrdinalIgnoreCase)) ||
+            path.Split('\\').Any(s => string.IsNullOrWhiteSpace(s) || s is "." or ".."))
+            throw new ArgumentException(@"Choose Software or a key below it in the selected hive, e.g. Software\Contoso.");
+        return path;
     }
 
     [SupportedOSPlatform("windows")]

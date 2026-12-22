@@ -55,7 +55,7 @@ internal static class CommandDefinitions
             PlannedDescription = "Search the Winget repository, show package details and available versions." });
         r.Add(new(AppCommandId.SearchChocolatey, "Search &Chocolatey") {
             PlannedDescription = "Search the Chocolatey repository (optionally approved packages only) and show package details." });
-        r.Add(new(AppCommandId.CaptureRegistry, "Capture registry…"));
+        r.Add(new(AppCommandId.CaptureRegistry, "Capture registry and files…"));
         r.Add(new(AppCommandId.FindUninstallStrings, "Find &uninstall strings") {
             PlannedDescription = "Search the uninstall registry keys (64-bit and WOW6432Node) on this device for product codes and uninstall strings." });
         r.Add(new(AppCommandId.OpenMsiWithOrca, "Open MSI with &Orca...") {

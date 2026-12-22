@@ -192,8 +192,8 @@ internal sealed class Win32AppEditor : EditorBase
 
         AddSection(SubHeading("Win32 app"));
         var variant = new ModernComboBox { Width = S(260), AccessibleName = "Variant" };
-        var choices = PackageProject.AllVariants.Where(v => v == target || !project.Targets.Contains(v)).ToList();
-        foreach (var choice in choices) variant.Items.Add($"{choice.Context.DisplayName()}  ·  {choice.Architecture.DisplayName()}");
+        var choices = PackageProject.AllVariants.Select(v => v == target.Variant ? target : v.NextAvailable(project.Targets)).ToList();
+        foreach (var choice in choices) variant.Items.Add($"{choice.Context.DisplayName()}  ·  {choice.Architecture.DisplayName()}{choice.Suffix}");
         variant.SelectedIndex = choices.IndexOf(target);
         variant.SelectedIndexChanged += (_, _) =>
         {
@@ -418,22 +418,13 @@ internal sealed class AppOrderList : FlowLayoutPanel
             Controls.Add(row);
         }
 
-        var missing = PackageProject.AllVariants.Where(v => !_project.Targets.Contains(v)).ToList();
-        if (missing.Count > 0)
         {
             var add = new ModernButton("Add Win32 app", ButtonVariant.Secondary, Icons.Add) { Margin = new Padding(0, S(6), 0, 0) };
             add.Click += (_, _) =>
             {
                 var menu = new ContextMenuStrip { Renderer = Theme.CreateMenuRenderer(), Font = Theme.Body };
-                foreach (var variant in missing)
-                {
-                    var item = new ToolStripMenuItem($"{variant.Context.DisplayName()}  ·  {variant.Architecture.DisplayName()}")
-                    {
-                        Image = Icons.ToBitmap(Icons.For(variant.Context), Theme.ContextColor(variant.Context))
-                    };
-                    item.Click += (_, _) => { _project.AddApp(variant); BeginInvoke(Rebuild); };
-                    menu.Items.Add(item);
-                }
+                menu.Items.AddRange(Shell.ComponentMenuFactory.AddAppItems(_project,
+                    variant => { _project.AddApp(variant); BeginInvoke(Rebuild); }).ToArray());
                 menu.Closed += (_, _) => BeginInvoke(menu.Dispose);
                 menu.Show(add, new Point(0, add.Height + S(4)));
             };

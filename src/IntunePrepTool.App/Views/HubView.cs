@@ -85,7 +85,7 @@ internal sealed class HubView : AppView
         new(AppCommandId.SearchWinget, Icons.Search, "Search Winget", "Find Winget IDs, details and available versions."),
         new(AppCommandId.SearchChocolatey, Icons.Library, "Search Chocolatey", "Find Chocolatey packages and their details."),
         new(AppCommandId.FindUninstallStrings, Icons.Document, "Find uninstall strings", "Search product codes and uninstall strings on this device."),
-        new(AppCommandId.CaptureRegistry, Icons.Code, "Capture registry", "Compare settings and add changes to an open package or export a .reg file."),
+        new(AppCommandId.CaptureRegistry, Icons.Code, "Capture registry and files", "Compare registry values, files and folders together or separately. Review and add selected changes to a package."),
         new(AppCommandId.OpenMsiWithOrca, Icons.Package, "Open MSI with Orca", "Inspect MSI properties or create an MST transform."),
         new(AppCommandId.WingetRemediation, Icons.Refresh, "Winget remediation", "Create detection and remediation scripts that keep an app up to date."),
     ]);
