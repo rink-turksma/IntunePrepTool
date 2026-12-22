@@ -35,8 +35,14 @@ public sealed class RegistryActionTests
                 $ErrorActionPreference = 'Stop'
                 $mock = [pscustomobject]@{ Data = @{}; Kinds = @{} }
                 $mock | Add-Member ScriptMethod Dispose {}
-                $mock | Add-Member ScriptMethod CreateSubKey { return $this }
-                $mock | Add-Member ScriptMethod OpenSubKey { return $this }
+                $registration = [pscustomobject]@{ Data = @{}; SubKeyCount = 0; ValueCount = 0 }
+                $registration | Add-Member ScriptMethod Dispose {}
+                $registration | Add-Member ScriptMethod SetValue { $this.Data[$args[0]] = $args[1] }
+                $registration | Add-Member ScriptMethod GetValue { $this.Data[$args[0]] }
+                $mock | Add-Member ScriptMethod CreateSubKey { if ($args[0] -like 'SOFTWARE\IntunePrepTool*') { return $registration }; return $this }
+                $mock | Add-Member ScriptMethod OpenSubKey { if ($args[0] -like 'SOFTWARE\IntunePrepTool*') { return $registration }; return $this }
+                $mock | Add-Member ScriptMethod DeleteSubKeyTree { $registration.Data.Clear() }
+                $mock | Add-Member ScriptMethod DeleteSubKey {}
                 $mock | Add-Member ScriptMethod SetValue { $this.Data[$args[0]] = $args[1]; $this.Kinds[$args[0]] = $args[2] }
                 $mock | Add-Member ScriptMethod GetValueKind { $this.Kinds[$args[0]] }
                 $mock | Add-Member ScriptMethod GetValueNames { $this.Data.Keys }
@@ -45,8 +51,8 @@ public sealed class RegistryActionTests
                 """;
             var test = Path.Combine(root.FullName, "test.ps1");
             var code = setup + Environment.NewLine + Isolate(app.InstallScript) +
-                "if ($mock.Data.Count -ne 6) { throw 'Set failed' }\n" + Isolate(app.DetectionScript) +
-                Isolate(app.UninstallScript) + "if ($mock.Data.Count) { throw 'Remove failed' }\nWrite-Output 'Round trip complete'";
+                "if ($mock.Data.Count -ne 6 -or $registration.Data['Version'] -ne '1.0.0') { throw 'Set failed' }\n" + Isolate(app.DetectionScript) +
+                Isolate(app.UninstallScript) + "if ($mock.Data.Count -or $registration.Data.Count) { throw 'Remove failed' }\nWrite-Output 'Round trip complete'";
             File.WriteAllText(test, code, System.Text.Encoding.UTF8);
             var result = await new PackageTestRunner(test).RunAsync(false);
             Assert.True(result.ExitCode == 0 && result.Output.Contains("Round trip complete"), result.Output);

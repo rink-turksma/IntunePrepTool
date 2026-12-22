@@ -69,6 +69,14 @@ public sealed class MsixMetadataTests : IDisposable
         Assert.Throws<InvalidDataException>(() => MsixMetadata.Read(Archive(".msix", xml)));
     }
 
+    // Nothing is installed here: act as if install.ps1 has registered this version.
+    private static string Registered(string detection)
+    {
+        const string check = "if ($null -eq $registeredVersion) { Exit-NotDetected }";
+        Assert.Contains(check, detection);
+        return detection.Replace(check, "$registeredVersion = $packageVersion");
+    }
+
     [Theory]
     [InlineData(InstallContext.System)]
     [InlineData(InstallContext.User)]
@@ -82,7 +90,7 @@ public sealed class MsixMetadataTests : IDisposable
         var saved = PackageProjectSerializer.Deserialize(PackageProjectSerializer.Serialize(project));
         var app = saved.GetWin32Apps().Single(a => a.Context == context);
         var build = new ScriptGenerator().Generate(saved, app, _root);
-        var detection = File.ReadAllText(build.DetectionScript);
+        var detection = Registered(File.ReadAllText(build.DetectionScript));
         Assert.Contains("$minimumMsixVersion", File.ReadAllText(build.InstallScript));
         Assert.DoesNotContain("$minimumMsixVersion", File.ReadAllText(build.UninstallScript));
         foreach (var (version, match, expected) in new[]

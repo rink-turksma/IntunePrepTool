@@ -46,6 +46,9 @@ internal static class Program
                 }
                 var build = new ScriptGenerator().Generate(project, project.GetWin32Apps().Single(),
                     Path.Combine(temp.FullName, $"check-{expected}"));
+                // Calculator is not installed by a package, so there is no registered version to find.
+                File.WriteAllText(build.DetectionScript, File.ReadAllText(build.DetectionScript)
+                    .Replace("if ($null -eq $registeredVersion) { Exit-NotDetected }", "$registeredVersion = $packageVersion"), System.Text.Encoding.UTF8);
                 var result = await new PackageTestRunner(build.DetectionScript).RunAsync(false);
                 if (result.ExitCode != expected || (expected == 0) != result.Output.Contains("Installed"))
                     throw new InvalidOperationException($"Detection exit {result.ExitCode}: {result.Output}");
