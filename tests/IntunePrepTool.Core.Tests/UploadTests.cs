@@ -19,6 +19,13 @@ internal sealed class FakeIntune : HttpMessageHandler
     public bool StallStorage { get; init; }
     public int FirstBlockError;
     public int BlockListErrors;
+    /// <summary>403 for this many requests to the first address of an app.</summary>
+    public int Forbidden;
+    public bool ForbiddenUntilRenewed { get; init; }
+    /// <summary>403 for every request once this many apps exist.</summary>
+    public int ForbiddenFromApp { get; init; } = int.MaxValue;
+    public int Renewals { get; private set; }
+    private bool _renewed;
     public bool FailRelationships { get; init; }
     public bool DropRelationships { get; init; }
     private readonly Dictionary<string, JsonArray> _relationships = [];
@@ -35,6 +42,15 @@ internal sealed class FakeIntune : HttpMessageHandler
         string json = "{}";
         if (url.StartsWith("https://storage.example/", StringComparison.Ordinal))
         {
+            if (Apps.Count >= ForbiddenFromApp || url.Contains("sig=abc", StringComparison.Ordinal) &&
+                (ForbiddenUntilRenewed || Interlocked.Decrement(ref Forbidden) >= 0))
+                return new HttpResponseMessage(HttpStatusCode.Forbidden)
+                {
+                    Content = new StringContent("""
+                        <?xml version="1.0" encoding="utf-8"?><Error><Code>AuthenticationFailed</Code><Message>Server failed to authenticate the request.</Message>
+                        <AuthenticationErrorDetail>Signature not valid in the specified time frame: Start [17:03:45] - Expiry [17:23:45] - Current [17:03:43]</AuthenticationErrorDetail></Error>
+                        """.Trim(), Encoding.UTF8, "application/xml")
+                };
             if (StallStorage) await Task.Delay(Timeout.Infinite, cancellationToken);
             if (Interlocked.Exchange(ref FirstBlockError, 0) is > 0 and var status)
             {
@@ -60,11 +76,14 @@ internal sealed class FakeIntune : HttpMessageHandler
         else if (request.Method == HttpMethod.Post && path.EndsWith("/files", StringComparison.Ordinal))
         {
             _awaitingCommit = false;
+            _renewed = false;
             json = """{"id":"file-1"}""";
         }
         else if (request.Method == HttpMethod.Get && path.EndsWith("/files/file-1", StringComparison.Ordinal))
             json = FailStorage ? """{"uploadState":"azureStorageUriRequestFailed"}"""
                 : _polls++ < PendingPolls ? """{"uploadState":"azureStorageUriRequestPending"}"""
+                : _renewed && !_awaitingCommit
+                ? """{"uploadState":"azureStorageUriRenewalSuccess","azureStorageUri":"https://storage.example/blob?sig=new"}"""
                 : !_awaitingCommit
                 ? """{"uploadState":"azureStorageUriRequestSuccess","azureStorageUri":"https://storage.example/blob?sig=abc"}"""
                 : """{"uploadState":"commitFileSuccess"}""";
@@ -98,6 +117,11 @@ internal sealed class FakeIntune : HttpMessageHandler
         {
             var id = path.Split('/')[2];
             json = new JsonObject { ["value"] = _assignments.TryGetValue(id, out var list) ? JsonNode.Parse(list.ToJsonString()) : new JsonArray() }.ToJsonString();
+        }
+        else if (path.EndsWith("/renewUpload", StringComparison.Ordinal))
+        {
+            Renewals++;
+            _renewed = true;
         }
         else if (path.EndsWith("/commit", StringComparison.Ordinal))
         {
@@ -272,6 +296,58 @@ public sealed class UploadTests : IDisposable
         var blocks = fake.Requests.Where(r => r.Url.Contains("comp=block&", StringComparison.Ordinal)).Select(r => r.Url).ToList();
         Assert.Equal(blocks.Distinct().Count(), blocks.Count);
         Assert.Single(fake.Apps);
+    }
+
+    [Theory]
+    [InlineData(1, 0)]  // refused once because of a clock difference: waiting is enough
+    [InlineData(0, 1)] // refused until renewed: one new address for all parallel blocks
+    public async Task A_refused_storage_address_is_retried_and_then_renewed(int forbidden, int renewals)
+    {
+        var project = Project();
+        project.RemoveApp(project.Targets[1]);
+        project.Apps[0].LastIntuneWin = FakeBuild(project.SourceFolderName(project.Targets[0]), 1_500_000);
+        var plan = IntuneUploader.Plan(project, project.Targets);
+        var fake = new FakeIntune { Forbidden = forbidden, ForbiddenUntilRenewed = renewals > 0 };
+        using var http = new HttpClient(fake);
+        var log = new List<string>();
+        await new IntuneUploader(http, "token") { PollInterval = TimeSpan.Zero, StallTimeout = TimeSpan.FromSeconds(4) }
+            .UploadAsync(project, plan, null, new Dictionary<AppTarget, string>(), new SyncProgress(log), CancellationToken.None);
+        Assert.Equal(renewals, fake.Renewals);
+        Assert.Single(fake.Apps);
+        Assert.DoesNotContain(fake.Requests, r => r.Method == HttpMethod.Delete);
+        lock (log)
+        {
+            Assert.Contains(log, l => l.Contains("Start [17:03:45]") && l.Contains("retrying"));
+            Assert.DoesNotContain(log, l => l.Contains("sig=")); // the address is a secret
+        }
+    }
+
+    [Fact]
+    public async Task When_a_later_app_fails_the_uploaded_app_is_completed_and_kept()
+    {
+        var project = Project();
+        var user = project.Targets[1];
+        project.FindApp(user)!.DependsOn.Clear();
+        foreach (var app in project.Apps) app.LastIntuneWin = FakeBuild(project.SourceFolderName(app.Target));
+        var plan = IntuneUploader.Plan(project, project.Targets,
+            new Dictionary<AppTarget, IReadOnlyList<Supersedence>> { [project.Targets[0]] = [new Supersedence("old-1", "Zoom 5.0", true)] });
+        var fake = new FakeIntune { ForbiddenFromApp = 2 };
+        using var http = new HttpClient(fake);
+        var kept = new List<UploadedApp>();
+        var error = await Assert.ThrowsAsync<PartialUploadException>(() =>
+            new IntuneUploader(http, "token") { PollInterval = TimeSpan.Zero, StallTimeout = TimeSpan.FromSeconds(4) }
+                .UploadAsync(project, plan, null, new Dictionary<AppTarget, string>(), null, CancellationToken.None, new Keep(kept)));
+        Assert.Equal("app-1", Assert.Single(kept).AppId);
+        Assert.True(Assert.Single(error.Uploaded).Relationships!.Success);
+        Assert.Equal(user, Assert.Single(error.Missing).App.Target);
+        Assert.Contains("403", error.Message);
+        var deleted = Assert.Single(fake.Requests, r => r.Method == HttpMethod.Delete);
+        Assert.EndsWith("mobileApps/app-2", deleted.Url);
+    }
+
+    private sealed class Keep(List<UploadedApp> list) : IProgress<UploadedApp>
+    {
+        public void Report(UploadedApp value) => list.Add(value);
     }
 
     [Fact]

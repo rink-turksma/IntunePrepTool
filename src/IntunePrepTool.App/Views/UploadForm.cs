@@ -105,7 +105,7 @@ internal sealed class UploadForm : DialogForm
         var grid = new TableLayoutPanel { AutoSize = true, ColumnCount = 3, BackColor = Color.Transparent, Margin = new Padding(0, S(8), 0, 0) };
         grid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, S(380)));
         grid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, S(360)));
-        grid.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        grid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, S(376))); // AutoSize keeps the width of the first text and cuts off longer ones
         grid.Controls.Add(Ui.Caption("App (install order)"), 0, 0);
         grid.Controls.Add(Ui.Caption("Supersedes apps in tenant"), 1, 0);
         grid.Controls.Add(Ui.Caption("Assignments (saved per tenant)"), 2, 0);
@@ -132,7 +132,7 @@ internal sealed class UploadForm : DialogForm
             var supersedeCell = Ui.Stack();
             supersedeCell.Controls.Add(summary);
             supersedeCell.Controls.Add(choose.With(b => b.Margin = new Padding(0, 0, 0, S(8))));
-            var assignSummary = Ui.Secondary("None", S(400)).With(l => l.Margin = new Padding(0, S(6), 0, S(2)));
+            var assignSummary = Ui.Secondary("None", S(364)).With(l => l.Margin = new Padding(0, S(6), 0, S(2)));
             var assign = new ModernButton("Assignments…", ButtonVariant.Secondary, Icons.People) { Enabled = false, AccessibleName = $"Assignments of {app.DisplayName}" };
             var assignCell = Ui.Stack();
             assignCell.Controls.Add(assignSummary);
@@ -327,25 +327,49 @@ internal sealed class UploadForm : DialogForm
                 .Where(a => a.IntuneAppIds.ContainsKey(tenant.Name) && AppTarget.TryParse(a.Key, out _))
                 .ToDictionary(a => { AppTarget.TryParse(a.Key, out var t); return t; }, a => a.IntuneAppIds[tenant.Name]);
             var uploader = new IntuneUploader(_services.Http, await TokenAsync(tenant, ct));
-            var results = await uploader.UploadAsync(_project, plan, tenant.CustomPrivacyUrl, existing, new Progress<string>(Log), ct);
-            foreach (var result in results)
+            var done = new List<UploadedApp>();
+            // Keep the ID as soon as an app is in Intune, also when a later app fails or you cancel.
+            void Keep(UploadedApp result)
             {
-                var entry = _project.FindApp(result.Target);
-                if (entry is null) continue;
+                if (done.Any(d => d.Target == result.Target)) return;
+                done.Add(result);
+                if (_project.FindApp(result.Target) is not { } entry) return;
                 entry.IntuneAppIds[tenant.Name] = result.AppId;
                 entry.LastUploadUtc = DateTime.UtcNow;
-            }
-            if (results.Count > 0)
-            {
                 _project.MarkDirty();
                 Uploaded = true;
             }
-            ShowResult(tenant, results);
+            try
+            {
+                var results = await uploader.UploadAsync(_project, plan, tenant.CustomPrivacyUrl, existing, new Progress<string>(Log), ct, new Progress<UploadedApp>(Keep));
+                foreach (var result in results) Keep(result);
+                ShowResult(tenant, results);
+            }
+            catch (PartialUploadException ex)
+            {
+                foreach (var result in ex.Uploaded) Keep(result);
+                ClearUploaded(done);
+                ShowResult(tenant, ex.Uploaded, ex);
+            }
+            catch (OperationCanceledException) when (done.Count > 0)
+            {
+                ClearUploaded(done);
+                Log("Cancelled.");
+                _message.Show(StatusKind.Warning, "Cancelled after a part of the upload",
+                    $"In Intune: {string.Join(", ", done.Select(d => d.DisplayName))}. The app IDs are saved in the package. " +
+                    "Check dependencies, supersedence and assignments of these apps in Intune: they may not have been set.");
+            }
         }, "The upload failed");
     }
 
+    // A second click on Upload should only send what is missing, not create the finished apps again.
+    private void ClearUploaded(IReadOnlyCollection<UploadedApp> done)
+    {
+        foreach (var row in _rows.Where(r => done.Any(d => d.Target == r.App.Target))) row.Include.Checked = false;
+    }
+
     /// <summary>Clear outcome: the upload, and per app whether dependencies and supersedence were set (and confirmed).</summary>
-    private void ShowResult(Tenant tenant, IReadOnlyList<UploadedApp> results)
+    private void ShowResult(Tenant tenant, IReadOnlyList<UploadedApp> results, PartialUploadException? failure = null)
     {
         var lines = new List<string>();
         var problems = 0;
@@ -372,6 +396,18 @@ internal sealed class UploadForm : DialogForm
             {
                 lines.Add("  No assignments configured for this tenant.");
             }
+        }
+        if (failure is not null)
+        {
+            // Short, so the log with the details stays visible.
+            foreach (var line in lines) Log(line);
+            var missing = string.Join(", ", failure.Missing.Select(m => m.App.DisplayName));
+            _message.Show(StatusKind.Danger, $"{results.Count} of {results.Count + failure.Missing.Count} apps uploaded",
+                $"Not uploaded: {missing}. {failure.Message}{Environment.NewLine}" +
+                (problems == 0 ? "" : "Not every dependency, supersedence or assignment of the uploaded app(s) was set: see the log. ") +
+                "The uploaded app(s) are saved in the package and no longer selected. Choose Upload to send only the rest.");
+            Log($"ERROR: not uploaded: {missing}.");
+            return;
         }
         var text = string.Join(Environment.NewLine, lines);
         if (problems == 0)

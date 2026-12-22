@@ -51,6 +51,18 @@ public sealed record UploadedApp(AppTarget Target, string AppId, string DisplayN
 }
 
 /// <summary>
+/// Some apps are in Intune, a later one failed. The relationships and assignments of <see cref="Uploaded"/> have been set.
+/// </summary>
+public sealed class PartialUploadException(IReadOnlyList<UploadedApp> uploaded, IReadOnlyList<AppUpload> missing, Exception cause)
+    : Exception(cause.Message, cause)
+{
+    public IReadOnlyList<UploadedApp> Uploaded { get; } = uploaded;
+
+    /// <summary>The app that failed and the ones after it.</summary>
+    public IReadOnlyList<AppUpload> Missing { get; } = missing;
+}
+
+/// <summary>
 /// Uploads Win32 apps to Intune with Microsoft Graph (app-only token of the tenant's certificate):
 /// create the win32LobApp, upload the encrypted content to Azure Storage in blocks, commit it with the
 /// encryption info from Detection.xml, set the committed content version, and finally set dependencies
@@ -165,24 +177,37 @@ public sealed class IntuneUploader(HttpClient http, string accessToken)
     }
 
     /// <param name="existingIds">App IDs of earlier uploads to this tenant, for dependencies on apps not uploaded now.</param>
+    /// <param name="uploaded">Reports each app as soon as it is in Intune, so its ID is kept when a later step fails.</param>
+    /// <exception cref="PartialUploadException">At least one app was uploaded before another one failed.</exception>
     public async Task<IReadOnlyList<UploadedApp>> UploadAsync(PackageProject project, IReadOnlyList<AppUpload> uploads, string? privacyUrl,
-        IReadOnlyDictionary<AppTarget, string> existingIds, IProgress<string>? progress, CancellationToken ct)
+        IReadOnlyDictionary<AppTarget, string> existingIds, IProgress<string>? progress, CancellationToken ct, IProgress<UploadedApp>? uploaded = null)
     {
+        Exception? failure = null;
         var results = new List<UploadedApp>();
         var ids = new Dictionary<AppTarget, string>(existingIds);
         foreach (var upload in uploads)
         {
             ct.ThrowIfCancellationRequested();
             progress?.Report($"── {upload.App.DisplayName} ({upload.App.Target.DisplayName(true)})");
-            var id = await UploadAppAsync(project, upload, privacyUrl, progress, ct).ConfigureAwait(false);
+            string id;
+            try { id = await UploadAppAsync(project, upload, privacyUrl, progress, ct).ConfigureAwait(false); }
+            catch (Exception ex) when (results.Count > 0 && !ct.IsCancellationRequested)
+            {
+                // Finish what is in Intune already. Without this the next attempt would create those apps again.
+                failure = ex;
+                progress?.Report($"ERROR: {upload.App.DisplayName} was not uploaded: {ex.Message}");
+                progress?.Report("Completing the app(s) that were uploaded…");
+                break;
+            }
             ids[upload.App.Target] = id;
             results.Add(new UploadedApp(upload.App.Target, id, upload.App.DisplayName));
+            uploaded?.Report(results[^1]);
         }
 
         // Relationships last: every dependency target must exist first. updateRelationships replaces the
         // relationships of the app, so dependencies and supersedence go in one call. A failure here does not
         // undo the upload: the app is in Intune, only the relationship result is reported.
-        for (var i = 0; i < uploads.Count; i++)
+        for (var i = 0; i < results.Count; i++)
         {
             var upload = uploads[i];
             var appId = ids[upload.App.Target];
@@ -253,7 +278,7 @@ public sealed class IntuneUploader(HttpClient http, string accessToken)
         }
         // Assignments last, once the app (and its relationships) exist.
         var directory = new IntuneDirectory(http, accessToken);
-        for (var i = 0; i < uploads.Count; i++)
+        for (var i = 0; i < results.Count; i++)
         {
             if (uploads[i].Assignments.Count == 0) continue;
             progress?.Report($"Assignments of {uploads[i].App.DisplayName}:");
@@ -263,6 +288,7 @@ public sealed class IntuneUploader(HttpClient http, string accessToken)
                 : $"Assignments of {uploads[i].App.DisplayName} are not complete: {result.Error}");
             results[i] = results[i] with { Assignments = result };
         }
+        if (failure is not null) throw new PartialUploadException(results, uploads.Skip(results.Count).ToList(), failure);
         return results;
     }
 
@@ -467,9 +493,12 @@ public sealed class IntuneUploader(HttpClient http, string accessToken)
     {
         var (total, chunkSize) = BlockLayout(size, ParallelBlocks);
         var host = new Uri(storageUri).Host;
-        var uri = storageUri;
-        var uriAge = System.Diagnostics.Stopwatch.StartNew();
-        using var renewLock = new SemaphoreSlim(1, 1);
+        using var address = new StorageAddress(storageUri, async token =>
+        {
+            progress?.Report("Renewing the Azure Storage address…");
+            await _graph.PostAsync($"{filePath}/renewUpload", [], token).ConfigureAwait(false);
+            return Value(await WaitForStateAsync(filePath, "azureStorageUriRenewal", progress, token).ConfigureAwait(false), "azureStorageUri");
+        });
         var blockIds = Enumerable.Range(0, total).Select(i => Convert.ToBase64String(Encoding.ASCII.GetBytes(i.ToString("000000")))).ToArray();
         var parallel = Math.Clamp(ParallelBlocks, 1, Math.Min(32, total));
         progress?.Report($"Uploading {size / 1048576.0:N1} MB to Azure Storage ({host}) in {total} block(s), {parallel} at a time…");
@@ -510,23 +539,9 @@ public sealed class IntuneUploader(HttpClient http, string accessToken)
                         read += n;
                     }
 
-                    if (uriAge.Elapsed >= RenewAfter)
-                    {
-                        await renewLock.WaitAsync(token).ConfigureAwait(false);
-                        try
-                        {
-                            if (uriAge.Elapsed >= RenewAfter)
-                            {
-                                progress?.Report("Renewing the Azure Storage address…");
-                                await _graph.PostAsync($"{filePath}/renewUpload", [], token).ConfigureAwait(false);
-                                Volatile.Write(ref uri, Value(await WaitForStateAsync(filePath, "azureStorageUriRenewal", progress, token).ConfigureAwait(false), "azureStorageUri"));
-                                uriAge.Restart();
-                            }
-                        }
-                        finally { renewLock.Release(); }
-                    }
+                    if (address.Age >= RenewAfter) await address.RenewAsync(address.Uri, token).ConfigureAwait(false);
 
-                    await PutBlockAsync(Volatile.Read(ref uri), host, blockIds[index], index, total, buffer, counter, progress, token).ConfigureAwait(false);
+                    await PutBlockAsync(address, host, blockIds[index], index, total, buffer, counter, progress, token).ConfigureAwait(false);
                     Interlocked.Increment(ref counter.Done);
                     counter.Confirm(length);
                 }).ConfigureAwait(false);
@@ -547,15 +562,16 @@ public sealed class IntuneUploader(HttpClient http, string accessToken)
             string reason;
             try
             {
-                using var commit = new HttpRequestMessage(HttpMethod.Put, $"{Volatile.Read(ref uri)}&comp=blocklist")
+                using var commit = new HttpRequestMessage(HttpMethod.Put, $"{address.Uri}&comp=blocklist")
                 {
                     Content = new StringContent(list.ToString(), Encoding.UTF8, "application/xml")
                 };
                 using var result = await http.SendAsync(commit, ct).ConfigureAwait(false);
                 if (result.IsSuccessStatusCode) return;
-                reason = $"{(int)result.StatusCode} {result.ReasonPhrase}";
-                if (attempt >= BlockAttempts || (int)result.StatusCode is not (408 or 429 or >= 500 and < 600))
+                reason = await StorageErrorAsync(result, ct).ConfigureAwait(false);
+                if (attempt >= BlockAttempts || (int)result.StatusCode is not (403 or 408 or 429 or >= 500 and < 600))
                     throw new InvalidOperationException($"Azure Storage refused the block list: {reason}");
+                if (result.StatusCode == System.Net.HttpStatusCode.Forbidden && attempt > 1) await address.RenewAsync(address.Uri, ct).ConfigureAwait(false);
             }
             catch (HttpRequestException ex) when (attempt < BlockAttempts) { reason = ex.Message; }
             progress?.Report($"Completing the transfer failed ({reason}), retrying ({attempt + 1}/{BlockAttempts})…");
@@ -574,7 +590,52 @@ public sealed class IntuneUploader(HttpClient http, string accessToken)
         public void Confirm(long bytes) => Interlocked.Add(ref _confirmed, bytes);
     }
 
-    private async Task PutBlockAsync(string uri, string host, string blockId, int index, int total, byte[] buffer,
+    /// <summary>The signed upload address, shared by all parallel blocks.</summary>
+    private sealed class StorageAddress(string uri, Func<CancellationToken, Task<string>> renew) : IDisposable
+    {
+        private readonly SemaphoreSlim _lock = new(1, 1);
+        private readonly System.Diagnostics.Stopwatch _age = System.Diagnostics.Stopwatch.StartNew();
+        private string _uri = uri;
+
+        public string Uri => Volatile.Read(ref _uri);
+        public TimeSpan Age => _age.Elapsed;
+
+        /// <summary>Asks for a new address, unless another block already replaced <paramref name="rejected"/>.</summary>
+        public async Task RenewAsync(string rejected, CancellationToken ct)
+        {
+            await _lock.WaitAsync(ct).ConfigureAwait(false);
+            try
+            {
+                if (Uri != rejected) return;
+                Volatile.Write(ref _uri, await renew(ct).ConfigureAwait(false));
+                _age.Restart();
+            }
+            finally { _lock.Release(); }
+        }
+
+        public void Dispose() => _lock.Dispose();
+    }
+
+    /// <summary>Status plus Azure's own explanation, for example that the address is not valid yet. Never the address itself.</summary>
+    private static async Task<string> StorageErrorAsync(HttpResponseMessage response, CancellationToken ct)
+    {
+        var text = $"HTTP {(int)response.StatusCode} {response.ReasonPhrase}";
+        try
+        {
+            var body = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            if (body.TrimStart('\uFEFF', ' ') is not ['<', ..] xml) return text;
+            var root = System.Xml.Linq.XDocument.Parse(xml).Root;
+            var code = root?.Element("Code")?.Value;
+            var detail = root?.Element("AuthenticationErrorDetail")?.Value.Split('\n')[0].Trim();
+            if (!string.IsNullOrEmpty(code)) text += $" [{code}]";
+            if (!string.IsNullOrEmpty(detail) && !detail.Contains("sig=", StringComparison.OrdinalIgnoreCase))
+                text += $" {(detail.Length > 250 ? detail[..250] + "…" : detail)}";
+        }
+        catch (Exception ex) when (ex is System.Xml.XmlException or HttpRequestException or IOException) { }
+        return text;
+    }
+
+    private async Task PutBlockAsync(StorageAddress address, string host, string blockId, int index, int total, byte[] buffer,
         UploadCounter counter, IProgress<string>? progress, CancellationToken ct)
     {
         for (var attempt = 1; ; attempt++)
@@ -582,6 +643,7 @@ public sealed class IntuneUploader(HttpClient http, string accessToken)
             using var stall = CancellationTokenSource.CreateLinkedTokenSource(ct);
             var content = new ProgressContent(buffer, counter);
             using var watchdog = StartWatchdog(content, stall);
+            var uri = address.Uri;
             try
             {
                 using var request = new HttpRequestMessage(HttpMethod.Put, $"{uri}&comp=block&blockid={Uri.EscapeDataString(blockId)}")
@@ -593,15 +655,18 @@ public sealed class IntuneUploader(HttpClient http, string accessToken)
                 using var response = await http.SendAsync(request, stall.Token).ConfigureAwait(false);
                 if (response.IsSuccessStatusCode) return;
                 var status = (int)response.StatusCode;
-                var reason = $"HTTP {status} {response.ReasonPhrase}";
-                if (attempt >= BlockAttempts || status is not (408 or 429 or >= 500 and < 600))
+                var reason = await StorageErrorAsync(response, ct).ConfigureAwait(false);
+                if (attempt >= BlockAttempts || status is not (403 or 408 or 429 or >= 500 and < 600))
                     throw new InvalidOperationException($"Azure Storage refused block {index + 1}/{total}: {reason}");
                 counter.Add(-content.Sent);
                 var retry = response.Headers.RetryAfter;
                 var delay = retry?.Delta ?? (retry?.Date - DateTimeOffset.UtcNow)
-                    ?? TimeSpan.FromSeconds(Math.Min(10, attempt * 2));
+                    ?? TimeSpan.FromSeconds(Math.Min(10, attempt * 2)) * (StallTimeout < TimeSpan.FromSeconds(5) ? 0 : 1);
                 progress?.Report($"Block {index + 1}/{total} failed ({reason}), retrying ({attempt + 1}/{BlockAttempts})…");
                 if (delay > TimeSpan.Zero) await Task.Delay(delay, ct).ConfigureAwait(false);
+                // A new address can be refused for a few seconds when the clocks of Intune and Azure Storage differ.
+                // Waiting solves that; when it doesn't, the address itself is no longer good.
+                if (status == 403 && attempt > 1) await address.RenewAsync(uri, ct).ConfigureAwait(false);
             }
             catch (Exception ex) when (!ct.IsCancellationRequested && ex is HttpRequestException or TaskCanceledException)
             {
