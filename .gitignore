@@ -483,3 +483,7 @@ $RECYCLE.BIN/
 
 # Local preview builds
 artifacts/
+
+# Internal notes, kept locally only
+RUNBOOK.md
+AI-HANDOVER.md
