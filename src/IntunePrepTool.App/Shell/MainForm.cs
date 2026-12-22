@@ -260,7 +260,14 @@ internal sealed class MainForm : Form, IShell
 
         _currentView?.OnDeactivated();
         _host.SuspendLayout();
+        try { ReplaceView(view); }
+        finally { _host.ResumeLayout(); } // also after an error, or every next page would keep its start size
+        view.OnActivated();
+        RefreshHeader();
+    }
 
+    private void ReplaceView(AppView view)
+    {
         if (_currentView is not null)
         {
             _host.Controls.Remove(_currentView);
@@ -277,9 +284,6 @@ internal sealed class MainForm : Form, IShell
 
         _currentView = view;
         _host.Controls.Add(view);
-        _host.ResumeLayout();
-        view.OnActivated();
-        RefreshHeader();
     }
 
     public void RefreshHeader()

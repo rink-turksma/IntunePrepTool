@@ -275,6 +275,12 @@ internal sealed class PackageEditorView : AppView
     private void ShowEditor(EditorBase? editor)
     {
         _editorHost.SuspendLayout();
+        try { ReplaceEditor(editor); }
+        finally { _editorHost.ResumeLayout(); } // also after an error, or every next editor would stay tiny
+    }
+
+    private void ReplaceEditor(EditorBase? editor)
+    {
         _editor?.Dispose();
         _editorHost.Controls.Clear();
         _editor = editor;
@@ -290,7 +296,6 @@ internal sealed class PackageEditorView : AppView
         }
         if (editor is not null)
             _editorHost.Controls.Add(editor);
-        _editorHost.ResumeLayout();
     }
 
     private void UpdateButtons()

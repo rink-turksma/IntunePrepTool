@@ -141,7 +141,7 @@ internal sealed class TenantsView : AppView
         if (missing.Count > 0)
             app.Add(new InfoBar().With(b => b.Show(StatusKind.Warning, "Permissions missing",
                 $"This IntunePrepTool version also needs {string.Join(", ", missing)} (for assignments and device filters). " +
-                "Click Update permissions and sign in as an administrator.")), stretch: false).Margin = new Padding(0, S(4), 0, S(8));
+                "Click Update permissions and sign in as an administrator."))).Margin = new Padding(0, S(4), 0, S(8));
         var permissions = new ModernButton("Update permissions…", missing.Count > 0 ? ButtonVariant.Primary : ButtonVariant.Secondary, Icons.Shield);
         permissions.Click += async (_, _) => await UpdatePermissionsAsync(tenant);
         app.Add(permissions, stretch: false).Margin = new Padding(0, S(4), 0, S(8));

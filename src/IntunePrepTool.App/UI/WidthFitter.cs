@@ -47,7 +47,7 @@ internal static class WidthFitter
     {
         if (children.Length == 0) return;
         // In a table every column is as wide as its widest cell; in a row every control is its own column.
-        var columns = children.Select((c, i) => (Control: c, Column: table?.GetColumn(c) ?? i))
+        var columns = children.Select((c, i) => (Control: c, Column: ColumnOf(table, c, i)))
             .GroupBy(x => x.Column)
             .Select(g => (Index: g.Key, Controls: g.Select(x => x.Control).ToArray(), Width: ColumnWidth(table, g.Key, g.Select(x => x.Control))))
             .ToArray();
@@ -65,6 +65,14 @@ internal static class WidthFitter
             foreach (var control in column.Controls)
                 Fit(control, width - control.Margin.Horizontal);
         }
+    }
+
+    /// <summary>GetColumn gives -1 for controls that were added without a cell; the table fills those from left to right.</summary>
+    private static int ColumnOf(TableLayoutPanel? table, Control control, int index)
+    {
+        if (table is null) return index;
+        var column = table.GetColumn(control);
+        return column >= 0 ? column : index % Math.Max(1, table.ColumnCount);
     }
 
     private static int ColumnWidth(TableLayoutPanel? table, int column, IEnumerable<Control> controls)
@@ -86,7 +94,8 @@ internal static class WidthFitter
         return control switch
         {
             _ when children.Length == 0 || control is Card or InputFrame => control.AutoSize ? control.PreferredSize.Width : control.Width,
-            TableLayoutPanel table => control.Padding.Horizontal + children.GroupBy(table.GetColumn).Sum(g => ColumnWidth(table, g.Key, g)),
+            TableLayoutPanel table => control.Padding.Horizontal + children.Select((c, i) => (Control: c, Column: ColumnOf(table, c, i)))
+                .GroupBy(x => x.Column).Sum(g => ColumnWidth(table, g.Key, g.Select(x => x.Control))),
             FlowLayoutPanel { FlowDirection: FlowDirection.LeftToRight, WrapContents: false } => control.Padding.Horizontal + children.Sum(c => Natural(c) + c.Margin.Horizontal),
             FlowLayoutPanel or Panel { AutoSize: true } => control.Padding.Horizontal + children.Max(c => Natural(c) + c.Margin.Horizontal),
             _ => control.Width
@@ -101,7 +110,7 @@ internal static class WidthFitter
     {
         { Dock: not DockStyle.None } => null,
         Label { AutoSize: true, MaximumSize.Width: > 0 } label => label.MaximumSize.Width,
-        InputFrame or ComboBox or ListBox => control.Width,
+        InputFrame or ComboBox or ListBox or TextBoxBase => control.Width,
         _ => null
     };
 

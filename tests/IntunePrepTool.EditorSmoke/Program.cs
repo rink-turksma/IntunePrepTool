@@ -215,18 +215,7 @@ internal static class Program
             screen.Size = new Size(704, 510);
             screen.CreateControl();
             screen.PerformLayout();
-            // Narrow window, such as a laptop at 150%: the fields give way instead of a horizontal scroll bar, and grow back.
-            screen.Width = 704 * screen.DeviceDpi / 96;
-            screen.PerformLayout();
-            var normal = FieldWidths(screen);
-            screen.Width = 440 * screen.DeviceDpi / 96;
-            screen.PerformLayout();
-            if (FieldWidths(screen).Any(w => w > screen.Width))
-                throw new InvalidOperationException($"{descriptor.Kind}: a field is wider than a narrow editor.");
-            screen.Width = 704 * screen.DeviceDpi / 96;
-            screen.PerformLayout();
-            if (!FieldWidths(screen).SequenceEqual(normal))
-                throw new InvalidOperationException($"{descriptor.Kind}: fields did not return to their own width.");
+            CheckWidths(screen, descriptor.Kind.ToString());
             if (item is ShortcutComponent or RegistryComponent)
             {
                 var button = Descendants(screen).Single(c => c.Text is "Add registry action" or "Add shortcut");
@@ -236,6 +225,23 @@ internal static class Program
             }
         }
         Console.WriteLine("All catalog editors and draft labels checked.");
+        // The pages of the package and of every Win32 app: simple, and multi with dependencies.
+        foreach (var multi in new[] { false, true })
+        {
+            var package = new PackageProject { Name = "Page test" };
+            package.AddComponent(ComponentKind.Msi, InstallContext.System);
+            if (multi)
+                foreach (var target in PackageProject.AllVariants.Where(v => !package.Targets.Contains(v)).ToArray())
+                    package.AddApp(target);
+            using (var page = (UserControl)Activator.CreateInstance(app.GetType("IntunePrepTool.App.Views.Editors.PackageDetailsEditor", true)!,
+                package, Array.Empty<string>())!)
+                CheckWidths(page, "Package details");
+            foreach (var target in package.Targets.ToArray())
+                using (var page = (UserControl)Activator.CreateInstance(app.GetType("IntunePrepTool.App.Views.Editors.Win32AppEditor", true)!,
+                    package, target)!)
+                    CheckWidths(page, $"Win32 app {target}");
+        }
+        Console.WriteLine("Package and Win32 app pages open and resize OK.");
         using (var remediation = (Form)Activator.CreateInstance(app.GetType("IntunePrepTool.App.Views.WingetRemediationForm", true)!)!)
         {
             if (!Descendants(remediation).Any(c => c.Text == "Generate scripts"))
@@ -733,6 +739,26 @@ internal static class Program
         if (Descendants(editor).Count(c => c.Text == "Delete row") != 8)
             throw new InvalidOperationException("Registry first page failed.");
         Console.WriteLine("Capture selection, phase, context, architecture and registry paging OK.");
+    }
+
+    /// <summary>Narrow window, such as a laptop at 150%: the fields give way instead of a horizontal scroll bar, and grow back.</summary>
+    private static void CheckWidths(UserControl screen, string name)
+    {
+        var scale = screen.DeviceDpi / 96f;
+        void Resize(int width)
+        {
+            screen.Size = new Size((int)(width * scale), (int)(510 * scale));
+            screen.CreateControl();
+            screen.PerformLayout();
+        }
+        Resize(704);
+        var normal = FieldWidths(screen);
+        Resize(440);
+        if (FieldWidths(screen).Any(w => w > screen.Width))
+            throw new InvalidOperationException($"{name}: a field is wider than a narrow editor.");
+        Resize(704);
+        if (!FieldWidths(screen).SequenceEqual(normal))
+            throw new InvalidOperationException($"{name}: fields did not return to their own width.");
     }
 
     private static int[] FieldWidths(Control root) =>
