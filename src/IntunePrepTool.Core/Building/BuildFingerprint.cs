@@ -21,7 +21,10 @@ public static class BuildFingerprint
     private static string Digest(object data) =>
         Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(data, PackageProjectSerializer.Options)));
 
-    public static string Inputs(PackageProject project, Win32AppDefinition app, CancellationToken token = default)
+    public static string Inputs(PackageProject project, Win32AppDefinition app, CancellationToken token = default) =>
+        BlockingIo.Run(() => Collect(project, app, token), token);
+
+    private static string Collect(PackageProject project, Win32AppDefinition app, CancellationToken token)
     {
         var sources = new SortedDictionary<string, Source>(StringComparer.OrdinalIgnoreCase);
         var root = project.SourceFolderFor(app.Target);
@@ -54,6 +57,6 @@ public static class BuildFingerprint
         }
     }
 
-    public static string Complete(string inputs, string archive, string detection) =>
-        Digest(new { inputs, archive = Describe(archive), detection = SHA256.HashData(File.ReadAllBytes(detection)) });
+    public static string Complete(string inputs, string archive, string detection, CancellationToken token = default) =>
+        BlockingIo.Run(() => Digest(new { inputs, archive = Describe(archive), detection = SHA256.HashData(File.ReadAllBytes(detection)) }), token);
 }

@@ -11,9 +11,52 @@ internal sealed class SourceCopy(CancellationToken token, IProgress<string>? pro
     private long _bytes;
     private int _files;
 
+    private bool _abortable;
+
     public void Check() => token.ThrowIfCancellationRequested();
 
-    public void Copy(string from, string to)
+    /// <summary>Reads and copies that stop at once on Cancel, also while a network path does not answer.</summary>
+    public void Run(Action action)
+    {
+        if (_abortable) { action(); return; }
+        _abortable = true;
+        try { BlockingIo.Run(action, token); }
+        finally { _abortable = false; }
+    }
+
+    public void Copy(string from, string to) =>
+        Run(() => Retry(() => CopyOnce(from, to), () => File.Delete(to), Path.GetFileName(from), RetryDelay));
+
+    internal static readonly TimeSpan RetryDelay = TimeSpan.FromSeconds(2);
+    private const int Attempts = 3;
+
+    // Wi-Fi roaming or a short VPN drop should not throw away a copy of several GB.
+    internal void Retry(Action copy, Action discard, string name, TimeSpan delay)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            Check();
+            try
+            {
+                copy();
+                return;
+            }
+            catch (IOException ex) when (attempt < Attempts && BlockingIo.IsConnectionLoss(ex))
+            {
+                progress?.Report($"Connection lost while copying {name}. Trying again ({attempt + 1} of {Attempts})…");
+                token.WaitHandle.WaitOne(delay * attempt);
+                Check();
+                try { discard(); }
+                catch (IOException) { } // the next attempt reports the real problem
+            }
+            catch (IOException ex) when (BlockingIo.IsConnectionLoss(ex))
+            {
+                throw new IOException($"{ex.Message} The connection was lost {Attempts} times. Check the network or VPN and try again.", ex);
+            }
+        }
+    }
+
+    private void CopyOnce(string from, string to)
     {
         Check();
         if (OperatingSystem.IsWindows())
@@ -41,7 +84,8 @@ internal sealed class SourceCopy(CancellationToken token, IProgress<string>? pro
             {
                 var error = Marshal.GetLastWin32Error();
                 Check();
-                throw new IOException($"Could not copy {from}: {callbackError?.Message ?? new Win32Exception(error).Message}", callbackError);
+                if (callbackError != null) throw new InvalidOperationException($"Could not copy {from}: {callbackError.Message}", callbackError);
+                throw new IOException($"Could not copy {from}: {new Win32Exception(error).Message}", unchecked((int)0x80070000 | error));
             }
             _bytes += transferred;
         }
@@ -94,14 +138,53 @@ internal sealed class SourceCopy(CancellationToken token, IProgress<string>? pro
         }
     }
 
-    public static void RemoveStaging(string path)
+    // Temporary folders of this process that could not be removed, for instance because the share was gone.
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> Leftovers = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Removes a private staging folder. Never throws for file errors: that would hide why the operation itself stopped.
+    /// What remains is reported and removed before the next operation in the same location.
+    /// </summary>
+    public static void RemoveStaging(string path, IProgress<string>? progress = null)
     {
-        if (!Directory.Exists(path)) return;
-        // A native copy may have preserved the source's read-only flag.
-        var options = new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint };
-        foreach (var file in new DirectoryInfo(path).EnumerateFiles("*", options))
-            if (file.IsReadOnly) file.IsReadOnly = false;
-        Directory.Delete(path, recursive: true);
+        if (TryRemove(path))
+        {
+            Leftovers.TryRemove(path, out _);
+            return;
+        }
+        Leftovers[path] = 0;
+        progress?.Report($"The temporary folder could not be removed yet: {path}. IntunePrepTool tries again before the next operation in this location.");
+    }
+
+    /// <summary>Removes what an earlier operation of this process had to leave behind inside this folder.</summary>
+    public static void RemoveLeftovers(string folder, CancellationToken token)
+    {
+        var parent = Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder)) + Path.DirectorySeparatorChar;
+        foreach (var path in Leftovers.Keys.Where(p => Path.GetFullPath(p).StartsWith(parent, StringComparison.OrdinalIgnoreCase)))
+            if (BlockingIo.Run(() => TryRemove(path), token)) Leftovers.TryRemove(path, out _);
+    }
+
+    private static bool TryRemove(string path)
+    {
+        for (var attempt = 0; ; attempt++)
+        {
+            try
+            {
+                if (!Directory.Exists(path)) return Directory.Exists(Path.GetDirectoryName(path)); // false: the location itself is unreachable
+                // A native copy may have preserved the source's read-only flag.
+                var options = new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint };
+                foreach (var file in new DirectoryInfo(path).EnumerateFiles("*", options))
+                    if (file.IsReadOnly) file.IsReadOnly = false;
+                Directory.Delete(path, recursive: true);
+                return true;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // A virus scanner or an aborted network call can hold a file for a moment.
+                if (attempt == 3 || BlockingIo.IsConnectionLoss(ex)) return false;
+                Thread.Sleep(100 << attempt);
+            }
+        }
     }
 
     public void Finish()

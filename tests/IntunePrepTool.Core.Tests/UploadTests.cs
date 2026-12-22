@@ -18,6 +18,7 @@ internal sealed class FakeIntune : HttpMessageHandler
     public bool FailStorage { get; init; }
     public bool StallStorage { get; init; }
     public int FirstBlockError;
+    public int BlockListErrors;
     public bool FailRelationships { get; init; }
     public bool DropRelationships { get; init; }
     private readonly Dictionary<string, JsonArray> _relationships = [];
@@ -41,6 +42,8 @@ internal sealed class FakeIntune : HttpMessageHandler
                 error.Headers.RetryAfter = new(TimeSpan.Zero);
                 return error;
             }
+            if (url.Contains("comp=blocklist", StringComparison.Ordinal) && Interlocked.Decrement(ref BlockListErrors) >= 0)
+                return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
             return new HttpResponseMessage(HttpStatusCode.Created);
         }
         var path = url.Replace("https://graph.microsoft.com/beta/", string.Empty);
@@ -252,6 +255,48 @@ public sealed class UploadTests : IDisposable
         Assert.Contains("install.ps1", project.GetWin32Apps().First().InstallCommand);
         Assert.Throws<InvalidOperationException>(() => IntuneUploader.Plan(project, [app.App.Target],
             external: external with { Uninstall = "" }));
+    }
+
+    [Fact]
+    public async Task A_failed_block_list_is_retried_without_sending_the_content_again()
+    {
+        var project = Project();
+        project.RemoveApp(project.Targets[1]);
+        project.Apps[0].LastIntuneWin = FakeBuild(project.SourceFolderName(project.Targets[0]), 600_000);
+        var plan = IntuneUploader.Plan(project, project.Targets);
+        var fake = new FakeIntune { BlockListErrors = 2 };
+        using var http = new HttpClient(fake);
+        var uploader = new IntuneUploader(http, "token") { PollInterval = TimeSpan.Zero, StallTimeout = TimeSpan.FromSeconds(4) };
+        await uploader.UploadAsync(project, plan, null, new Dictionary<AppTarget, string>(), null, CancellationToken.None);
+        Assert.Equal(3, fake.Requests.Count(r => r.Url.Contains("comp=blocklist", StringComparison.Ordinal)));
+        var blocks = fake.Requests.Where(r => r.Url.Contains("comp=block&", StringComparison.Ordinal)).Select(r => r.Url).ToList();
+        Assert.Equal(blocks.Distinct().Count(), blocks.Count);
+        Assert.Single(fake.Apps);
+    }
+
+    [Fact]
+    public void Large_archives_get_more_time_and_need_enough_temporary_space()
+    {
+        using var http = new HttpClient();
+        var uploader = new IntuneUploader(http, "token");
+        Assert.Equal(15, uploader.CommitTimeout(50_000_000).TotalMinutes, 0);
+        Assert.Equal(55, uploader.CommitTimeout(10L * 1024 * 1024 * 1024).TotalMinutes, 0);
+        IntuneWinFile.RequireSpace(100, 100);
+        IntuneWinFile.RequireSpace(100, null); // unknown free space never blocks
+        Assert.Throws<IOException>(() => IntuneWinFile.RequireSpace(101, 100));
+    }
+
+    [Fact]
+    public void Cancelled_extraction_leaves_no_temporary_file()
+    {
+        var file = IntuneWinFile.Read(FakeBuild("System x86", 5_000_000));
+        var before = Directory.GetFiles(Path.GetTempPath(), "ipt-upload-*.bin").ToHashSet();
+        using var cancel = new CancellationTokenSource();
+        cancel.Cancel();
+        Assert.Throws<OperationCanceledException>(() => file.ExtractContent(null, cancel.Token));
+        File.WriteAllBytes(file.Path, File.ReadAllBytes(file.Path)[..2_000]); // damaged archive
+        Assert.ThrowsAny<Exception>(() => file.ExtractContent());
+        Assert.DoesNotContain(Directory.GetFiles(Path.GetTempPath(), "ipt-upload-*.bin"), f => !before.Contains(f));
     }
 
     [Fact]

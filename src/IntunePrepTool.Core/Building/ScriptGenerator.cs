@@ -39,12 +39,15 @@ public sealed class ScriptGenerator : IScriptGenerator
     {
         var copy = new SourceCopy(token, progress);
         copy.Check();
+        if (project.SourceFolderFor(app.Target) is { } editable) SourceCopy.RemoveLeftovers(editable, token);
+        if (Path.GetDirectoryName(Path.GetFullPath(packageFolder)) is { } builds) SourceCopy.RemoveLeftovers(builds, token);
         if (app.Components.Count == 0) throw new InvalidOperationException("No actions to generate.");
         var files = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var install = Start(app);
         var uninstall = Start(app);
         var detection = new ScriptBuilder().Line("$ErrorActionPreference = 'Stop'");
-        foreach (var component in app.Components)
+        copy.Run(() => { foreach (var component in app.Components) Collect(component); });
+        void Collect(PackageComponent component)
         {
             copy.Check();
             if (component.Target != app.Target)
@@ -64,70 +67,77 @@ public sealed class ScriptGenerator : IScriptGenerator
 
         var root = Path.Combine(packageFolder, app.SourceFolderName);
         var source = Path.Combine(root, "source");
-        if (Directory.Exists(source)) throw new IOException($"Source folder already exists: {source}");
-        Directory.CreateDirectory(root);
+        copy.Run(() =>
+        {
+            if (Directory.Exists(source)) throw new IOException($"Source folder already exists: {source}");
+            Directory.CreateDirectory(root);
+        });
         var staging = Directory.CreateDirectory(Path.Combine(root, $".staging-{Guid.NewGuid():N}")).FullName;
         string? pendingLogo = null;
+        GeneratedApp result = null!;
         try
         {
-            if (project.SourceFolderFor(app.Target) is { } folder)
-                PackageSources.CopyExtras(folder, staging, files, copy: copy);
-            foreach (var (name, path) in files) copy.Copy(path, Path.Combine(staging, name));
-            copy.Finish();
-            progress?.Report("Generating PowerShell scripts…");
-
-            // Resolve file actions against the exact payload that will be shipped.
-            var fileActions = new FileFolderScriptWriter(staging, token);
-            IComponentScriptWriter Writer(PackageComponent component) =>
-                component.Kind == ComponentKind.FileFolder ? fileActions : _writers[component.Kind];
-            foreach (var component in app.Components)
+            copy.Run(() =>
             {
-                copy.Check();
-                if (component is MsixComponent { Metadata: { } metadata } msix &&
-                    MsixMetadata.Read(Path.Combine(staging, Path.GetFileName(msix.PackagePath))) != metadata)
-                    throw new InvalidOperationException($"{msix.Title}: the MSIX manifest changed. Reload the metadata before building.");
-                var writer = Writer(component);
-                install.WriteStep(component, () => writer.WriteInstall(install, component, project));
-                writer.WriteDetection(detection, component, project);
-            }
-            if (install.Steps.Count == 0) detection.Comment("Uninstall-only package has no installed state.").Line("exit 1");
-            if (!installTest)
-                foreach (var component in app.Components.Reverse())
+                if (project.SourceFolderFor(app.Target) is { } folder)
+                    PackageSources.CopyExtras(folder, staging, files, copy: copy);
+                foreach (var (name, path) in files) copy.Copy(path, Path.Combine(staging, name));
+                copy.Finish();
+                progress?.Report("Generating PowerShell scripts…");
+
+                // Resolve file actions against the exact payload that will be shipped.
+                var fileActions = new FileFolderScriptWriter(staging, token);
+                IComponentScriptWriter Writer(PackageComponent component) =>
+                    component.Kind == ComponentKind.FileFolder ? fileActions : _writers[component.Kind];
+                foreach (var component in app.Components)
                 {
                     copy.Check();
-                    uninstall.WriteStep(component, () => Writer(component).WriteUninstall(uninstall, component, project));
+                    if (component is MsixComponent { Metadata: { } metadata } msix &&
+                        MsixMetadata.Read(Path.Combine(staging, Path.GetFileName(msix.PackagePath))) != metadata)
+                        throw new InvalidOperationException($"{msix.Title}: the MSIX manifest changed. Reload the metadata before building.");
+                    var writer = Writer(component);
+                    install.WriteStep(component, () => writer.WriteInstall(install, component, project));
+                    writer.WriteDetection(detection, component, project);
+                }
+                if (install.Steps.Count == 0) detection.Comment("Uninstall-only package has no installed state.").Line("exit 1");
+                if (!installTest)
+                    foreach (var component in app.Components.Reverse())
+                    {
+                        copy.Check();
+                        uninstall.WriteStep(component, () => Writer(component).WriteUninstall(uninstall, component, project));
+                    }
+
+                foreach (var (name, bytes) in install.ActionFiles.Concat(uninstall.ActionFiles))
+                {
+                    using var output = new FileStream(Path.Combine(staging, name), FileMode.CreateNew);
+                    output.Write(bytes);
+                }
+                string Save(string name, ScriptBuilder script)
+                {
+                    copy.Check();
+                    File.WriteAllText(Path.Combine(staging, name), script.ToString(), Encoding.UTF8);
+                    return Path.Combine(source, name);
                 }
 
-            foreach (var (name, bytes) in install.ActionFiles.Concat(uninstall.ActionFiles))
-            {
-                using var output = new FileStream(Path.Combine(staging, name), FileMode.CreateNew);
-                output.Write(bytes);
-            }
-            string Save(string name, ScriptBuilder script)
-            {
+                result = new GeneratedApp(app, source,
+                    Save("install.ps1", Finish(install)),
+                    installTest ? string.Empty : Save("uninstall.ps1", Finish(uninstall)),
+                    Save("detection.ps1", detection.Line("Write-Output 'Installed'").Line("exit 0")))
+                {
+                    InstallSteps = install.Steps.ToArray(),
+                    UninstallSteps = uninstall.Steps.ToArray()
+                };
                 copy.Check();
-                File.WriteAllText(Path.Combine(staging, name), script.ToString(), Encoding.UTF8);
-                return Path.Combine(source, name);
-            }
-
-            var result = new GeneratedApp(app, source,
-                Save("install.ps1", Finish(install)),
-                installTest ? string.Empty : Save("uninstall.ps1", Finish(uninstall)),
-                Save("detection.ps1", detection.Line("Write-Output 'Installed'").Line("exit 0")))
-            {
-                InstallSteps = install.Steps.ToArray(),
-                UninstallSteps = uninstall.Steps.ToArray()
-            };
-            copy.Check();
-            if (project.CompanyPortalLogoPng is { Length: > 0 } logo)
-            {
-                var logoPath = Path.Combine(root, "output", "logo.png");
-                Directory.CreateDirectory(Path.GetDirectoryName(logoPath)!);
-                using var output = new FileStream(logoPath, FileMode.CreateNew);
-                pendingLogo = logoPath;
-                output.Write(logo);
-                result = result with { LogoPath = logoPath };
-            }
+                if (project.CompanyPortalLogoPng is { Length: > 0 } logo)
+                {
+                    var logoPath = Path.Combine(root, "output", "logo.png");
+                    Directory.CreateDirectory(Path.GetDirectoryName(logoPath)!);
+                    using var output = new FileStream(logoPath, FileMode.CreateNew);
+                    pendingLogo = logoPath;
+                    output.Write(logo);
+                    result = result with { LogoPath = logoPath };
+                }
+            });
             SourceCopy.PublishDirectory(staging, source, token);
             pendingLogo = null;
             return result;
@@ -135,7 +145,8 @@ public sealed class ScriptGenerator : IScriptGenerator
         finally
         {
             try { if (pendingLogo != null) File.Delete(pendingLogo); }
-            finally { SourceCopy.RemoveStaging(staging); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { progress?.Report($"Could not remove {pendingLogo}: {ex.Message}"); }
+            finally { SourceCopy.RemoveStaging(staging, progress); }
         }
     }
 

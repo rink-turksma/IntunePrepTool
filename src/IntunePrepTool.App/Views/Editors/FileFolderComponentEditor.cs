@@ -69,7 +69,7 @@ internal sealed class FileFolderComponentEditor : SourceEditorBase
         _change.Click += (_, _) =>
         {
             var entry = component.Items[_list.Index];
-            Browse(IsFolder(entry), entry);
+            Browse(IsFolder(entry) ?? !Path.HasExtension(entry.SourcePath), entry);
         };
         _delete.Click += (_, _) =>
         {
@@ -84,8 +84,9 @@ internal sealed class FileFolderComponentEditor : SourceEditorBase
         LayoutSections();
     }
 
-    private bool IsFolder(FileFolderEntry entry) => !string.IsNullOrWhiteSpace(entry.SourcePath)
-        && _project.SourceFolderFor(_component.Target) is { } source && Directory.Exists(Path.Combine(source, entry.SourcePath));
+    // Null: the location of the package doesn't answer yet.
+    private bool? IsFolder(FileFolderEntry entry) => !string.IsNullOrWhiteSpace(entry.SourcePath)
+        && _project.SourceFolderFor(_component.Target) is { } source ? PathProbe.Folder(Path.Combine(source, entry.SourcePath)) : false;
 
     private async void Browse(bool folder, FileFolderEntry? replace = null)
     {
@@ -179,7 +180,7 @@ internal sealed class FileFolderComponentEditor : SourceEditorBase
         var phase = entry.OnUninstall ? "Uninstall" : "Install";
         var action = entry.Action switch
         {
-            FileFolderAction.Copy => IsFolder(entry) ? "Copy folder" : "Copy file",
+            FileFolderAction.Copy => IsFolder(entry) switch { true => "Copy folder", false => "Copy file", null => "Copy" },
             FileFolderAction.CreateFolder => "Create folder",
             _ => "Remove"
         };
@@ -214,18 +215,18 @@ internal sealed class FileFolderComponentEditor : SourceEditorBase
     private void Edit(FileFolderEntry entry)
     {
         var copying = entry.Action == FileFolderAction.Copy;
-        var folder = copying && IsFolder(entry);
+        var folder = copying ? IsFolder(entry) : false;
         var install = new ModernRadioButton("Install") { Checked = !entry.OnUninstall };
         var uninstall = new ModernRadioButton("Uninstall") { Checked = entry.OnUninstall };
         var line = Ui.Row(S(8));
         line.Controls.AddRange([install, uninstall]);
-        var title = copying ? (folder ? "Folder" : "File") + " · " + entry.SourcePath :
+        var title = copying ? (folder switch { true => "Folder", false => "File", null => "Source" }) + " · " + entry.SourcePath :
             entry.Action == FileFolderAction.Remove ? "Remove file or empty folder" : "Create empty folder";
         line.Controls.Add(Ui.Text(title, Theme.BodyStrong, Theme.Text, S(290)).With(l => l.Margin = new Padding(0, S(6), 0, 0)));
         _details.Controls.Add(line);
         var frame = InputFrame.ForText(out var destination, entry.DestinationPath);
         destination.AccessibleName = "Destination path";
-        _details.Controls.Add(Ui.Field(copying && !folder ? "Destination including filename" : "Destination path", frame, width: S(530)));
+        _details.Controls.Add(Ui.Field(copying && folder != true ? "Destination including filename" : "Destination path", frame, width: S(530)));
         var cleanup = new ModernCheckBox("Remove on uninstall") { Checked = entry.RemoveOnUninstall };
         var note = Ui.Caption("", S(530));
         string[] locations = _component.Context == InstallContext.User
@@ -258,9 +259,9 @@ internal sealed class FileFolderComponentEditor : SourceEditorBase
         _details.Controls.Add(paths);
         browse.Click += (_, _) =>
         {
-            using var dialog = new FolderBrowserDialog { Description = copying && !folder ? "Select the folder for this file" : "Select the exact destination directory" };
+            using var dialog = new FolderBrowserDialog { Description = copying && folder != true ? "Select the folder for this file" : "Select the exact destination directory" };
             if (dialog.ShowDialog(this) != DialogResult.OK) return;
-            destination.Text = copying && !folder ? entry.InFolder(dialog.SelectedPath) : dialog.SelectedPath;
+            destination.Text = copying && folder != true ? entry.InFolder(dialog.SelectedPath) : dialog.SelectedPath;
         };
         if (copying)
         {
@@ -278,7 +279,7 @@ internal sealed class FileFolderComponentEditor : SourceEditorBase
             cleanup.Visible = !entry.OnUninstall && entry.Action != FileFolderAction.Remove;
             note.Text = entry.RemoveOnUninstall ? "Only new, unchanged copies and empty folders are removed. Overwritten files stay in place and are not restored." :
                 entry.Action == FileFolderAction.Remove ? "Only a single file or an empty directory will be removed." :
-                folder ? "The contents of the source folder go directly into this destination." :
+                folder == true ? "The contents of the source folder go directly into this destination." :
                 copying ? "Check the proposed path. You can rename the file in the destination field." : "Missing parent directories will be created.";
         }
         void Changed()

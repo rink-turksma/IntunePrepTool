@@ -10,7 +10,7 @@ internal abstract class SourceEditorBase : EditorBase
     protected void SaveSource() => SavePackage?.Invoke();
     private readonly ModernButton _open = new("Open source directory");
     protected void RefreshSourceButtons(PackageProject project, PackageComponent component) =>
-        _open.Enabled = Directory.Exists(project.SourceFolderFor(component.Target));
+        PathProbe.Folder(this, project.SourceFolderFor(component.Target), exists => _open.Enabled = exists);
 
     protected void AddSourceButtons(PackageComponent component, PackageProject project, Action? refresh = null)
     {

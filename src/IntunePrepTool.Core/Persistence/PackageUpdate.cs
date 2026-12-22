@@ -22,7 +22,8 @@ public static class PackageUpdate
         if (name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 || name.EndsWith('.'))
             throw new InvalidOperationException("The package name and version must form a valid folder name.");
         var directory = Path.Combine(Path.GetFullPath(parent), name);
-        if (Directory.Exists(directory) || File.Exists(directory))
+        SourceCopy.RemoveLeftovers(parent, token);
+        if (BlockingIo.Run(() => Directory.Exists(directory) || File.Exists(directory), token))
             throw new IOException($"The destination already exists. Choose a different version or parent folder.\n{directory}");
         var oldFolders = copy.Targets.ToDictionary(t => t, original.SourceFolderFor);
         foreach (var source in oldFolders.Values.OfType<string>())
@@ -91,7 +92,7 @@ public static class PackageUpdate
                 copy.SetSourceFolder(appTarget, target);
             }
             token.ThrowIfCancellationRequested();
-            PackageProjectSerializer.Save(copy, copy.FilePath);
+            BlockingIo.Run(() => PackageProjectSerializer.Save(copy, copy.FilePath), token);
             token.ThrowIfCancellationRequested();
             SourceCopy.PublishDirectory(temp, directory, token);
             copy.MarkSaved(Path.Combine(directory, name + PackageProject.FileExtension));
@@ -99,7 +100,7 @@ public static class PackageUpdate
         }
         finally
         {
-            SourceCopy.RemoveStaging(temp);
+            SourceCopy.RemoveStaging(temp, progress);
         }
     }
 }

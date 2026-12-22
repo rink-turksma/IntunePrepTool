@@ -124,7 +124,7 @@ public sealed class IntuneUploader(HttpClient http, string accessToken)
             if (external == null && entry?.LastBuildFingerprint is { } saved)
             {
                 var inputs = Building.BuildFingerprint.Inputs(project, app, cancellationToken);
-                if (saved != Building.BuildFingerprint.Complete(inputs, file, detection))
+                if (saved != Building.BuildFingerprint.Complete(inputs, file, detection, cancellationToken))
                     throw new InvalidOperationException($"{app.DisplayName} has changed since its last build. Use Create .intunewin again before uploading.");
             }
             var definition = external == null ? app : app with
@@ -269,11 +269,14 @@ public sealed class IntuneUploader(HttpClient http, string accessToken)
     private async Task<string> UploadAppAsync(PackageProject project, AppUpload upload, string? privacyUrl, IProgress<string>? progress, CancellationToken ct)
     {
         var timer = System.Diagnostics.Stopwatch.StartNew();
-        var package = IntuneWinFile.Read(upload.IntuneWinPath);
-        var detection = await File.ReadAllBytesAsync(upload.DetectionScriptPath, ct).ConfigureAwait(false);
-
         // Validate and extract before creating a remote object. A bad archive must not leave a draft.
-        var content = package.ExtractContent();
+        // Never on the caller's thread: a large archive on a share takes a while.
+        var (package, detection, content) = await Task.Run(() =>
+        {
+            var file = Building.BlockingIo.Run(() => IntuneWinFile.Read(upload.IntuneWinPath), ct);
+            var script = Building.BlockingIo.Run(() => File.ReadAllBytes(upload.DetectionScriptPath), ct);
+            return (file, script, file.ExtractContent(progress, ct));
+        }, ct).ConfigureAwait(false);
         try
         {
             return await PublishAsync(project, upload, privacyUrl, progress, package, detection, content, timer, ct).ConfigureAwait(false);
@@ -331,7 +334,7 @@ public sealed class IntuneUploader(HttpClient http, string accessToken)
                     ["fileDigestAlgorithm"] = e.FileDigestAlgorithm
                 }
             }, ct).ConfigureAwait(false);
-            await WaitForStateAsync(filePath, "commitFile", progress, ct).ConfigureAwait(false);
+            await WaitForStateAsync(filePath, "commitFile", progress, ct, CommitTimeout(encryptedSize)).ConfigureAwait(false);
 
             await _graph.PatchAsync($"deviceAppManagement/mobileApps/{appId}", new JsonObject
             {
@@ -411,8 +414,9 @@ public sealed class IntuneUploader(HttpClient http, string accessToken)
     /// Polls the content file until uploadState is &lt;prefix&gt;Success; fails on &lt;prefix&gt;Failed, a timed-out state or
     /// <see cref="StageTimeout"/>. Every state change is logged, and while waiting a line every 15 seconds.
     /// </summary>
-    private async Task<JsonObject> WaitForStateAsync(string filePath, string prefix, IProgress<string>? progress, CancellationToken ct)
+    private async Task<JsonObject> WaitForStateAsync(string filePath, string prefix, IProgress<string>? progress, CancellationToken ct, TimeSpan? timeout = null)
     {
+        var limit = timeout ?? StageTimeout;
         var watch = System.Diagnostics.Stopwatch.StartNew();
         var lastState = string.Empty;
         var lastReport = TimeSpan.Zero;
@@ -430,12 +434,16 @@ public sealed class IntuneUploader(HttpClient http, string accessToken)
                 lastState = state;
                 lastReport = watch.Elapsed;
             }
-            if (watch.Elapsed >= StageTimeout)
-                throw new TimeoutException($"Intune stayed in '{state}' for {StageTimeout.TotalMinutes:N0} minutes ({prefix}). Try the upload again later.");
+            if (watch.Elapsed >= limit)
+                throw new TimeoutException($"Intune stayed in '{state}' for {limit.TotalMinutes:N0} minutes ({prefix}). Try the upload again later.");
             var delay = TimeSpan.FromSeconds(++poll);
             await Task.Delay(delay < PollInterval ? delay : PollInterval, ct).ConfigureAwait(false);
         }
     }
+
+    // Intune checks the whole content after the upload. Giving up too early removes the app and wastes a transfer of
+    // several GB, so a large archive gets more time: 4 minutes per GB on top of the normal limit.
+    internal TimeSpan CommitTimeout(long size) => StageTimeout + TimeSpan.FromMinutes(4 * (size / 1073741824d));
 
     /// <summary>Blocks sent at the same time. One TCP connection to a distant storage account is limited by its round trip.</summary>
     public int ParallelBlocks { get; init; } = 24;
@@ -533,13 +541,26 @@ public sealed class IntuneUploader(HttpClient http, string accessToken)
         var list = new StringBuilder("<?xml version=\"1.0\" encoding=\"utf-8\"?><BlockList>");
         foreach (var block in blockIds) list.Append("<Latest>").Append(block).Append("</Latest>");
         list.Append("</BlockList>");
-        using var commit = new HttpRequestMessage(HttpMethod.Put, $"{Volatile.Read(ref uri)}&comp=blocklist")
+        // Everything has been sent: one failed request here should not waste the whole transfer.
+        for (var attempt = 1; ; attempt++)
         {
-            Content = new StringContent(list.ToString(), Encoding.UTF8, "application/xml")
-        };
-        using var result = await http.SendAsync(commit, ct).ConfigureAwait(false);
-        if (!result.IsSuccessStatusCode)
-            throw new InvalidOperationException($"Azure Storage refused the block list: {(int)result.StatusCode} {result.ReasonPhrase}");
+            string reason;
+            try
+            {
+                using var commit = new HttpRequestMessage(HttpMethod.Put, $"{Volatile.Read(ref uri)}&comp=blocklist")
+                {
+                    Content = new StringContent(list.ToString(), Encoding.UTF8, "application/xml")
+                };
+                using var result = await http.SendAsync(commit, ct).ConfigureAwait(false);
+                if (result.IsSuccessStatusCode) return;
+                reason = $"{(int)result.StatusCode} {result.ReasonPhrase}";
+                if (attempt >= BlockAttempts || (int)result.StatusCode is not (408 or 429 or >= 500 and < 600))
+                    throw new InvalidOperationException($"Azure Storage refused the block list: {reason}");
+            }
+            catch (HttpRequestException ex) when (attempt < BlockAttempts) { reason = ex.Message; }
+            progress?.Report($"Completing the transfer failed ({reason}), retrying ({attempt + 1}/{BlockAttempts})…");
+            await Task.Delay(TimeSpan.FromSeconds(attempt * 2) * (StallTimeout < TimeSpan.FromSeconds(5) ? 0 : 1), ct).ConfigureAwait(false);
+        }
     }
 
     private sealed class UploadCounter

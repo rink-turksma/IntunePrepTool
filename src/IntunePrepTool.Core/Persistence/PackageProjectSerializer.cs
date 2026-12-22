@@ -34,18 +34,22 @@ public static class PackageProjectSerializer
 
     public static void Save(PackageProject project, string path)
     {
+        project.ModifiedUtc = DateTime.UtcNow;
+        Write(Serialize(project), path);
+        project.MarkSaved(path);
+    }
+
+    /// <summary>The slow part of <see cref="Save"/>: doesn't touch the project, so it can run in the background.</summary>
+    public static void Write(string content, string path)
+    {
         var directory = Path.GetDirectoryName(Path.GetFullPath(path));
         if (!string.IsNullOrEmpty(directory))
             Directory.CreateDirectory(directory);
 
-        project.ModifiedUtc = DateTime.UtcNow;
-
         // Write to a temp file first so a crash never leaves a half-written package file.
         var temp = path + ".tmp";
-        File.WriteAllText(temp, Serialize(project));
+        File.WriteAllText(temp, content);
         File.Move(temp, path, overwrite: true);
-
-        project.MarkSaved(path);
     }
 
     public static PackageProject Load(string path)

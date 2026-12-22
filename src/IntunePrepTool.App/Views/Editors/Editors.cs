@@ -251,7 +251,7 @@ internal sealed class Win32AppEditor : EditorBase
             ("Generated source", $"<package folder>.build\\<time>\\{app.SourceFolderName}\\source"),
             ("Output", $"<package folder>.build\\<time>\\{app.SourceFolderName}\\output\\install.intunewin"),
             ("Last .intunewin", project.FindApp(target)?.LastIntuneWin is { } last
-                ? $"{last}  ({project.FindApp(target)!.LastBuildUtc?.ToLocalTime():g}){(File.Exists(last) ? string.Empty : "  – file not found")}"
+                ? $"{last}  ({project.FindApp(target)!.LastBuildUtc?.ToLocalTime():g}){UI.PathProbe.File(last) switch { true => string.Empty, false => "  – file not found", null => "  – location does not respond" }}"
                 : "Not built yet (Build → 4 Create .intunewin)")));
 
         AddSection(SubHeading("Intune commands"));

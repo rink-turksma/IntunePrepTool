@@ -39,13 +39,49 @@ public sealed record IntuneWinFile(string Path, string SetupFile, string Content
     }
 
     /// <summary>Copies the encrypted content to a temporary file and returns its path (delete it after the upload).</summary>
-    public string ExtractContent()
+    public string ExtractContent(IProgress<string>? progress = null, CancellationToken token = default)
+    {
+        var target = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"ipt-upload-{Guid.NewGuid():N}.bin");
+        var complete = false;
+        try
+        {
+            Building.BlockingIo.Run(() => Extract(target, progress, token), token);
+            complete = true;
+            return target;
+        }
+        finally
+        {
+            if (!complete) File.Delete(target); // several GB, also after Cancel or a full disk
+        }
+    }
+
+    internal static void RequireSpace(long needed, long? free)
+    {
+        if (free < needed)
+            throw new IOException($"Not enough space for the temporary upload file: {needed / 1048576d:N0} MB needed, {free / 1048576d:N0} MB free in {System.IO.Path.GetTempPath()}.");
+    }
+
+    private void Extract(string target, IProgress<string>? progress, CancellationToken token)
     {
         using var zip = ZipFile.OpenRead(Path);
         var entry = zip.GetEntry($"IntuneWinPackage/Contents/{ContentFileName}")
                     ?? throw new InvalidDataException($"The encrypted content {ContentFileName} is missing in the .intunewin.");
-        var target = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"ipt-upload-{Guid.NewGuid():N}.bin");
-        entry.ExtractToFile(target);
-        return target;
+        RequireSpace(entry.Length, Building.IntuneWinBuilder.FreeSpace(System.IO.Path.GetTempPath()));
+        using var source = entry.Open();
+        using var output = new FileStream(target, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1);
+        var buffer = new byte[1024 * 1024];
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        long done = 0;
+        int count;
+        while ((count = source.Read(buffer)) > 0)
+        {
+            token.ThrowIfCancellationRequested();
+            output.Write(buffer, 0, count);
+            done += count;
+            if (clock.ElapsedMilliseconds < 2000) continue;
+            progress?.Report($"Preparing the upload… {done / 1048576d:N0} of {entry.Length / 1048576d:N0} MB");
+            clock.Restart();
+        }
+        if (done != entry.Length) throw new InvalidDataException($"The encrypted content of {System.IO.Path.GetFileName(Path)} is incomplete.");
     }
 }

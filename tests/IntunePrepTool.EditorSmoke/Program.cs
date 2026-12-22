@@ -55,6 +55,54 @@ internal static class Program
         finally { temp.Delete(true); }
     }
 
+    // Slow file operations: the window closes by itself, and Cancel ends a call that never answers.
+    private static void CheckWaitForm(Assembly app)
+    {
+        var type = app.GetType("IntunePrepTool.App.UI.WaitForm", true)!;
+        var run = type.GetMethods(BindingFlags.Public | BindingFlags.Static).Single(m => m.Name == "Run" && !m.IsGenericMethod);
+        Exception? Run(Action work)
+        {
+            try { run.Invoke(null, [null, "Opening Demo.iptpkg", work]); return null; }
+            catch (TargetInvocationException ex) { return ex.InnerException; }
+        }
+        var shown = 0;
+        using var timer = new System.Windows.Forms.Timer { Interval = 700 };
+        var press = false;
+        timer.Tick += (_, _) =>
+        {
+            if (Application.OpenForms.Cast<Form>().FirstOrDefault(f => f.GetType() == type) is not { } form) return;
+            shown++;
+            if (Environment.GetEnvironmentVariable("IPT_RENDER_DIR") is { } dir && shown == 1)
+            {
+                using var image = new Bitmap(form.Width, form.Height);
+                form.DrawToBitmap(image, new Rectangle(Point.Empty, form.Size));
+                image.Save(Path.Combine(dir, "wait.png"));
+            }
+            if (press && Descendants(form).Single(c => c.Text == "Cancel") is { Enabled: true } cancel)
+                cancel.GetType().GetMethod("PerformClick")!.Invoke(cancel, null);
+        };
+        timer.Start();
+        if (Run(() => { }) is { } unexpected) throw unexpected;
+        if (shown != 0) throw new InvalidOperationException("The wait window appeared for a fast operation.");
+        if (Run(() => Thread.Sleep(2000)) is { } slow) throw slow;
+        if (shown == 0) throw new InvalidOperationException("The wait window did not appear.");
+        if (Run(() => { Thread.Sleep(600); throw new IOException("Share offline"); }) is not IOException { Message: "Share offline" })
+            throw new InvalidOperationException("The wait window lost the error.");
+
+        var name = "ipt-" + Guid.NewGuid().ToString("N");
+        using var server = new System.IO.Pipes.NamedPipeServerStream(name, System.IO.Pipes.PipeDirection.InOut, 1);
+        using var client = new System.IO.Pipes.NamedPipeClientStream(".", name, System.IO.Pipes.PipeDirection.InOut);
+        client.Connect(5000);
+        server.WaitForConnection();
+        press = true;
+        using var release = new System.Threading.Timer(_ => server.Dispose(), null, 15000, Timeout.Infinite); // never hang the check itself
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        var result = Run(() => client.ReadByte());
+        if (result is not OperationCanceledException || watch.Elapsed > TimeSpan.FromSeconds(10))
+            throw new InvalidOperationException($"Cancel did not end a hanging call ({watch.Elapsed}, {result?.GetType().Name}).");
+        Console.WriteLine($"Wait window closes by itself; Cancel ended a hanging call in {watch.Elapsed.TotalSeconds:F1} s.");
+    }
+
     private static void MeasureCaptureMemory()
     {
         const int count = 1_000_000;
@@ -217,6 +265,7 @@ internal static class Program
                 throw new InvalidOperationException("Embedded cancellation failed.");
         }
         Console.WriteLine("Embedded cancellation returns without a second click.");
+        CheckWaitForm(app);
         var factory = app.GetType("IntunePrepTool.App.Views.Editors.ComponentEditorFactory", true)!;
         var filesProject = new PackageProject { Name = "Files" };
         var files = (FileFolderComponent)filesProject.AddComponent(ComponentKind.FileFolder, InstallContext.System);

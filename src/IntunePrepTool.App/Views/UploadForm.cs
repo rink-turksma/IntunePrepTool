@@ -113,7 +113,8 @@ internal sealed class UploadForm : DialogForm
         foreach (var app in project.GetWin32Apps())
         {
             var entry = project.FindApp(app.Target);
-            var built = entry?.LastIntuneWin is { } file && File.Exists(file);
+            var found = PathProbe.File(entry?.LastIntuneWin); // null: the share doesn't answer
+            var built = found == true;
             var include = new ModernCheckBox($"{app.DisplayName}  ·  {app.Target.DisplayName(true)}")
             {
                 Checked = built, Enabled = built, AutoSize = true, Margin = new Padding(0, S(4), S(12), 0)
@@ -121,6 +122,7 @@ internal sealed class UploadForm : DialogForm
             var info = Ui.Caption(built
                 ? $"Built {entry!.LastBuildUtc?.ToLocalTime():g}" +
                     (entry.LastBuildFingerprint == null && _external == null ? " · Legacy build, changes not checked" : "")
+                : found == null ? "The location of the .intunewin does not respond. Check the network and open Upload again."
                 : "No .intunewin yet – use Create .intunewin first", S(380)).With(l => l.Margin = new Padding(S(26), 0, 0, S(8)));
             var cell = Ui.Stack();
             cell.Controls.Add(include);

@@ -45,6 +45,43 @@ public sealed class IntuneWinBuilderTests : IDisposable
     }
 
     [Fact]
+    public async Task Cancelled_or_failed_packaging_leaves_no_partial_archive()
+    {
+        var source = Directory.CreateDirectory(Path.Combine(_root, "src")).FullName;
+        File.WriteAllText(Path.Combine(source, "install.ps1"), "exit 0");
+        var output = Path.Combine(_root, "out");
+        var partial = Path.Combine(output, "install.intunewin");
+        using var cancel = new CancellationTokenSource();
+        var cancelled = new IntuneWinBuilder("tool.exe", (_, _, ct) =>
+        {
+            File.WriteAllText(partial, "half");
+            cancel.Cancel();
+            ct.ThrowIfCancellationRequested();
+            return Task.FromResult(0);
+        });
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => cancelled.BuildAsync(source, "install.ps1", output, null, cancel.Token));
+        Assert.False(File.Exists(partial));
+
+        var failing = new IntuneWinBuilder("tool.exe", (_, _, _) =>
+        {
+            File.WriteAllText(partial, "half");
+            return Task.FromResult(1);
+        });
+        await Assert.ThrowsAsync<InvalidOperationException>(() => failing.BuildAsync(source, "install.ps1", output));
+        Assert.False(File.Exists(partial));
+    }
+
+    [Fact]
+    public void Size_warnings_only_appear_for_large_packages_or_a_full_disk()
+    {
+        const long gb = 1024L * 1024 * 1024;
+        Assert.Empty(IntuneWinBuilder.SizeWarnings(10 * gb, 40 * gb));
+        Assert.Empty(IntuneWinBuilder.SizeWarnings(1000, 500)); // small package: no noise
+        Assert.Contains("30 GB", Assert.Single(IntuneWinBuilder.SizeWarnings(31 * gb, null)));
+        Assert.Contains("free on the drive", Assert.Single(IntuneWinBuilder.SizeWarnings(10 * gb, 15 * gb)));
+    }
+
+    [Fact]
     public void Tool_is_found_in_the_first_folder_that_has_it()
     {
         var a = Directory.CreateDirectory(Path.Combine(_root, "a")).FullName;

@@ -217,11 +217,23 @@ internal sealed class HomeView : AppView
     {
         _recent.BeginUpdate();
         _recent.Items.Clear();
-        foreach (var path in _shell.Services.Settings.RecentPackages)
-            _recent.Items.Add(new RecentItem(path));
+        var items = _shell.Services.Settings.RecentPackages.Select(path => new RecentItem(path)).ToList();
+        foreach (var item in items) _recent.Items.Add(item);
         if (_recent.Items.Count == 0)
             _recent.Items.Add("No recent packages yet. Create one with New package.");
         _recent.EndUpdate();
+        foreach (var item in items) _ = ShowModifiedAsync(item);
+    }
+
+    // One question per package and never while drawing: a share that is gone answers after a minute.
+    private async Task ShowModifiedAsync(RecentItem item)
+    {
+        item.Modified = await Task.Factory.StartNew(() =>
+        {
+            try { return File.Exists(item.Path) ? File.GetLastWriteTime(item.Path).ToString("d MMM yyyy") : "Not found"; }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return "Not available"; }
+        }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        if (!IsDisposed && !_recent.IsDisposed) _recent.Invalidate();
     }
 
     private void DrawRecentItem(object? sender, DrawItemEventArgs e)
@@ -341,7 +353,7 @@ internal sealed class HomeView : AppView
         public string Path { get; } = path;
         public string Name => System.IO.Path.GetFileNameWithoutExtension(Path);
         public string Folder => System.IO.Path.GetDirectoryName(Path) ?? string.Empty;
-        public string Modified => File.Exists(Path) ? File.GetLastWriteTime(Path).ToString("d MMM yyyy") : "Not found";
+        public string Modified { get; set; } = "…";
         public override string ToString() => Name;
     }
 

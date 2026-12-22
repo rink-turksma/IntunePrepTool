@@ -1,3 +1,4 @@
+using IntunePrepTool.App.UI;
 using IntunePrepTool.App.Wizard;
 using IntunePrepTool.App.Views;
 using IntunePrepTool.Core.Building;
@@ -124,7 +125,7 @@ internal sealed class PackageController(IShell shell)
                         {
                             if (inputs != BuildFingerprint.Inputs(project, app, ct))
                                 throw new IOException("Sources changed during packaging. Build this app again.");
-                            return BuildFingerprint.Complete(inputs, file, generated.DetectionScript);
+                            return BuildFingerprint.Complete(inputs, file, generated.DetectionScript, ct);
                         }, ct);
                         results.Add((app, file, fingerprint));
                     }
@@ -158,7 +159,7 @@ internal sealed class PackageController(IShell shell)
         if (Session.Project is not { } project) return;
         try
         {
-            var folders = BuildFolders.Latest(project, output);
+            var folders = WaitForm.Run(shell.Window, "Looking for the latest build", () => BuildFolders.Latest(project, output));
             if (folders.Count == 0)
             {
                 shell.SetStatus(output ? "Create an .intunewin file first." : "Generate scripts first.");
@@ -170,7 +171,7 @@ internal sealed class PackageController(IShell shell)
                 shell.SetStatus($"Opened {folder}");
             }
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception or ArgumentException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception or ArgumentException or OperationCanceledException)
         {
             shell.SetStatus($"Could not open folder. {ex.Message}");
         }
@@ -187,9 +188,16 @@ internal sealed class PackageController(IShell shell)
         }
         var folder = Path.GetDirectoryName(project.FilePath)!;
         var builds = Path.Combine(folder, Path.GetFileNameWithoutExtension(project.FilePath) + ".build");
-        if (Directory.Exists(builds) && Directory.GetDirectories(builds).OrderDescending(StringComparer.Ordinal).FirstOrDefault() is { } newest)
-            folder = newest;
-        System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(folder) { UseShellExecute = true });
+        try
+        {
+            folder = WaitForm.Run(shell.Window, "Looking for the latest build", () => Directory.Exists(builds)
+                ? Directory.GetDirectories(builds).OrderDescending(StringComparer.Ordinal).FirstOrDefault() ?? folder : folder);
+            using var process = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(folder) { UseShellExecute = true });
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception or OperationCanceledException)
+        {
+            shell.SetStatus($"Could not open folder. {ex.Message}");
+        }
     }
 
     /// <summary>Upload to Intune: tenant (default = the customer's default tenant), apps and supersedence in <see cref="UploadForm"/>.</summary>
@@ -199,7 +207,7 @@ internal sealed class PackageController(IShell shell)
         if (picker.ShowDialog(shell.Window) != DialogResult.OK) return;
         try
         {
-            var archive = Core.Upload.IntuneWinFile.Read(picker.FileName);
+            var archive = WaitForm.Run(shell.Window, "Reading the archive", () => Core.Upload.IntuneWinFile.Read(picker.FileName));
             using var details = new ExistingInstallerForm(archive);
             if (details.ShowDialog(shell.Window) != DialogResult.OK) return;
             var customer = Session.CustomerName is { } name ? shell.Services.Customers.Find(name) : null;
@@ -207,6 +215,7 @@ internal sealed class PackageController(IShell shell)
             form.ShowDialog(shell.Window);
             if (form.Uploaded) shell.SetStatus($"Uploaded {details.Project.Name} from an existing archive.");
         }
+        catch (OperationCanceledException) { shell.SetStatus("Cancelled."); }
         catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or
             System.Xml.XmlException or FormatException or OverflowException or InvalidOperationException)
         {
@@ -511,7 +520,8 @@ internal sealed class PackageController(IShell shell)
         if (picker.ShowDialog(shell.Window) != DialogResult.OK) return;
         try
         {
-            using var dialog = new UpdatePackageForm(PackageProjectSerializer.Load(picker.FileName));
+            using var dialog = new UpdatePackageForm(
+                WaitForm.Run(shell.Window, "Opening the package", () => PackageProjectSerializer.Load(picker.FileName)));
             if (dialog.ShowDialog(shell.Window) != DialogResult.OK || dialog.Result is not { } project) return;
             Session.SetProject(project);
             if (!string.IsNullOrWhiteSpace(project.CustomerName)) Session.CustomerName = project.CustomerName;
@@ -519,6 +529,7 @@ internal sealed class PackageController(IShell shell)
             ProjectOpened?.Invoke(this, EventArgs.Empty);
             shell.SetStatus($"Created {project.FullName}. Review the copied source files before building.");
         }
+        catch (OperationCanceledException) { shell.SetStatus("Cancelled."); }
         catch (Exception ex)
         {
             MessageBox.Show(shell.Window, ex.Message, "Update existing package", MessageBoxButtons.OK, MessageBoxIcon.Warning);
@@ -548,7 +559,7 @@ internal sealed class PackageController(IShell shell)
 
         try
         {
-            var project = PackageProjectSerializer.Load(path);
+            var project = WaitForm.Run(shell.Window, $"Opening {Path.GetFileName(path)}", () => PackageProjectSerializer.Load(path));
             Session.SetProject(project);
             AddRecent(path);
             if (!string.IsNullOrWhiteSpace(project.CustomerName))
@@ -557,12 +568,14 @@ internal sealed class PackageController(IShell shell)
             shell.SetStatus($"Opened {path}");
             ProjectOpened?.Invoke(this, EventArgs.Empty);
         }
+        catch (OperationCanceledException) { shell.SetStatus($"Opening {path} was cancelled."); }
         catch (Exception ex) when (ex is IOException or InvalidDataException or System.Text.Json.JsonException or UnauthorizedAccessException)
         {
             MessageBox.Show(shell.Window, $"The package could not be opened.\n\n{ex.Message}", "Open package",
                 MessageBoxButtons.OK, MessageBoxIcon.Warning);
 
-            if (ex is FileNotFoundException or DirectoryNotFoundException)
+            // A mapped drive that is not connected gives the same error: keep the package in the list then.
+            if (ex is FileNotFoundException or DirectoryNotFoundException && PathProbe.Folder(Path.GetPathRoot(Path.GetFullPath(path))) == true)
             {
                 shell.Services.Settings.RecentPackages.Remove(path);
                 shell.Services.Settings.Save();
@@ -632,10 +645,18 @@ internal sealed class PackageController(IShell shell)
     {
         try
         {
-            PackageProjectSerializer.Save(project, path);
+            project.ModifiedUtc = DateTime.UtcNow;
+            var content = PackageProjectSerializer.Serialize(project);
+            WaitForm.Run(shell.Window, $"Saving {Path.GetFileName(path)}", () => PackageProjectSerializer.Write(content, path));
+            project.MarkSaved(path);
             AddRecent(path);
             shell.SetStatus($"Saved {path}");
             return true;
+        }
+        catch (OperationCanceledException)
+        {
+            shell.SetStatus($"Saving {path} was cancelled. Your changes are still open in IntunePrepTool.");
+            return false;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -659,10 +680,10 @@ internal sealed class PackageController(IShell shell)
         {
             try
             {
-                customer.EnsureFolders();
+                WaitForm.Run(shell.Window, $"Opening the package folder of {customer.Name}", customer.EnsureFolders);
                 return customer.PackageFolder;
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+            catch (Exception ex) when (ex is OperationCanceledException or IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
             {
                 // share offline or no access: fall back to Documents
             }

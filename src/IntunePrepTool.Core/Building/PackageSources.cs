@@ -33,12 +33,14 @@ public static class PackageSources
     {
         var copy = new SourceCopy(token, progress);
         copy.Check();
+        SourceCopy.RemoveLeftovers(source, token);
         if (flatFiles && paths.Select(Path.GetFileName).Distinct(StringComparer.OrdinalIgnoreCase).Count() != paths.Count)
             throw new InvalidOperationException("Installer and dependency filenames must be unique.");
         var result = new string[paths.Count];
         var pending = new List<(string Path, string Name, bool Folder)>();
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        for (int i = 0; i < paths.Count; i++)
+        copy.Run(() => { for (int i = 0; i < paths.Count; i++) Inspect(i); });
+        void Inspect(int i)
         {
             copy.Check();
             var path = Path.TrimEndingDirectorySeparator(Path.GetFullPath(paths[i]));
@@ -47,7 +49,7 @@ public static class PackageSources
             var attributes = File.GetAttributes(path);
             if (attributes.HasFlag(FileAttributes.ReparsePoint)) throw new IOException("Choose a file or folder without a link.");
             if (flatFiles && attributes.HasFlag(FileAttributes.Directory)) throw new IOException($"Expected a file: {path}");
-            if (FileFolderEntry.IsRelativeSource(relative) && (!flatFiles || relative == Path.GetFileName(path))) { result[i] = relative; continue; }
+            if (FileFolderEntry.IsRelativeSource(relative) && (!flatFiles || relative == Path.GetFileName(path))) { result[i] = relative; return; }
             var name = Path.GetFileName(path);
             if (name.Length == 0) throw new IOException("Choose a folder below the drive root.");
             result[i] = name;
@@ -55,28 +57,31 @@ public static class PackageSources
             if (folder && FileFolderEntry.IsRelativeSource(Path.GetRelativePath(path, source)))
                 throw new IOException("The folder contains the package source.");
             var destination = Path.Combine(source, name);
-            if (!folder && File.Exists(destination) && Identical(path, destination, token)) continue;
+            if (!folder && File.Exists(destination) && Identical(path, destination, token)) return;
             if (!names.Add(name) || File.Exists(destination) || Directory.Exists(destination))
                 throw new IOException($"Already present. Select the existing source copy or rename the item: {destination}");
             pending.Add((path, name, folder));
         }
 
         copy.Check();
-        Directory.CreateDirectory(source);
+        copy.Run(() => Directory.CreateDirectory(source));
         if (pending.Count == 0) return result;
         var staging = Directory.CreateDirectory(Path.Combine(source, $".import-{Guid.NewGuid():N}")).FullName;
         try
         {
-            foreach (var item in pending)
+            copy.Run(() =>
             {
-                var temp = Path.Combine(staging, item.Name);
-                if (item.Folder)
+                foreach (var item in pending)
                 {
-                    Directory.CreateDirectory(temp);
-                    CopyExtras(item.Path, temp, new(StringComparer.OrdinalIgnoreCase), reserveScripts: false, copy: copy);
+                    var temp = Path.Combine(staging, item.Name);
+                    if (item.Folder)
+                    {
+                        Directory.CreateDirectory(temp);
+                        CopyExtras(item.Path, temp, new(StringComparer.OrdinalIgnoreCase), reserveScripts: false, copy: copy);
+                    }
+                    else copy.Copy(item.Path, temp);
                 }
-                else copy.Copy(item.Path, temp);
-            }
+            });
             copy.Finish();
             // The final renames are short and non-cancellable. Never replace existing items.
             var moved = 0;
@@ -94,7 +99,7 @@ public static class PackageSources
                 throw;
             }
         }
-        finally { SourceCopy.RemoveStaging(staging); }
+        finally { SourceCopy.RemoveStaging(staging, progress); }
         return result;
 
         static void Move((string Path, string Name, bool Folder) item, string from, string to)
@@ -207,6 +212,12 @@ public static class PackageSources
 
     internal static void CopyExtras(string folder, string staging, Dictionary<string, string> inputs, bool reserveScripts = true, SourceCopy? copy = null)
     {
+        if (copy != null) copy.Run(() => CopyTree(folder, staging, inputs, reserveScripts, copy));
+        else CopyTree(folder, staging, inputs, reserveScripts, null);
+    }
+
+    private static void CopyTree(string folder, string staging, Dictionary<string, string> inputs, bool reserveScripts, SourceCopy? copy)
+    {
         var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder));
         if (!Directory.Exists(root)) throw new DirectoryNotFoundException($"Package source folder is missing: {folder}");
         if (Path.GetFullPath(staging).StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
@@ -225,7 +236,7 @@ public static class PackageSources
                 var relative = Path.GetRelativePath(root, path);
                 if (relative.StartsWith(".import-", StringComparison.OrdinalIgnoreCase) &&
                     Guid.TryParseExact(relative[8..], "N", out _) && attributes.HasFlag(FileAttributes.Directory))
-                    throw new IOException($"Unfinished import in the package source. Wait for it to finish or inspect the temporary folder: {path}");
+                    throw new IOException($"Unfinished import in the package source. Wait for it to finish. If no import is running, delete this temporary folder and try again: {path}");
                 if (reserveScripts && reserved.Contains(relative)) throw new IOException($"The package generator reserves {relative}. Rename the source item.");
                 var destination = Path.Combine(staging, relative);
                 if ((attributes & FileAttributes.Directory) != 0)

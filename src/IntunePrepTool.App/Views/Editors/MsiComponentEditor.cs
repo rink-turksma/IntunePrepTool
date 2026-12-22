@@ -57,9 +57,11 @@ internal sealed class MsiComponentEditor : EditorBase
         };
 
         var prepare = new ModernButton("Create package directory") { Enabled = !string.IsNullOrWhiteSpace(msi.MsiPath) };
-        var open = new ModernButton("Open source directory") { Enabled = Directory.Exists(SourceFolder()) };
-        bool IsSourceCopy() => SourceFolder() is { } source && File.Exists(msi.MsiPath) &&
-            string.Equals(Path.GetDirectoryName(Path.GetFullPath(msi.MsiPath)), Path.GetFullPath(source), StringComparison.OrdinalIgnoreCase);
+        var open = new ModernButton("Open source directory") { Enabled = false };
+        PathProbe.Folder(this, SourceFolder(), exists => open.Enabled = exists);
+        bool IsSourceCopy() => SourceFolder() is { } source && !string.IsNullOrWhiteSpace(msi.MsiPath) &&
+            string.Equals(Path.GetDirectoryName(Path.GetFullPath(msi.MsiPath)), Path.GetFullPath(source), StringComparison.OrdinalIgnoreCase) &&
+            PathProbe.File(msi.MsiPath) == true;
         var orca = new ModernButton("Open in Orca") { Enabled = IsSourceCopy() };
         orca.Click += (_, _) =>
         {

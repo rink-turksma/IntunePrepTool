@@ -84,7 +84,7 @@ internal sealed class ExeComponentEditor : EditorBase
         void RefreshActions()
         {
             prepare.Enabled = help.Enabled = test.Enabled = !string.IsNullOrWhiteSpace(exe.ExePath);
-            open.Enabled = Directory.Exists(project.SourceFolderFor(exe.Target));
+            PathProbe.Folder(this, project.SourceFolderFor(exe.Target), exists => open.Enabled = exists);
             path.Visible = exe.UninstallMode == ExeUninstallMode.OtherExe;
             code.Visible = exe.UninstallMode == ExeUninstallMode.MsiExec;
             args.Visible = command.Visible = remove.Visible = exe.UninstallMode != ExeUninstallMode.Unconfigured;

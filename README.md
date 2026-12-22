@@ -130,6 +130,10 @@ Return 0 for success or 3010 for success with a pending restart. Other nonzero c
 
 File and folder imports, installer preparation and script generation run in the background. Longer operations show progress in the main window. **Cancel** stops copying and discards the staged files. A multi-file selection is added together after copying finishes. Existing source files are preserved on conflicts. If a previous process stopped abruptly and left a `.import-<guid>` directory, inspect it and move it outside the source before building again.
 
+**Packages on a network share.** Opening and saving a package, building and importing work on a share. When the share does not answer, a small window with **Cancel** appears and the rest of the app keeps responding. A copy that loses its connection is tried three times. After **Cancel** or an error the incomplete copy or `.intunewin` is removed. If the share is gone at that moment, IntunePrepTool removes it before the next operation in the same location, as long as the app stays open.
+
+**Large packages.** Intune accepts Win32 apps up to 30 GB. Packaging and uploading use temporary space on the drive with your `%TEMP%` folder: IntunePrepTool warns when that is tight before packaging, and stops before the upload when the content does not fit.
+
 Choose one context at a time for a combined project. Each app has one install entry point, one uninstall entry
 point in reverse action order, and one detection script. The action files in that folder belong to the package.
 PowerShell detection checks a success marker per install action. It cannot verify the script's external effects.
