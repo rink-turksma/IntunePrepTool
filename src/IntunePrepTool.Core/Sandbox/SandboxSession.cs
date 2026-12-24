@@ -1,0 +1,205 @@
+using System.Diagnostics;
+using System.Text;
+using System.Text.Json;
+using System.Xml.Linq;
+using IntunePrepTool.Core.Building;
+using IntunePrepTool.Core.Packaging;
+using IntunePrepTool.Core.Prerequisites;
+
+namespace IntunePrepTool.Core.Sandbox;
+
+/// <summary>One Win32 app for the Sandbox; the source folder holds install.ps1, uninstall.ps1 and detection.ps1.</summary>
+public sealed record SandboxApp(string Name, InstallContext Context, string SourceFolder)
+{
+    public static SandboxApp From(GeneratedApp app) => new(app.App.DisplayName, app.App.Context, app.SourceFolder);
+}
+
+public sealed record SandboxOptions
+{
+    public required IReadOnlyList<SandboxApp> Apps { get; init; }
+    /// <summary>Internet in the Sandbox. Needed for web installers, Winget and Chocolatey.</summary>
+    public bool Network { get; init; } = true;
+    /// <summary>Folder with IntunePrepTool.exe; the capture window then opens in the Sandbox.</summary>
+    public string? CaptureToolFolder { get; init; }
+    public string? Theme { get; init; }
+    /// <summary>The bitness in which the capture reads HKEY_LOCAL_MACHINE: that of the System app in the package.</summary>
+    public PackageArchitecture MachineView { get; init; } = PackageArchitecture.X64;
+}
+
+/// <summary>What the agent and the capture window in the Sandbox need to know.</summary>
+public sealed record SandboxJob(bool Capture, string? Theme, PackageArchitecture MachineView, IReadOnlyList<SandboxJobApp> Apps);
+public sealed record SandboxJobApp(string Name, string Context);
+
+/// <summary>
+/// One Windows Sandbox. The package is mapped read-only; only an empty result folder is writable for the Sandbox.
+/// </summary>
+public sealed class SandboxSession : IDisposable
+{
+    public const string AppsFolder = @"C:\IptApps", InputFolder = @"C:\IptInput", GuestResultFolder = @"C:\IptResult",
+        ToolFolder = @"C:\IptTool", WorkFolder = @"C:\IptWork";
+    private static readonly string[] ProcessNames = ["WindowsSandbox", "WindowsSandboxClient", "WindowsSandboxRemoteSession", "vmmemWindowsSandbox"];
+
+    public static string DefaultRoot { get; } =
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "IntunePrepTool", "Sandbox");
+
+    private readonly string _folder;
+    private bool _started;
+
+    public string ConfigurationFile { get; }
+    public SandboxChannel Channel { get; }
+    public string ResultFolder { get; }
+
+    private SandboxSession(string folder)
+    {
+        _folder = folder;
+        ResultFolder = Path.Combine(folder, "result");
+        ConfigurationFile = Path.Combine(folder, "IntunePrepTool.wsb");
+        Channel = new SandboxChannel(Path.Combine(folder, "input", "commands"), ResultFolder);
+    }
+
+    /// <summary>Writes the session folder. Nothing starts yet.</summary>
+    public static SandboxSession Create(SandboxOptions options, string? root = null, CancellationToken ct = default, IProgress<string>? progress = null)
+    {
+        if (options.Apps.Count == 0) throw new InvalidOperationException("No app to install in the Sandbox.");
+        var sessions = Path.Combine(root ?? DefaultRoot, "Sessions");
+        if (!IsRunning()) RemoveOld(sessions);
+        var folder = Path.Combine(sessions, Guid.NewGuid().ToString("N"));
+        var session = new SandboxSession(folder);
+        try
+        {
+            var input = Path.Combine(folder, "input");
+            Directory.CreateDirectory(Path.Combine(input, "commands"));
+            Directory.CreateDirectory(session.ResultFolder);
+            var maps = new List<(string Host, string Guest, bool ReadOnly)>
+            {
+                (input, InputFolder, true), (session.ResultFolder, GuestResultFolder, false)
+            };
+            for (var i = 0; i < options.Apps.Count; i++)
+            {
+                var source = Path.GetFullPath(options.Apps[i].SourceFolder);
+                if (!IsLocal(source))
+                {
+                    // Windows Sandbox maps folders of a local drive only.
+                    progress?.Report($"Copying {options.Apps[i].Name} from the network…");
+                    var copy = Path.Combine(folder, $"app{i}");
+                    Directory.CreateDirectory(copy);
+                    var copier = new SourceCopy(ct, progress);
+                    copier.Run(() => PackageSources.CopyExtras(source, copy, new(StringComparer.OrdinalIgnoreCase), reserveScripts: false, copy: copier));
+                    source = copy;
+                }
+                maps.Add((source, $@"{AppsFolder}\{i}", true));
+            }
+            if (options.CaptureToolFolder is { } tool) maps.Add((tool, ToolFolder, true));
+
+            var job = new SandboxJob(options.CaptureToolFolder != null, options.Theme, options.MachineView,
+                [.. options.Apps.Select(a => new SandboxJobApp(a.Name, a.Context.ToString()))]);
+            File.WriteAllText(Path.Combine(input, "job.json"), JsonSerializer.Serialize(job));
+            File.WriteAllText(Path.Combine(input, "agent.ps1"), AgentScript());
+            Configuration(maps, options).Save(session.ConfigurationFile);
+            return session;
+        }
+        catch
+        {
+            session.Dispose();
+            throw;
+        }
+    }
+
+    internal static string AgentScript()
+    {
+        using var stream = typeof(SandboxSession).Assembly.GetManifestResourceStream("IntunePrepTool.Core.Sandbox.agent.ps1")!;
+        using var reader = new StreamReader(stream, Encoding.UTF8);
+        return reader.ReadToEnd();
+    }
+
+    internal static XDocument Configuration(IEnumerable<(string Host, string Guest, bool ReadOnly)> maps, SandboxOptions options)
+    {
+        var capture = options.CaptureToolFolder != null;
+        return new(new XElement("Configuration",
+            new XElement("Networking", options.Network ? "Enable" : "Disable"),
+            // In a capture the user sets up the app himself: pasting a server name or license must work.
+            new XElement("ClipboardRedirection", capture ? "Enable" : "Disable"),
+            new XElement("PrinterRedirection", "Disable"),
+            new XElement("AudioInput", "Disable"),
+            new XElement("VideoInput", "Disable"),
+            new XElement("VGpu", "Disable"),
+            new XElement("MappedFolders", maps.Select(m => new XElement("MappedFolder",
+                new XElement("HostFolder", m.Host), new XElement("SandboxFolder", m.Guest), new XElement("ReadOnly", m.ReadOnly ? "true" : "false")))),
+            new XElement("LogonCommand", new XElement("Command",
+                $@"powershell.exe -NoProfile -ExecutionPolicy Bypass{(capture ? " -WindowStyle Hidden" : "")} -File {InputFolder}\agent.ps1"))));
+    }
+
+    private static bool IsLocal(string path)
+    {
+        if (!OperatingSystem.IsWindows()) return true;
+        if (path.StartsWith(@"\\", StringComparison.Ordinal) || Path.GetPathRoot(path) is not { Length: > 0 } drive) return false;
+        return new DriveInfo(drive).DriveType == DriveType.Fixed;
+    }
+
+    /// <summary>Only one Windows Sandbox can be open at a time.</summary>
+    public static bool IsRunning() => ProcessNames.Any(name =>
+    {
+        var found = Process.GetProcessesByName(name);
+        foreach (var process in found) process.Dispose();
+        return found.Length > 0;
+    });
+
+    public async Task StartAsync(CancellationToken ct)
+    {
+        if (!WindowsSandboxPrerequisite.IsAvailable) throw new InvalidOperationException("Windows Sandbox is not installed. Install it on the Prerequisites page.");
+        if (IsRunning()) throw new InvalidOperationException("Windows Sandbox is already open. Close it first: Windows can run only one at a time.");
+        using (var process = Process.Start(new ProcessStartInfo(WindowsSandboxPrerequisite.ProgramPath, $"\"{ConfigurationFile}\"") { UseShellExecute = false })
+            ?? throw new InvalidOperationException("Windows Sandbox could not be started."))
+        {
+            _started = true;
+            // Newer Windows versions hand over to another process, so only a failure says something.
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            var ready = Channel.WaitReadyAsync(TimeSpan.FromMinutes(5), linked.Token);
+            var ended = process.WaitForExitAsync(linked.Token);
+            try
+            {
+                if (await Task.WhenAny(ready, ended).ConfigureAwait(false) == ended && ended.IsCompletedSuccessfully && process.ExitCode != 0)
+                    throw new InvalidOperationException($"Windows Sandbox could not start (0x{process.ExitCode:X8}). Open it once from the Start menu to see the message of Windows.");
+                await ready.ConfigureAwait(false);
+            }
+            finally { linked.Cancel(); }
+        }
+    }
+
+    /// <summary>Asks the Sandbox to shut down. Windows then throws away everything in it.</summary>
+    public void RequestClose()
+    {
+        try { File.WriteAllText(Path.Combine(_folder, "input", "close"), ""); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+    }
+
+    public async Task<bool> CloseAsync(TimeSpan limit)
+    {
+        if (!_started) return true;
+        RequestClose();
+        var clock = Stopwatch.StartNew();
+        while (IsRunning())
+        {
+            if (clock.Elapsed > limit) return false;
+            await Task.Delay(500).ConfigureAwait(false);
+        }
+        return true;
+    }
+
+    private static void RemoveOld(string sessions)
+    {
+        try
+        {
+            if (!Directory.Exists(sessions)) return;
+            foreach (var old in Directory.GetDirectories(sessions)) SourceCopy.RemoveStaging(old);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+    }
+
+    /// <summary>Closes the Sandbox when it is still open. The folder goes now, or with the next session.</summary>
+    public void Dispose()
+    {
+        if (_started && IsRunning()) RequestClose();
+        else SourceCopy.RemoveStaging(_folder);
+    }
+}

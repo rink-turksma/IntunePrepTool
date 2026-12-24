@@ -30,6 +30,12 @@ public enum PrerequisiteState
     /// <summary>Installed, but the latest version could not be determined (offline, or no version info).</summary>
     Installed,
 
+    /// <summary>Installed, but Windows must restart before it can be used.</summary>
+    RestartRequired,
+
+    /// <summary>This device does not meet the requirements; Detail holds the reason.</summary>
+    NotSupported,
+
     /// <summary>The check itself failed.</summary>
     Error
 }

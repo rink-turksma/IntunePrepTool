@@ -58,7 +58,7 @@ internal sealed class PrerequisitesView : AppView
 
         AddSection(PrerequisiteLevel.Required, "Required", "Needed to create .intunewin files and upload them to Intune.");
         AddSection(PrerequisiteLevel.Recommended, "Recommended", "Used by common features: adding tenants, Winget and testing scripts.");
-        AddSection(PrerequisiteLevel.Optional, "Optional", "Only needed for specific tools. Install them when you need them.");
+        AddSection(PrerequisiteLevel.Optional, "Optional", "Only needed for specific tools, or to test in a clean Windows. Install them when you need them.");
 
         BuildActivityCard();
         _page.Add(_activity);
@@ -232,6 +232,8 @@ internal sealed class PrerequisitesView : AppView
 
         if (result.Cancelled)
             _result.Show(StatusKind.Warning, "Installation cancelled.", "Administrator approval was declined or the installation was stopped. Nothing else was changed.");
+        else if (result.Success && ids.Any(id => _service.GetStatus(id).State == PrerequisiteState.RestartRequired))
+            _result.Show(StatusKind.Warning, "Restart Windows to finish.", "Save your work first. Windows Sandbox is ready to use after the restart.");
         else if (result.Success)
             _result.Show(StatusKind.Success, "Done.", "Everything you selected is installed and up to date.");
         else
@@ -418,6 +420,7 @@ internal sealed class PrerequisiteRow : Panel
         PrerequisiteState.Checking => StatusKind.Busy,
         PrerequisiteState.UpToDate or PrerequisiteState.Installed => StatusKind.Success,
         PrerequisiteState.UpdateAvailable => StatusKind.Update,
+        PrerequisiteState.RestartRequired => StatusKind.Warning,
         PrerequisiteState.Missing => _info.Level switch
         {
             PrerequisiteLevel.Required => StatusKind.Danger,
@@ -508,6 +511,8 @@ internal sealed class PrerequisiteRow : Panel
             PrerequisiteState.UpToDate => ("Up to date", Theme.Success, Theme.SuccessSubtle),
             PrerequisiteState.Installed => ("Installed", Theme.Success, Theme.SuccessSubtle),
             PrerequisiteState.UpdateAvailable => ("Update available", Theme.Accent, Theme.AccentSubtle),
+            PrerequisiteState.RestartRequired => ("Restart needed", Theme.Warning, Theme.WarningSubtle),
+            PrerequisiteState.NotSupported => ("Not available", Theme.TextSecondary, Theme.NeutralSubtle),
             PrerequisiteState.Missing => _info.Level == PrerequisiteLevel.Required
                 ? ("Missing", Theme.Danger, Theme.DangerSubtle)
                 : ("Not installed", Theme.TextSecondary, Theme.NeutralSubtle),

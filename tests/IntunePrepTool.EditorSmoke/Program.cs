@@ -7,7 +7,7 @@ using IntunePrepTool.Core.Upload;
 using IntunePrepTool.Core.Persistence;
 using IntunePrepTool.Core.Wizard;
 
-internal static class Program
+internal static partial class Program
 {
     // Optional read-only check on a Windows machine with Calculator installed.
     private static async Task CheckCalculatorDetectionAsync()
@@ -173,6 +173,25 @@ internal static class Program
     [STAThread]
     private static void Main(string[] args)
     {
+        if (args is ["--sandbox-exe"])
+        {
+            try
+            {
+                ApplicationConfiguration.Initialize();
+                CheckSandboxExe();
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine(ex.GetBaseException().Message);
+                Environment.ExitCode = 1;
+            }
+            return;
+        }
+        if (args is ["--prepare-system-probe", var msi, var probeFolder])
+        {
+            PrepareSystemProbe(msi, probeFolder);
+            return;
+        }
         if (args is ["--large-archive"])
         {
             LargeArchiveProbe.Run(Environment.GetEnvironmentVariable("IPT_CONTENT_TOOL")
@@ -801,6 +820,37 @@ internal static class Program
         if (!Descendants(grid).OfType<CheckBox>().Any(b => b.Checked && b.AccessibleName?.Contains("#2") == true))
             throw new InvalidOperationException("Wizard lost the selection on the previous page.");
         Console.WriteLine("Repeated wizard variant and selection across five apps OK.");
+    }
+
+    // Generate the same source as the editor. Nothing is installed by this process.
+    private static void PrepareSystemProbe(string path, string folder)
+    {
+        var type = Assembly.Load("IntunePrepTool").GetType("IntunePrepTool.App.Views.Editors.MsiMetadata", true)!;
+        var metadata = type.GetMethod("Read")!.Invoke(null, [Path.GetFullPath(path)])!;
+        string Property(string name) => (string)type.GetProperty(name)!.GetValue(metadata)!;
+        if (Property("Name") != "IntunePrepTool Preview") throw new InvalidDataException("Expected a preview MSI.");
+        var project = new PackageProject { Name = "Probe", Version = Property("Version"), CustomerName = "Sandbox",
+            Publisher = Property("Manufacturer"), ContextMode = PackageContextMode.System, ArchitectureMode = ArchitectureMode.X64 };
+        var target = project.Targets.Single();
+        var msi = (MsiComponent)project.AddComponent(ComponentKind.Msi, target);
+        msi.MsiPath = Path.GetFullPath(path);
+        msi.ProductCode = Property("Code");
+        msi.ProductVersion = project.Version;
+        msi.DetectProductVersion = true;
+        var source = Directory.CreateDirectory(Path.Combine(folder, "inputs")).FullName;
+        File.WriteAllText(Path.Combine(source, "probe.ini"), "original");
+        project.SetSourceFolder(target, source);
+        var files = (FileFolderComponent)project.AddComponent(ComponentKind.FileFolder, target);
+        files.Items.Add(new() { SourcePath = "probe.ini", DestinationPath = @"%ProgramData%\IptProbe\probe.ini",
+            Overwrite = true, RemoveOnUninstall = true, Detection = DetectionRule.Content });
+        var registry = (RegistryComponent)project.AddComponent(ComponentKind.Registry, target);
+        const string key = @"SOFTWARE\Intune_Sandbox\Settings";
+        registry.Entries.Add(new() { KeyPath = key, ValueName = "Mode", Value = "test" });
+        registry.Entries.Add(new() { KeyPath = key, ValueName = "Mode", Action = RegistryAction.RemoveValue, OnUninstall = true });
+        registry.Entries.Add(new() { KeyPath = key, Action = RegistryAction.RemoveKey, OnUninstall = true });
+        var generated = new ScriptGenerator().Generate(project, project.GetWin32Apps().Single(), folder);
+        File.WriteAllText(Path.Combine(folder, "source.txt"), generated.SourceFolder);
+        File.WriteAllText(Path.Combine(folder, "version.txt"), project.Version);
     }
 
     private static void CheckRealBuild(string tool)

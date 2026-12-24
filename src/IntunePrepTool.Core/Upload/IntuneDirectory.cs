@@ -89,12 +89,7 @@ public sealed class IntuneDirectory(HttpClient http, string accessToken)
                 ["mobileAppAssignments"] = new JsonArray(assignments.Select(a => (JsonNode)Body(a)).ToArray())
             }, ct).ConfigureAwait(false);
 
-            var actual = await _graph.GetAsync($"deviceAppManagement/mobileApps/{appId}/assignments", ct).ConfigureAwait(false);
-            var present = (actual["value"]?.AsArray() ?? []).OfType<JsonObject>().Select(Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            var lines = assignments.Select(a => (present.Contains(Key(a)) ? "OK      " : "MISSING ") + a.Description).ToList();
-            var ok = assignments.All(a => present.Contains(Key(a)));
-            foreach (var line in lines) progress?.Report(line);
-            return new StepResult(ok, lines, ok ? null : "Intune did not keep every assignment.");
+            return await VerifyAssignmentsAsync(appId, assignments, progress, ct).ConfigureAwait(false);
         }
         catch (GraphException ex)
         {
@@ -102,6 +97,69 @@ public sealed class IntuneDirectory(HttpClient http, string accessToken)
             var hint = ex.Status == System.Net.HttpStatusCode.Forbidden ? " Use Tenants → Update permissions." : string.Empty;
             return new StepResult(false, assignments.Select(a => "FAILED  " + a.Description).ToList(), ex.Message + hint);
         }
+    }
+
+    /// <summary>Read-only verification. Compare only after every page has been received.</summary>
+    public async Task<StepResult> VerifyAssignmentsAsync(string appId, IReadOnlyList<AppAssignment> assignments,
+        IProgress<string>? progress, CancellationToken ct)
+    {
+        StepResult Incomplete(string reason)
+        {
+            var line = "INCOMPLETE  " + reason;
+            progress?.Report(line);
+            return new StepResult(false, [line], "Could not verify the full assignment list. Check Intune before retrying.");
+        }
+
+        try
+        {
+            var endpoint = $"{GraphApi.BetaUrl}deviceAppManagement/mobileApps/{Uri.EscapeDataString(appId)}/assignments";
+            var next = endpoint;
+            var visited = new HashSet<string>(StringComparer.Ordinal);
+            var remaining = new List<JsonObject>();
+            while (true)
+            {
+                ct.ThrowIfCancellationRequested();
+                if (!visited.Add(next)) return Incomplete("Intune repeated an assignment page.");
+                var page = await _graph.GetAsync(next, ct).ConfigureAwait(false);
+                if (page["value"] is not JsonArray rows) return Incomplete("Missing assignment list.");
+                foreach (var row in rows)
+                {
+                    if (row is not JsonObject item || item["target"] is not JsonObject || item["intent"] is null)
+                        return Incomplete("Invalid assignment in the response.");
+                    remaining.Add(item);
+                }
+                if (page["@odata.nextLink"] is not { } link) break;
+                // Only pass the bearer token to this app's assignment endpoint. Keep the opaque query intact.
+                if (link is not JsonValue value || !value.TryGetValue<string>(out var url) ||
+                    !url.StartsWith(endpoint + "?", StringComparison.OrdinalIgnoreCase) || url.Contains('#'))
+                    return Incomplete("Invalid link to the next assignment page.");
+                next = url;
+            }
+            var lines = new List<string>();
+            var ok = true;
+            foreach (var assignment in assignments)
+            {
+                var expected = Key(assignment);
+                var index = remaining.FindIndex(row => string.Equals(Key(row), expected, StringComparison.OrdinalIgnoreCase));
+                if (index >= 0) remaining.RemoveAt(index);
+                else ok = false;
+                lines.Add((index >= 0 ? "OK      " : "MISSING ") + assignment.Description);
+            }
+            foreach (var extra in remaining)
+            {
+                ok = false;
+                lines.Add($"UNEXPECTED  {extra["intent"]} · {extra["target"]?["@odata.type"]} {extra["target"]?["groupId"]}".TrimEnd());
+            }
+            foreach (var line in lines) progress?.Report(line);
+            return new StepResult(ok, lines, ok ? null : "The assignments returned by Intune do not match the requested list.");
+        }
+        catch (GraphException ex)
+        {
+            return Incomplete($"Intune returned HTTP {(int)ex.Status} while reading assignments.");
+        }
+        catch (HttpRequestException) { return Incomplete("Network error while reading assignments."); }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return Incomplete("Assignment verification timed out."); }
+        catch (System.Text.Json.JsonException) { return Incomplete("Invalid JSON in the assignment response."); }
     }
 
     internal static JsonObject Body(AppAssignment assignment)
@@ -148,14 +206,16 @@ public sealed class IntuneDirectory(HttpClient http, string accessToken)
         };
     }
 
-    /// <summary>Identity of an assignment for the read-back check: target type, group and filter.</summary>
-    private static string Key(AppAssignment assignment) => Key((JsonObject)Body(assignment)["target"]!.DeepClone());
+    /// <summary>The same target can also receive a different intent or an inverted filter.</summary>
+    private static string Key(AppAssignment assignment) => Key(Body(assignment));
 
-    private static string Key(JsonObject assignmentOrTarget)
+    private static string Key(JsonObject assignment)
     {
-        var target = assignmentOrTarget["target"] as JsonObject ?? assignmentOrTarget;
+        if (assignment["target"] is not JsonObject target) return string.Empty;
         var type = target["@odata.type"]?.GetValue<string>() ?? string.Empty;
         var filter = target["deviceAndAppManagementAssignmentFilterId"]?.GetValue<string>();
-        return $"{type}|{target["groupId"]?.GetValue<string>()}|{(string.IsNullOrEmpty(filter) || filter == Guid.Empty.ToString() ? null : filter)}";
+        if (filter == Guid.Empty.ToString()) filter = null;
+        var mode = string.IsNullOrEmpty(filter) ? null : target["deviceAndAppManagementAssignmentFilterType"]?.GetValue<string>();
+        return $"{assignment["intent"]}|{type}|{target["groupId"]}|{filter}|{mode}";
     }
 }

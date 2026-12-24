@@ -18,6 +18,26 @@ public sealed class FileFolderTests : IDisposable
 
     private GeneratedApp Build() => new ScriptGenerator().Generate(_project, _project.GetWin32Apps().Single(), _root);
 
+    // Keep checking the System scripts, but run their version registration under TestCustomer in HKCU.
+    // The Sandbox test exercises the unmodified HKLM variant as SYSTEM.
+    private GeneratedApp BuildForLocalTest(bool hasReceipts = true)
+    {
+        var app = Build();
+        foreach (var path in new[] { app.InstallScript, app.UninstallScript, app.DetectionScript })
+        {
+            var script = File.ReadAllText(path);
+            Assert.Contains("OpenBaseKey('LocalMachine'", script);
+            Assert.Contains(@"SOFTWARE\Intune_" + _project.CustomerName + @"\Files", script);
+            if (hasReceipts && path != app.DetectionScript)
+                Assert.Contains("Join-Path $env:ProgramData", script);
+            var isolated = script.Replace("OpenBaseKey('LocalMachine'", "OpenBaseKey('CurrentUser'")
+                .Replace("$env:ProgramData", "$PSScriptRoot");
+            Assert.DoesNotContain("LocalMachine", isolated);
+            File.WriteAllText(path, isolated, System.Text.Encoding.UTF8);
+        }
+        return app;
+    }
+
     [Fact]
     public async Task Install_and_uninstall_copy_a_tree_and_preserve_unrelated_files()
     {
@@ -35,7 +55,7 @@ public sealed class FileFolderTests : IDisposable
         files.Items.Add(new() { SourcePath = source, DestinationPath = dest });
         files.Items.Add(new() { Action = FileFolderAction.Remove, OnUninstall = true, DestinationPath = copied });
         files.Items.Add(new() { Action = FileFolderAction.Remove, OnUninstall = true, DestinationPath = Path.Combine(dest, "empty") });
-        var app = Build();
+        var app = BuildForLocalTest(hasReceipts: false);
         async Task Run(string script, int expected)
         {
             var result = await new PackageTestRunner(script).RunAsync(false);
@@ -75,14 +95,8 @@ public sealed class FileFolderTests : IDisposable
             DestinationPath = existing, Overwrite = true, RemoveOnUninstall = true });
         var saved = PackageProjectSerializer.Deserialize(PackageProjectSerializer.Serialize(_project));
         Assert.Equal(files.Items[0].Id, ((FileFolderComponent)saved.Components[0]).Items[0].Id);
-        var app = Build();
+        var app = BuildForLocalTest();
         Assert.Single(app.UninstallSteps);
-        foreach (var path in new[] { app.InstallScript, app.UninstallScript })
-        {
-            var script = File.ReadAllText(path);
-            Assert.Contains("Join-Path $env:ProgramData", script);
-            File.WriteAllText(path, script.Replace("$env:ProgramData", "$PSScriptRoot"), System.Text.Encoding.UTF8);
-        }
         async Task Run(string path)
         {
             var result = await new PackageTestRunner(path).RunAsync(false);
@@ -117,9 +131,7 @@ public sealed class FileFolderTests : IDisposable
         var conflict = Directory.CreateDirectory(Path.Combine(target, "z.ini")).FullName;
         files.Items.Add(new() { SourcePath = PackageSources.Import(_project, files.Target, source),
             DestinationPath = target, RemoveOnUninstall = true });
-        var app = Build();
-        foreach (var path in new[] { app.InstallScript, app.UninstallScript })
-            File.WriteAllText(path, File.ReadAllText(path).Replace("$env:ProgramData", "$PSScriptRoot"), System.Text.Encoding.UTF8);
+        var app = BuildForLocalTest();
         var first = await new PackageTestRunner(app.InstallScript).RunAsync(false);
         Assert.NotEqual(0, first.ExitCode);
         var copied = Path.Combine(target, "a.ini");
@@ -149,10 +161,9 @@ public sealed class FileFolderTests : IDisposable
         var target = Path.Combine(_root, "parent");
         foreach (var folder in new[] { target, Path.Combine(target, "child") })
             files.Items.Add(new() { Action = FileFolderAction.CreateFolder, DestinationPath = folder, RemoveOnUninstall = true });
-        var app = Build();
+        var app = BuildForLocalTest();
         foreach (var path in new[] { app.InstallScript, app.UninstallScript })
         {
-            File.WriteAllText(path, File.ReadAllText(path).Replace("$env:ProgramData", "$PSScriptRoot"), System.Text.Encoding.UTF8);
             var result = await new PackageTestRunner(path).RunAsync(false);
             Assert.True(result.ExitCode == 0, result.Output);
             Assert.Equal(path == app.InstallScript, Directory.Exists(target));
@@ -199,9 +210,7 @@ public sealed class FileFolderTests : IDisposable
         var target = Path.Combine(_root, "bulk-target");
         files.Items.Add(new() { SourcePath = PackageSources.Import(_project, files.Target, input),
             DestinationPath = target, RemoveOnUninstall = true });
-        var app = Build();
-        foreach (var path in new[] { app.InstallScript, app.UninstallScript })
-            File.WriteAllText(path, File.ReadAllText(path).Replace("$env:ProgramData", "$PSScriptRoot"), System.Text.Encoding.UTF8);
+        var app = BuildForLocalTest();
         async Task Run(string path, int expected = 0)
         {
             var result = await new PackageTestRunner(path).RunAsync(false);

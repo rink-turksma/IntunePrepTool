@@ -371,5 +371,6 @@ public static class PrerequisiteCatalog
         new ChocolateyPrerequisite(),
         new OrcaPrerequisite(),
         new LibWebpPrerequisite(),
+        new WindowsSandboxPrerequisite(),
     ];
 }

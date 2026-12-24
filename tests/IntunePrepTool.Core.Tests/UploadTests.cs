@@ -29,6 +29,9 @@ internal sealed class FakeIntune : HttpMessageHandler
     private bool _renewed;
     public bool FailRelationships { get; init; }
     public bool DropRelationships { get; init; }
+    public Action<JsonObject>? ChangeAssignment { get; init; }
+    public bool AddAllDevices { get; init; }
+    public Func<Uri, HttpResponseMessage>? AssignmentPage { get; init; }
     private readonly Dictionary<string, JsonArray> _relationships = [];
     private readonly Dictionary<string, JsonArray> _assignments = [];
     public bool DropFilterOnAssign { get; init; }
@@ -112,8 +115,12 @@ internal sealed class FakeIntune : HttpMessageHandler
             var list = JsonNode.Parse(body)!["mobileAppAssignments"]!.AsArray();
             if (DropFilterOnAssign)
                 foreach (var item in list) item!["target"]!.AsObject().Remove("deviceAndAppManagementAssignmentFilterId");
+            foreach (var item in list.OfType<JsonObject>()) ChangeAssignment?.Invoke(item);
+            if (AddAllDevices) list.Add(IntuneDirectory.Body(new AppAssignment { Target = AssignmentTargetKind.AllDevices }));
             _assignments[id] = JsonNode.Parse(list.ToJsonString())!.AsArray();
         }
+        else if (request.Method == HttpMethod.Get && AssignmentPage is not null && request.RequestUri.AbsolutePath.EndsWith("/assignments", StringComparison.Ordinal))
+            return AssignmentPage(request.RequestUri);
         else if (request.Method == HttpMethod.Get && path.EndsWith("/assignments", StringComparison.Ordinal))
         {
             var id = path.Split('/')[2];
@@ -637,8 +644,105 @@ public sealed class AssignmentTests : IDisposable
             .UploadAsync(project, plan, null, new Dictionary<AppTarget, string>(), null, CancellationToken.None);
         var assignments = Assert.Single(result).Assignments!;
         Assert.Equal(expected, assignments.Success);
-        Assert.Equal(2, assignments.Lines.Count);
+        Assert.Equal(dropFilter ? 3 : 2, assignments.Lines.Count);
         Assert.Contains(fake.Requests, r => r.Url.EndsWith("/assign", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Readback_rejects_wrong_intent_or_reversed_filter(bool changeIntent)
+    {
+        var fake = new FakeIntune
+        {
+            ChangeAssignment = row =>
+            {
+                if (changeIntent) row["intent"] = "uninstall";
+                else row["target"]!["deviceAndAppManagementAssignmentFilterType"] = "exclude";
+            }
+        };
+        using var http = new HttpClient(fake);
+        var assignment = changeIntent ? new AppAssignment { Target = AssignmentTargetKind.AllDevices } : DeviceGroup();
+        var result = await new IntuneDirectory(http, "token").AssignAsync("test", [assignment], null, CancellationToken.None);
+        Assert.False(result.Success);
+    }
+
+    [Fact]
+    public async Task Readback_flags_unexpected_all_devices_even_when_the_requested_group_is_present()
+    {
+        using var http = new HttpClient(new FakeIntune { AddAllDevices = true });
+        var result = await new IntuneDirectory(http, "token").AssignAsync("test", [DeviceGroup()], null, CancellationToken.None);
+        Assert.False(result.Success);
+        Assert.Contains(result.Lines, s => s.StartsWith("UNEXPECTED") && s.Contains("allDevicesAssignmentTarget"));
+    }
+
+    private const string NextAssignments = "https://graph.microsoft.com/beta/deviceAppManagement/mobileApps/test/assignments?$skiptoken=A%2BB%3D";
+
+    private static HttpResponseMessage Page(string? next, params AppAssignment[] assignments)
+    {
+        var data = new JsonObject
+        {
+            ["value"] = new JsonArray(assignments.Select(a => (JsonNode)IntuneDirectory.Body(a)).ToArray()),
+            ["@odata.nextLink"] = next
+        };
+        return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(data.ToJsonString()) };
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Assignments_are_compared_across_pages_without_resubmitting(bool expectAllDevices)
+    {
+        var all = new AppAssignment { Target = AssignmentTargetKind.AllDevices };
+        var fake = new FakeIntune
+        {
+            AssignmentPage = uri => uri.OriginalString == NextAssignments ? Page(null, all) : Page(NextAssignments, DeviceGroup())
+        };
+        using var http = new HttpClient(fake);
+        var result = await new IntuneDirectory(http, "token").AssignAsync("test",
+            expectAllDevices ? [all, DeviceGroup()] : [DeviceGroup()], null, CancellationToken.None);
+        Assert.Equal(expectAllDevices, result.Success);
+        Assert.Equal(2, result.Lines.Count);
+        if (!expectAllDevices) Assert.Contains(result.Lines, s => s.StartsWith("UNEXPECTED"));
+        Assert.Single(fake.Requests, r => r.Method == HttpMethod.Post);
+        Assert.Equal(2, fake.Requests.Count(r => r.Method == HttpMethod.Get));
+    }
+
+    [Theory]
+    [InlineData("https://example.org/assignments?$skiptoken=x", 1)]
+    [InlineData("https://graph.microsoft.com/beta/deviceAppManagement/mobileApps/other/assignments?$skiptoken=x", 1)]
+    [InlineData(NextAssignments, 2)]
+    public async Task Assignment_verification_stops_on_foreign_or_repeated_links(string link, int requests)
+    {
+        var fake = new FakeIntune { AssignmentPage = _ => Page(link) };
+        using var http = new HttpClient(fake);
+        var result = await new IntuneDirectory(http, "token").VerifyAssignmentsAsync("test", [DeviceGroup()], null, CancellationToken.None);
+        Assert.False(result.Success);
+        Assert.StartsWith("INCOMPLETE", Assert.Single(result.Lines));
+        Assert.Equal(requests, fake.Requests.Count);
+        Assert.All(fake.Requests, r => Assert.Equal(HttpMethod.Get, r.Method));
+    }
+
+    [Theory]
+    [InlineData("forbidden")]
+    [InlineData("network")]
+    [InlineData("invalid")]
+    public async Task Incomplete_assignment_page_does_not_claim_missing_targets(string error)
+    {
+        var fake = new FakeIntune
+        {
+            AssignmentPage = uri => uri.Query.Length == 0 ? Page(NextAssignments) : error switch
+            {
+                "forbidden" => new HttpResponseMessage(HttpStatusCode.Forbidden),
+                "network" => throw new HttpRequestException(),
+                _ => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("""{"value":[null]}""") }
+            }
+        };
+        using var http = new HttpClient(fake);
+        var result = await new IntuneDirectory(http, "token").AssignAsync("test", [DeviceGroup()], null, CancellationToken.None);
+        Assert.False(result.Success);
+        Assert.StartsWith("INCOMPLETE", Assert.Single(result.Lines));
+        Assert.Single(fake.Requests, r => r.Method == HttpMethod.Post);
     }
 
     [Fact]
