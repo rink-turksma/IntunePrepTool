@@ -40,6 +40,7 @@ internal enum AppCommandId
     SearchChocolatey,
     FindUninstallStrings,
     CaptureRegistry,
+    CaptureInSandbox,
     OpenMsiWithOrca,
     WingetRemediation,
 

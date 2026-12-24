@@ -2,6 +2,7 @@ using IntunePrepTool.App.UI;
 using IntunePrepTool.App.Wizard;
 using IntunePrepTool.App.Views;
 using IntunePrepTool.Core.Building;
+using IntunePrepTool.Core.Sandbox;
 using IntunePrepTool.Core.Documentation;
 using IntunePrepTool.Core.Packaging;
 using IntunePrepTool.Core.Packaging.Components;
@@ -388,7 +389,7 @@ internal sealed class PackageController(IShell shell)
         {
             var result = await GenerateAppAsync(project, uninstall, single);
             if (result is null) return;
-            using var dialog = new PackageTestForm(result, uninstall, single != null);
+            using var dialog = new PackageTestForm(result, uninstall, single != null, shell.Services.Settings);
             ExeComponent? updated = null;
             dialog.UninstallFound += (exe, suggestion) =>
             {
@@ -397,6 +398,11 @@ internal sealed class PackageController(IShell shell)
                 updated = exe;
             };
             dialog.ShowDialog(shell.Window);
+            if (dialog.OpenPrerequisites)
+            {
+                shell.Commands.Execute(Commands.AppCommandId.Prerequisites);
+                return;
+            }
             if (updated != null)
             {
                 UninstallUpdated?.Invoke(updated);
@@ -408,6 +414,108 @@ internal sealed class PackageController(IShell shell)
         {
             MessageBox.Show(shell.Window, ex.Message, uninstall ? "Test uninstall" : "Test install",
                 MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+    }
+
+    /// <summary>
+    /// Installs the package in Windows Sandbox, lets the user set up the app there and adds the chosen registry values
+    /// and files: those of the computer to the System app, those of the user to the User app.
+    /// </summary>
+    public async void CaptureInSandbox(Action<PackageComponent> show)
+    {
+        const string caption = "Capture in Windows Sandbox";
+        var project = Session.Project;
+        if (project is null) return;
+        try
+        {
+            if (!Core.Prerequisites.WindowsSandboxPrerequisite.IsAvailable)
+            {
+                var open = new TaskDialogButton("Open Prerequisites");
+                if (TaskDialog.ShowDialog(shell.Window, new TaskDialogPage
+                {
+                    Caption = caption, Heading = "Windows Sandbox is not installed",
+                    Text = "It is free and part of Windows Pro, Enterprise and Education. The Prerequisites page checks this PC and installs it.",
+                    Icon = TaskDialogIcon.Information, Buttons = { open, TaskDialogButton.Cancel }
+                }) == open) shell.Commands.Execute(Commands.AppCommandId.Prerequisites);
+                return;
+            }
+            var apps = ChooseApps(project, caption, allowAll: true);
+            if (apps is null) return;
+            foreach (var app in apps) Validate(project, app, installTest: true);
+            if (project.FilePath is null && !SaveAs()) return;
+
+            var root = BuildRoot(project) + "-capture";
+            var generator = CreateGenerator(project);
+            var generated = new List<GeneratedApp>();
+            using (var form = new ProgressForm(caption, $"Preparing {string.Join(" and ", apps.Select(a => a.DisplayName).Distinct())}", async (progress, ct) =>
+            {
+                foreach (var app in apps)
+                    generated.Add(await Task.Run(() => generator.Generate(project, app, root, app.Components.Any(c => c is ExeComponent), ct, progress), ct));
+                return "Scripts generated.";
+            }))
+            {
+                await shell.RunBuildAsync(form);
+                if (!form.Succeeded) { shell.SetStatus(form.ResultText ?? "Capture stopped."); return; }
+            }
+
+            AppTarget? Target(InstallContext context) => apps.Select(a => a.Target).Concat(project.Targets)
+                .Where(t => t.Context == context).Select(t => (AppTarget?)t).FirstOrDefault();
+            var view = Target(InstallContext.System)?.Architecture ?? PackageArchitecture.X64;
+            using var capture = new CaptureInSandboxForm(generated, shell.Services.Settings, view);
+            if (capture.ShowDialog(shell.Window) != DialogResult.OK || capture.Result is not { } result || capture.Session is not { } sandbox)
+            {
+                shell.SetStatus("Capture ended. Nothing was added.");
+                return;
+            }
+
+            PackageComponent? selected = null;
+            var added = 0;
+            foreach (var (user, registry, files) in new[] { (false, result.MachineRegistry, result.MachineFiles), (true, result.UserRegistry, result.UserFiles) })
+            {
+                var count = registry.Count + files.Count;
+                if (count == 0) continue;
+                var context = user ? InstallContext.User : InstallContext.System;
+                if (Target(context) is not { } target)
+                {
+                    var add = new TaskDialogButton($"Add a {context} app");
+                    if (TaskDialog.ShowDialog(shell.Window, new TaskDialogPage
+                    {
+                        Caption = caption, Heading = user ? $"{count:N0} changes are settings of the user" : $"{count:N0} changes are settings of the computer",
+                        Text = user ? "A System app can't write to the profile of a user. IntunePrepTool can add a User app to this package that installs after the System app and applies these settings."
+                            : "A User app can't write settings of the computer. IntunePrepTool can add a System app to this package for them.",
+                        Icon = TaskDialogIcon.Information, Buttons = { add, new TaskDialogButton("Skip these changes") }, DefaultButton = add
+                    }) != add) continue;
+                    target = project.AddApp(new AppTarget(context, view)).Target;
+                }
+                if (files.Any(f => f.Action == FileFolderAction.Copy))
+                {
+                    var source = project.SourceFolderFor(target) ?? PackageSources.DefaultFolder(project, target);
+                    WaitForm.Run(shell.Window, "Adding the captured files to the package…", ct => SandboxCapture.ImportFiles(sandbox.ResultFolder, user, files, source, ct));
+                    project.SetSourceFolder(target, source);
+                }
+                if (files.Count > 0)
+                {
+                    var component = (FileFolderComponent)project.AddComponent(ComponentKind.FileFolder, target);
+                    component.Items.AddRange(files);
+                    selected = component;
+                }
+                if (registry.Count > 0)
+                {
+                    var component = (RegistryComponent)project.AddComponent(ComponentKind.Registry, target);
+                    component.Entries.AddRange(registry);
+                    selected = component;
+                }
+                added += count;
+            }
+            if (selected is null) { shell.SetStatus("Capture ended. Nothing was added."); return; }
+            project.MarkDirty();
+            show(selected);
+            shell.SetStatus($"Added {added:N0} captured changes. Review them and save the package.");
+        }
+        catch (OperationCanceledException) { shell.SetStatus("Capture ended."); }
+        catch (Exception ex)
+        {
+            MessageBox.Show(shell.Window, ex.Message, caption, MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
     }
 

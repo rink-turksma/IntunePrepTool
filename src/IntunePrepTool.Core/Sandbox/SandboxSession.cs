@@ -43,7 +43,8 @@ public sealed class SandboxSession : IDisposable
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "IntunePrepTool", "Sandbox");
 
     private readonly string _folder;
-    private bool _started;
+    private bool _started, _disposed;
+    private DateTime _startedAt;
 
     public string ConfigurationFile { get; }
     public SandboxChannel Channel { get; }
@@ -54,7 +55,7 @@ public sealed class SandboxSession : IDisposable
         _folder = folder;
         ResultFolder = Path.Combine(folder, "result");
         ConfigurationFile = Path.Combine(folder, "IntunePrepTool.wsb");
-        Channel = new SandboxChannel(Path.Combine(folder, "input", "commands"), ResultFolder);
+        Channel = new SandboxChannel(Path.Combine(folder, "input", "commands"), ResultFolder) { IsOpen = IsRunning };
     }
 
     /// <summary>Writes the session folder. Nothing starts yet.</summary>
@@ -95,7 +96,7 @@ public sealed class SandboxSession : IDisposable
                 [.. options.Apps.Select(a => new SandboxJobApp(a.Name, a.Context.ToString()))]);
             File.WriteAllText(Path.Combine(input, "job.json"), JsonSerializer.Serialize(job));
             File.WriteAllText(Path.Combine(input, "agent.ps1"), AgentScript());
-            Configuration(maps, options).Save(session.ConfigurationFile);
+            File.WriteAllText(session.ConfigurationFile, Configuration(maps, options).ToString(), Encoding.UTF8);
             return session;
         }
         catch
@@ -119,9 +120,7 @@ public sealed class SandboxSession : IDisposable
             new XElement("Networking", options.Network ? "Enable" : "Disable"),
             // In a capture the user sets up the app himself: pasting a server name or license must work.
             new XElement("ClipboardRedirection", capture ? "Enable" : "Disable"),
-            new XElement("PrinterRedirection", "Disable"),
             new XElement("AudioInput", "Disable"),
-            new XElement("VideoInput", "Disable"),
             new XElement("VGpu", "Disable"),
             new XElement("MappedFolders", maps.Select(m => new XElement("MappedFolder",
                 new XElement("HostFolder", m.Host), new XElement("SandboxFolder", m.Guest), new XElement("ReadOnly", m.ReadOnly ? "true" : "false")))),
@@ -137,17 +136,21 @@ public sealed class SandboxSession : IDisposable
     }
 
     /// <summary>Only one Windows Sandbox can be open at a time.</summary>
-    public static bool IsRunning() => ProcessNames.Any(name =>
+    public static bool IsRunning() => ProcessNames.Any(Any);
+
+    private static bool Any(string name)
     {
         var found = Process.GetProcessesByName(name);
         foreach (var process in found) process.Dispose();
         return found.Length > 0;
-    });
+    }
 
     public async Task StartAsync(CancellationToken ct)
     {
         if (!WindowsSandboxPrerequisite.IsAvailable) throw new InvalidOperationException("Windows Sandbox is not installed. Install it on the Prerequisites page.");
+        await Closing.WaitAsync(ct).ConfigureAwait(false); // the previous test or capture
         if (IsRunning()) throw new InvalidOperationException("Windows Sandbox is already open. Close it first: Windows can run only one at a time.");
+        _startedAt = DateTime.Now;
         using (var process = Process.Start(new ProcessStartInfo(WindowsSandboxPrerequisite.ProgramPath, $"\"{ConfigurationFile}\"") { UseShellExecute = false })
             ?? throw new InvalidOperationException("Windows Sandbox could not be started."))
         {
@@ -173,19 +176,6 @@ public sealed class SandboxSession : IDisposable
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
     }
 
-    public async Task<bool> CloseAsync(TimeSpan limit)
-    {
-        if (!_started) return true;
-        RequestClose();
-        var clock = Stopwatch.StartNew();
-        while (IsRunning())
-        {
-            if (clock.Elapsed > limit) return false;
-            await Task.Delay(500).ConfigureAwait(false);
-        }
-        return true;
-    }
-
     private static void RemoveOld(string sessions)
     {
         try
@@ -196,10 +186,56 @@ public sealed class SandboxSession : IDisposable
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
     }
 
-    /// <summary>Closes the Sandbox when it is still open. The folder goes now, or with the next session.</summary>
+    /// <summary>
+    /// Closes the Sandbox when it is still open and removes the folder after that, or at the latest with the next session.
+    /// Returns at once; <see cref="Closing"/> ends when Windows is ready for a new Sandbox.
+    /// </summary>
     public void Dispose()
     {
-        if (_started && IsRunning()) RequestClose();
-        else SourceCopy.RemoveStaging(_folder);
+        if (_disposed) return;
+        _disposed = true;
+        if (!_started || !IsRunning())
+        {
+            SourceCopy.RemoveStaging(_folder);
+            return;
+        }
+        RequestClose();
+        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Closing = done.Task;
+        // A foreground thread: closing IntunePrepTool now must not leave the window of the Sandbox behind.
+        new Thread(() =>
+        {
+            try { FinishClosing(); }
+            finally { done.SetResult(); }
+        }) { Name = "Close Windows Sandbox" }.Start();
+    }
+
+    public static Task Closing { get; private set; } = Task.CompletedTask;
+
+    private void FinishClosing()
+    {
+        // The agent stops giving signs of life when it shuts Windows down.
+        string? beat = null;
+        for (int i = 0, same = 0; i < 60 && same < 8 && IsRunning(); i++)
+        {
+            Thread.Sleep(500);
+            var now = SandboxChannel.ReadText(Path.Combine(ResultFolder, SandboxChannel.AliveFile), 100);
+            same = now == beat ? same + 1 : 0;
+            beat = now;
+        }
+        // Stopped while the Sandbox was still starting: the agent sees the request as soon as it runs.
+        var limit = beat == null ? 240 : 60;
+        while (limit-- > 0 && Any("vmmemWindowsSandbox")) Thread.Sleep(500);
+        // The window stays open with a message that the connection was lost. It belongs to this session,
+        // because a session only starts when no other Sandbox is open.
+        foreach (var process in ProcessNames[..3].SelectMany(Process.GetProcessesByName))
+            using (process)
+                try
+                {
+                    if (process.StartTime >= _startedAt) { process.Kill(); process.WaitForExit(5000); }
+                }
+                catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException) { } // already gone
+        for (var i = 0; i < 20 && IsRunning(); i++) Thread.Sleep(500);
+        if (!IsRunning()) SourceCopy.RemoveStaging(_folder);
     }
 }

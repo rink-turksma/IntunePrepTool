@@ -213,8 +213,10 @@ internal sealed class MainForm : Form, IShell
         Commands.Handle(AppCommandId.CaptureRegistry, () =>
         {
             var project = session.Project;
-            using var capture = new RegistryCaptureForm(project) { RequestSave = _packages.Save };
-            if (capture.ShowDialog(this) != DialogResult.OK || project == null) return;
+            using var capture = new RegistryCaptureForm(project) { RequestSave = _packages.Save, OfferSandbox = true };
+            var answer = capture.ShowDialog(this);
+            if (capture.UseSandbox) { Commands.Execute(AppCommandId.CaptureInSandbox); return; }
+            if (answer != DialogResult.OK || project == null) return;
             PackageComponent? selected = null;
             if (capture.FileEntries.Count > 0)
             {
@@ -234,6 +236,11 @@ internal sealed class MainForm : Form, IShell
             _editorView?.Select(selected);
             SetStatus($"Added {capture.Entries.Count} registry and {capture.FileEntries.Count} file/folder actions. Review and save the package.");
         });
+        Commands.Handle(AppCommandId.CaptureInSandbox, () => _packages.CaptureInSandbox(component =>
+        {
+            ShowPackageEditor();
+            _editorView?.Select(component);
+        }), HasProject);
         Commands.Handle(AppCommandId.SearchWinget, () => SearchCatalog(Core.Packaging.CatalogSource.Winget));
         Commands.Handle(AppCommandId.SearchChocolatey, () => SearchCatalog(Core.Packaging.CatalogSource.Chocolatey));
         Commands.Handle(AppCommandId.DownloadFromWinget, () => DownloadFrom(CatalogSource.Winget));

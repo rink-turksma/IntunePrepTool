@@ -192,6 +192,12 @@ internal static partial class Program
             PrepareSystemProbe(msi, probeFolder);
             return;
         }
+        if (args is ["--sandbox-screens"])
+        {
+            ApplicationConfiguration.Initialize();
+            SandboxScreens.Check(Assembly.Load("IntunePrepTool"));
+            return;
+        }
         if (args is ["--large-archive"])
         {
             LargeArchiveProbe.Run(Environment.GetEnvironmentVariable("IPT_CONTENT_TOOL")
@@ -294,6 +300,7 @@ internal static partial class Program
         }
         Console.WriteLine("Embedded cancellation returns without a second click.");
         CheckWaitForm(app);
+        SandboxScreens.Check(app);
         var factory = app.GetType("IntunePrepTool.App.Views.Editors.ComponentEditorFactory", true)!;
         var filesProject = new PackageProject { Name = "Files" };
         var files = (FileFolderComponent)filesProject.AddComponent(ComponentKind.FileFolder, InstallContext.System);

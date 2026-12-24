@@ -61,8 +61,9 @@ internal sealed class HubView : AppView
     [
         new(AppCommandId.GenerateScripts, Icons.Code, "Generate scripts", "Create install, uninstall and detection scripts."),
         new(AppCommandId.OpenGeneratedSource, Icons.FolderOpen, "Open source", "Open the latest generated scripts and packaged files."),
-        new(AppCommandId.TestInstall, Icons.Play, "Test install", "Review install.ps1 and run a local test with live output."),
-        new(AppCommandId.TestUninstall, Icons.Refresh, "Test uninstall", "Review uninstall.ps1 and run a local test with live output."),
+        new(AppCommandId.TestInstall, Icons.Play, "Test install", "Test on this PC or in a clean Windows Sandbox, with live output."),
+        new(AppCommandId.TestUninstall, Icons.Refresh, "Test uninstall", "Test the uninstall on this PC or in a clean Windows Sandbox."),
+        new(AppCommandId.CaptureInSandbox, Icons.Computer, "Capture in Windows Sandbox", "The app installs by itself in a clean Windows. Set it up there and add your settings to the package."),
         new(AppCommandId.CreateIntunewin, Icons.Package, "Create .intunewin", "Package each Win32 app with the Win32 Content Prep Tool."),
         new(AppCommandId.OpenBuildOutput, Icons.FolderOpen, "Open output", "Open the latest successful .intunewin output."),
         new(AppCommandId.CreateDocumentation, Icons.Document, "Documentation", "Describe the package in a Word document, with your own template if you like."),

@@ -84,7 +84,13 @@ function Start-Step([string]$Name, [string]$File, [string]$Context) {
 }
 
 if ($job.Capture) {
-    Start-Process ($root + 'IptTool\IntunePrepTool.exe') -ArgumentList '--sandbox-capture'
+    # A local copy, started without the shell: no security question about a shared folder.
+    $tool = (New-Item -ItemType Directory -Path "$work\tool").FullName
+    Copy-Item ($root + 'IptTool\IntunePrepTool.exe') $tool
+    $start = New-Object System.Diagnostics.ProcessStartInfo("$tool\IntunePrepTool.exe", '--sandbox-capture')
+    $start.UseShellExecute = $false
+    $start.WorkingDirectory = $tool
+    [void][System.Diagnostics.Process]::Start($start)
 }
 else {
     $Host.UI.RawUI.WindowTitle = 'IntunePrepTool'

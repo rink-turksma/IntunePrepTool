@@ -26,12 +26,23 @@ public sealed class SandboxChannel(string commandFolder, string resultFolder)
 
     public string ResultFolder => resultFolder;
 
+    /// <summary>On the PC: whether the window of Windows Sandbox is open. A closed window is then noticed at once.</summary>
+    internal Func<bool>? IsOpen { get; init; }
+    private bool _wasOpen;
+    private int _checks, _closed;
+
     /// <summary>True after the first sign of life.</summary>
     public bool Seen => _beat != null;
 
     /// <summary>Notes a new sign of life. Throws when there was none for too long.</summary>
     public void CheckAlive()
     {
+        if (IsOpen != null && _checks++ % 4 == 0)
+        {
+            // Windows can start more than one process one after the other; a short gap is not the end.
+            if (IsOpen()) { _wasOpen = true; _closed = 0; }
+            else if (_wasOpen && Seen && ++_closed > 2) throw new SandboxClosedException("Windows Sandbox was closed.");
+        }
         var beat = ReadText(Path.Combine(resultFolder, AliveFile), 100);
         if (!string.IsNullOrEmpty(beat) && beat != _beat)
         {
@@ -80,7 +91,7 @@ public sealed class SandboxChannel(string commandFolder, string resultFolder)
     }
 
     /// <summary>Text written by the other side; null when it isn't there (yet). Links are never followed.</summary>
-    internal static string? ReadText(string path, int limit)
+    public static string? ReadText(string path, int limit)
     {
         try
         {

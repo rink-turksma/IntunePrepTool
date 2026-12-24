@@ -35,6 +35,12 @@ public sealed class AppSettings
     /// <summary>Word template for the package documentation (null = the standard template).</summary>
     public string? DocumentTemplate { get; set; }
 
+    /// <summary>The last choice in the test window: Windows Sandbox instead of this PC.</summary>
+    public bool TestInSandbox { get; set; }
+
+    /// <summary>Internet in Windows Sandbox.</summary>
+    public bool SandboxNetwork { get; set; } = true;
+
     public void AddRecent(string path)
     {
         RecentPackages.RemoveAll(p => string.Equals(p, path, StringComparison.OrdinalIgnoreCase));

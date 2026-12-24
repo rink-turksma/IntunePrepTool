@@ -38,6 +38,7 @@ At start the app looks for a newer release on GitHub and shows it on Home. It do
 | Microsoft.Graph.Authentication / Applications / Identity.SignIns | Recommended | PowerShell Gallery | always installed at **one aligned version** |
 | Microsoft.WinGet.Client, Winget | Recommended | PowerShell Gallery / GitHub | `Repair-WinGetPackageManager -Latest` |
 | Chocolatey, Orca, libwebp | Optional | Chocolatey feed / — / webmproject.org | |
+| Windows Sandbox | Optional | Windows feature, compatibility check | `Enable-WindowsOptionalFeature` |
 
 - Checks run in parallel at startup and always compare with the newest version online (no pinned versions like 1.x).
 - **Install & update** combines all admin work into **one UAC prompt**; output is shown live.
@@ -58,6 +59,7 @@ src/IntunePrepTool.Core        No UI. Domain model and rules (testable).
   Updates/                     Looks for a newer IntunePrepTool on GitHub
   Tenants/                     Tenant model, certificates, Graph provisioning (app registration + consent), connection test
   Building/                    MSI and PowerShell generation, editable sources and local test runner
+  Sandbox/                     Windows Sandbox: session, agent script, test steps, capture and checked results
 
 src/IntunePrepTool.App         Windows Forms UI
   Shell/                       MainForm, NavigationPane, StatusBar, PackageController (open/save), AppSession
@@ -148,6 +150,31 @@ The built-in window shows the generated script and live output. **Run** performs
 through Windows PowerShell 5.1. System tests request local administrator rights and do not emulate the Intune
 SYSTEM account. User tests run with the app's current Windows account and privileges.
 Use a test machine. Closing the preview before Run leaves the snapshot on disk without executing it.
+
+### Test in Windows Sandbox
+
+Choose **Windows Sandbox** in the test window to keep your PC unchanged. IntunePrepTool starts a new Sandbox and runs
+the steps of Intune: detection, install, detection, uninstall, detection. A System app runs as SYSTEM, a User app as the
+Sandbox user. **Test install** leaves the Sandbox open so that you can look around; **Test uninstall too** goes on from there.
+
+Windows Sandbox is an optional item on the Prerequisites page. The page checks the Windows edition, version, processor,
+memory and virtualization, and installs it when the PC is suitable (Windows restarts once). Winget and Chocolatey are not
+part of the Sandbox.
+
+### Capture settings in Windows Sandbox
+
+**Capture settings** in the package editor finds the settings of an app without touching your PC:
+
+1. The Sandbox starts and the package installs by itself.
+2. Open the app there, change the settings, close it and click **Show my changes**.
+3. Clear what you don't want and click **Add to package**. The Sandbox closes by itself.
+
+Settings of the computer go to the System app, settings of the user to the User app. When the package has no such app yet,
+IntunePrepTool offers to add it. Changes that Windows makes by itself are hidden, and values that contain the profile path of
+the Sandbox are not selected.
+
+The package is shared read-only with the Sandbox; only a separate result folder is writable. Everything that comes back is checked
+before it is added. The session folder in `%LOCALAPPDATA%\IntunePrepTool\Sandbox` is removed afterwards.
 
 ## Simple and multi packages (32/64-bit, install order, dependencies)
 

@@ -6,7 +6,7 @@ namespace IntunePrepTool.App;
 internal static class Program
 {
     [STAThread]
-    private static void Main()
+    private static void Main(string[] args)
     {
         // Catch everything, also errors before the first window, and log them with the full stack trace.
         Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
@@ -21,6 +21,11 @@ internal static class Program
         try
         {
             ApplicationConfiguration.Initialize();
+            if (args is [Views.SandboxCaptureForm.Argument])
+            {
+                Views.SandboxCaptureForm.Run();
+                return;
+            }
 
             var services = AppServices.CreateDefault();
             Theme.Apply(services.Settings.ThemeName);

@@ -1,0 +1,174 @@
+using System.Drawing;
+using System.Reflection;
+using System.Windows.Forms;
+using IntunePrepTool.Core.Building;
+using IntunePrepTool.Core.Configuration;
+using IntunePrepTool.Core.Packaging;
+using IntunePrepTool.Core.Packaging.Components;
+using IntunePrepTool.Core.Sandbox;
+
+/// <summary>
+/// The screens for Windows Sandbox. The capture window runs for real with an agent that this test plays:
+/// install, a change by the "user", compare, choose, and the result that the PC reads.
+/// </summary>
+internal static class SandboxScreens
+{
+    private const BindingFlags Flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+
+    private static IEnumerable<Control> All(Control root) => root.Controls.Cast<Control>().SelectMany(c => All(c).Prepend(c));
+
+    private static void Click(Control root, string start)
+    {
+        var button = All(root).Single(c => c.Text.StartsWith(start, StringComparison.Ordinal) && c.GetType().Name == "ModernButton");
+        if (!button.Enabled) throw new InvalidOperationException($"Disabled: {start}");
+        button.GetType().GetMethod("PerformClick")!.Invoke(button, null);
+    }
+
+    private static void WaitFor(string what, Func<bool> ready, int seconds = 90)
+    {
+        var until = DateTime.UtcNow.AddSeconds(seconds);
+        while (!ready())
+        {
+            if (DateTime.UtcNow > until) throw new TimeoutException(what);
+            Application.DoEvents();
+            Thread.Sleep(10);
+        }
+    }
+
+    private static void Render(Form form, string name)
+    {
+        Application.DoEvents();
+        if (Environment.GetEnvironmentVariable("IPT_RENDER_DIR") is not { Length: > 0 } dir) return;
+        using var image = new Bitmap(form.Width, form.Height);
+        for (var i = 0; i < 40; i++) { Application.DoEvents(); Thread.Sleep(10); }
+        using (var screen = Graphics.FromImage(image)) screen.CopyFromScreen(form.Location, Point.Empty, form.Size);
+        image.Save(Path.Combine(dir, name + ".png"));
+    }
+
+    public static void Check(Assembly app)
+    {
+        // Without a message loop, DoEvents removes the context and async code would continue on another thread.
+        WindowsFormsSynchronizationContext.AutoInstall = false;
+        SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());
+        var root = Directory.CreateTempSubdirectory("ipt-sandbox-");
+        var key = "IptSandbox_" + Guid.NewGuid().ToString("N");
+        try { Capture(app, root, key); Host(app, root); }
+        finally
+        {
+            WindowsFormsSynchronizationContext.AutoInstall = true;
+            SynchronizationContext.SetSynchronizationContext(null);
+            Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(@"Software\" + key, false);
+            try { root.Delete(true); } catch (IOException) { }
+        }
+    }
+
+    private static void Capture(Assembly app, DirectoryInfo root, string key)
+    {
+        string Folder(string name) => root.CreateSubdirectory(name).FullName;
+        string commands = Folder("commands"), agentResults = Folder("agent"), results = Folder("result"), profile = Folder("profile"), data = Folder("data"), programs = Folder("programs");
+        var settings = Path.Combine(root.CreateSubdirectory(@"profile\AppData\Roaming\Contoso").FullName, "settings.ini");
+        File.WriteAllText(settings, "theme=light");
+        using var stop = new CancellationTokenSource();
+        var agent = Task.Run(async () =>
+        {
+            for (var beat = 1; !stop.IsCancellationRequested; beat++)
+            {
+                try { File.WriteAllText(Path.Combine(agentResults, "alive.txt"), beat.ToString()); } catch (IOException) { }
+                if (File.Exists(Path.Combine(commands, "0001.cmd")) && !File.Exists(Path.Combine(agentResults, "0001.exit")))
+                {
+                    File.WriteAllText(Path.Combine(agentResults, "0001.log"), "[1/2] MSI: Contoso Reader\r\nWindows Installer exit code: 0\r\n");
+                    await Task.Delay(600);
+                    File.WriteAllText(Path.Combine(agentResults, "0001.exit"), "0");
+                }
+                await Task.Delay(100);
+            }
+        });
+        var type = app.GetType("IntunePrepTool.App.Views.SandboxCaptureForm", true)!;
+        var channel = new SandboxChannel(commands, agentResults);
+        var folders = new CaptureFolders(profile, data, programs, "");
+        var job = new SandboxJob(true, null, PackageArchitecture.X64, [new("Contoso Reader", "System")]);
+        using var form = (Form)Activator.CreateInstance(type, job, channel, results, folders)!;
+        string State() { try { return File.ReadAllText(Path.Combine(results, "state.txt")); } catch (IOException) { return ""; } }
+        form.Show();
+        WaitFor("install output", () => All(form).OfType<TextBox>().Any(t => t.Text.Contains("exit code: 0")));
+        Render(form, "sandbox-1-install");
+        WaitFor("setup", () => State() == "setup");
+        Render(form, "sandbox-2-setup");
+
+        using (var test = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(@"Software\" + key + @"\Reader"))
+        {
+            test.SetValue("ShowWelcome", 0);
+            test.SetValue("Theme", "Dark");
+            test.SetValue("Recent", Path.Combine(profile, "x.pdf"));
+        }
+        File.WriteAllText(settings, "theme=dark");
+        File.WriteAllText(Path.Combine(root.CreateSubdirectory(@"data\Contoso").FullName, "license.dat"), "demo");
+        File.WriteAllText(Path.Combine(root.CreateSubdirectory(@"profile\AppData\Local\Microsoft").FullName, "noise.dat"), "x");
+        Click(form, "Show my changes");
+        WaitFor("review", () => State() == "review");
+        var list = All(form).OfType<ListView>().Single();
+        ListViewItem[] Rows() => [.. list.Items.Cast<ListViewItem>()];
+        ListViewItem Row(string text) => Rows().Single(i => i.Text.EndsWith(text, StringComparison.Ordinal) && (i.Group!.Header.Contains(key) || i.Group.Header.StartsWith("Files")));
+        if (!Row("Theme").Checked || Row("Theme").SubItems[1].Text != "Dark" || Row("ShowWelcome").SubItems[1].Text != "0" || Row("Recent").Checked ||
+            !Row("settings.ini").Checked || !Row("license.dat").Checked || Rows().Any(i => i.Text.Contains("noise")))
+            throw new InvalidOperationException("Wrong selection of captured changes: " + string.Join(" | ", Rows().Select(i => $"{i.Checked} {i.Group?.Header} {i.Text}")));
+        // This is a normal Windows: leave out what other software changed in the meantime.
+        foreach (var row in Rows().Where(i => !i.Group!.Header.Contains(key) && !i.Group.Header.StartsWith("Files"))) row.Checked = false;
+        Render(form, "sandbox-3-review");
+        Row("ShowWelcome").Checked = false;
+        var all = All(form).OfType<CheckBox>().Single(c => c.Text.StartsWith("Also show"));
+        all.Checked = true;
+        if (!Rows().Any(i => i.Text.Contains("noise")) || Row("ShowWelcome").Checked) throw new InvalidOperationException("Show everything lost the selection.");
+        all.Checked = false;
+        Click(form, "Add ");
+        WaitFor("result", () => SandboxCapture.IsReady(results) || All(form).OfType<Label>().Any(l => l.Text == "Not added yet"));
+        if (!SandboxCapture.IsReady(results)) throw new InvalidOperationException(string.Join(" ", All(form).OfType<Label>().Select(l => l.Text)));
+        WaitFor("done", () => All(form).OfType<Label>().Any(l => l.Text == "Done"));
+        Render(form, "sandbox-4-done");
+        form.Close();
+        stop.Cancel();
+        agent.Wait();
+
+        var result = SandboxCapture.Read(results);
+        if (result.UserRegistry.Count != 1 || result.UserRegistry[0].ValueName != "Theme" || result.UserFiles.Count != 1 || !result.UserFiles[0].Overwrite || result.MachineFiles.Count != 1)
+            throw new InvalidOperationException($"Wrong result: {result.UserRegistry.Count} {result.UserFiles.Count} {result.MachineRegistry.Count} {result.MachineFiles.Count}");
+        var source = Folder("package");
+        SandboxCapture.ImportFiles(results, true, result.UserFiles, source, default);
+        if (File.ReadAllText(Path.Combine(source, result.UserFiles[0].SourcePath!)) != "theme=dark") throw new InvalidOperationException("Captured file differs.");
+        Console.WriteLine("Capture in the Sandbox: install, set up, choose and return OK.");
+    }
+
+    private static void Host(Assembly app, DirectoryInfo root)
+    {
+        var project = new PackageProject { Name = "Contoso Reader", Version = "2.1" };
+        var registry = (RegistryComponent)project.AddComponent(ComponentKind.Registry, project.Targets.Single());
+        registry.Entries.Add(new RegistryEntry { KeyPath = @"Software\Contoso", ValueName = "Mode" });
+        project.FilePath = Path.Combine(root.FullName, "reader.iptpkg");
+        var generated = new ScriptGenerator().Generate(project, project.GetWin32Apps().Single(), Path.Combine(root.FullName, "build"));
+        var settings = new AppSettings();
+        using (var test = (Form)Activator.CreateInstance(app.GetType("IntunePrepTool.App.Views.PackageTestForm", true)!, generated, false, false, settings)!)
+        {
+            test.StartPosition = FormStartPosition.Manual;
+            test.Location = new Point(10, 10);
+            test.Show();
+            Render(test, "sandbox-test-pc");
+            All(test).OfType<RadioButton>().Single(r => r.Text.StartsWith("Windows Sandbox")).Checked = true;
+            var available = IntunePrepTool.Core.Prerequisites.WindowsSandboxPrerequisite.IsAvailable;
+            if (All(test).Single(c => c.Text == "Set up Windows Sandbox…").Visible == available || All(test).Single(c => c.Text == "Test in Sandbox").Enabled != available)
+                throw new InvalidOperationException("Wrong choices without Windows Sandbox.");
+            Render(test, "sandbox-test");
+            All(test).OfType<RadioButton>().Single(r => r.Text == "This PC").Checked = true;
+            if (!All(test).Single(c => c.Text == "Run install").Enabled) throw new InvalidOperationException("Test on this PC is blocked.");
+        }
+        using var capture = (Form)Activator.CreateInstance(app.GetType("IntunePrepTool.App.Views.CaptureInSandboxForm", true)!,
+            new List<GeneratedApp> { generated }, settings, PackageArchitecture.X64)!;
+        capture.StartPosition = FormStartPosition.Manual;
+        capture.Location = new Point(10, 10);
+        capture.Show();
+        Render(capture, "sandbox-host");
+        capture.GetType().GetMethod("Step", Flags)!.Invoke(capture, [2, Enum.Parse(app.GetType("IntunePrepTool.App.UI.StatusKind", true)!, "Busy"), null]);
+        Render(capture, "sandbox-host-busy");
+        capture.Close();
+        Console.WriteLine("Sandbox choices in the test and capture windows OK.");
+    }
+}

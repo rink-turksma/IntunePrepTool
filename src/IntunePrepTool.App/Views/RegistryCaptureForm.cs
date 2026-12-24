@@ -69,6 +69,12 @@ internal sealed class RegistryCaptureForm : DialogForm
     public AppTarget FileTarget { get; private set; }
     [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     internal Func<bool>? RequestSave { get; set; }
+
+    /// <summary>Shows the button that captures in Windows Sandbox instead of on this PC.</summary>
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+    internal bool OfferSandbox { get => _useSandbox.Visible; init => _useSandbox.Visible = value && _project != null; }
+    internal bool UseSandbox { get; private set; }
+    private readonly ModernButton _useSandbox = new("Capture in Windows Sandbox…", ButtonVariant.Secondary, Icons.Computer) { Visible = false };
     public RegistryCaptureForm() : this(null) { }
     public RegistryCaptureForm(PackageProject? project, AppTarget? fixedTarget = null) : this(project, fixedTarget, false) { }
 
@@ -103,7 +109,7 @@ internal sealed class RegistryCaptureForm : DialogForm
         var top = Ui.Stack();
         layout.Controls.Add(top, 0, 0);
         var bar = Ui.Row(S(10));
-        bar.Controls.AddRange([Ui.Section("Capture changes"), _registry, _files, _before, _compare, _reset, _cancel]);
+        bar.Controls.AddRange([Ui.Section("Capture changes"), _registry, _files, _before, _compare, _reset, _cancel, _useSandbox]);
         top.Controls.Add(bar);
         var input = InputFrame.ForText(out _path, placeholder: @"Software or Software\Contoso\Reader");
         input.Width = S(495);
@@ -175,6 +181,7 @@ internal sealed class RegistryCaptureForm : DialogForm
         actions.Controls.Add(close);
         footer.Controls.Add(actions);
         close.Click += (_, _) => Close();
+        _useSandbox.Click += (_, _) => { UseSandbox = true; Close(); };
         FormClosing += (_, e) => { if (_busy) { _stop?.Cancel(); e.Cancel = true; } };
         _cancel.Click += (_, _) => { _stop?.Cancel(); _status.Text = "Cancelling…"; };
         _before.Click += async (_, _) => await CaptureAsync(true);

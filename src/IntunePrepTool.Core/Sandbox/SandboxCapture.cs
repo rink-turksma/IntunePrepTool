@@ -8,13 +8,13 @@ using Microsoft.Win32;
 
 namespace IntunePrepTool.Core.Sandbox;
 
-public sealed record CaptureChanges(IReadOnlyList<RegistryChange> Registry, IReadOnlyList<FileChange> Files, int Skipped);
+public sealed record CaptureChanges(IReadOnlyList<RegistryChange> Registry, IReadOnlyList<FileChange> Files, int Skipped, IReadOnlyList<string> Unreadable);
 
 /// <summary>The state of the Sandbox: the registry of the user and the computer, the profile, ProgramData and Program Files.</summary>
 public sealed class CaptureSnapshot
 {
     private readonly List<(bool User, List<CapturedValue> Values, CaptureStats Stats)> _registry = [];
-    private readonly List<(string Root, List<CapturedFile> Files, CaptureStats Stats)> _files = [];
+    private readonly List<(string Root, List<CapturedFile>? Files, CaptureStats Stats)> _files = [];
 
     [System.Runtime.Versioning.SupportedOSPlatform("windows")]
     public static async Task<CaptureSnapshot> TakeAsync(CaptureFolders folders, PackageArchitecture machine, CancellationToken ct)
@@ -29,7 +29,8 @@ public sealed class CaptureSnapshot
         var files = folders.All.Select(root => Task.Run(() =>
         {
             var stats = new CaptureStats();
-            return (root, FileCapture.Read(root, stats, ct), stats);
+            try { return (root, (List<CapturedFile>?)FileCapture.Read(root, stats, ct), stats); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return (root, null, stats); } // reported with the changes
         }, ct)).ToArray();
         snapshot._registry.AddRange(await Task.WhenAll(registry).ConfigureAwait(false));
         snapshot._files.AddRange(await Task.WhenAll(files).ConfigureAwait(false));
@@ -46,13 +47,14 @@ public sealed class CaptureSnapshot
             registry.AddRange(RegistryCapture.Compare(values, now.Values, ct).Where(c =>
                 stats.Includes(c.ExportValue.Key, c.ExportValue.Name) && now.Stats.Includes(c.ExportValue.Key, c.ExportValue.Name)));
         }
+        var unreadable = new List<string>();
         foreach (var (root, before, stats) in _files)
         {
-            // A folder that exists only now was not scanned before; it is new as a whole.
             var now = after._files.SingleOrDefault(f => f.Root == root);
-            if (now.Files != null) files.AddRange(FileCapture.Compare(before, now.Files, stats, now.Stats));
+            if (before != null && now.Files != null) files.AddRange(FileCapture.Compare(before, now.Files, stats, now.Stats));
+            else unreadable.Add(root);
         }
-        return new(registry, files, after._registry.Sum(r => r.Stats.Skipped) + after._files.Sum(f => f.Stats.Skipped));
+        return new(registry, files, after._registry.Sum(r => r.Stats.Skipped) + after._files.Sum(f => f.Stats.Skipped), unreadable);
     }
 }
 

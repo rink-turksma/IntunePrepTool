@@ -3,6 +3,9 @@ using IntunePrepTool.Core.Building;
 using IntunePrepTool.Core.Packaging;
 using IntunePrepTool.Core.Packaging.Components;
 using IntunePrepTool.App.Shell;
+using IntunePrepTool.Core.Configuration;
+using IntunePrepTool.Core.Prerequisites;
+using IntunePrepTool.Core.Sandbox;
 
 namespace IntunePrepTool.App.Views;
 
@@ -23,10 +26,32 @@ internal sealed class PackageTestForm : DialogForm
 
     public string? ResultText { get; private set; }
 
+    // Windows Sandbox: a choice next to the test on this PC.
+    private readonly GeneratedApp _generated;
+    private readonly bool _uninstall;
+    private readonly AppSettings? _settings;
+    private readonly ModernRadioButton _here = new("This PC");
+    private readonly ModernRadioButton _sandbox = new("Windows Sandbox (clean, temporary Windows)");
+    private readonly ModernCheckBox _network = new("Internet in the Sandbox") { Checked = true };
+    private readonly ModernButton _setup = new("Set up Windows Sandbox…");
+    private readonly ModernButton _closeSandbox = new("Close Sandbox") { Visible = false };
+    private readonly Label _scope = Ui.Text("", Theme.Body, Theme.TextSecondary, S(940));
+    private readonly string _localScope;
+    private SandboxSession? _session;
+    private SandboxTest? _test;
+    private CancellationTokenSource? _stop;
+    private bool _installedInSandbox;
+
+    /// <summary>The user wants to install Windows Sandbox first.</summary>
+    public bool OpenPrerequisites { get; private set; }
+
     public PackageTestForm(GeneratedApp generated, bool uninstall) : this(generated, uninstall, false) { }
 
-    public PackageTestForm(GeneratedApp generated, bool uninstall, bool singleAction)
+    public PackageTestForm(GeneratedApp generated, bool uninstall, bool singleAction, AppSettings? settings = null)
     {
+        _generated = generated;
+        _uninstall = uninstall;
+        _settings = settings;
         _installers = uninstall ? [] : generated.App.Components.OfType<ExeComponent>().ToArray();
         var action = uninstall ? "uninstall" : "install";
         var file = uninstall ? generated.UninstallScript : generated.InstallScript;
@@ -63,8 +88,12 @@ internal sealed class PackageTestForm : DialogForm
         layout.Controls.Add(header, 0, 0);
         var identity = _elevated ? "local administrator (not SYSTEM)" : "current Windows account";
         var scope = singleAction ? "only this EXE" : $"the entire {generated.App.Context} {generated.App.Architecture.DisplayName()} app";
-        layout.Controls.Add(Ui.Text($"Test as {identity}. Run {action} applies {scope} to this PC.",
-            Theme.Body, Theme.TextSecondary, S(690)).With(l => l.Margin = new Padding(0, 0, 0, S(15))), 0, 1);
+        _localScope = $"Test as {identity}. Run {action} applies {scope} to this PC.";
+        var where = Ui.Stack(S(12));
+        var choice = Ui.Row();
+        choice.Controls.AddRange([Ui.Text("Test on", Theme.BodyStrong).With(l => l.Margin = new Padding(0, S(6), S(14), 0)), _here, _sandbox, _network, _setup]);
+        where.Controls.AddRange([choice, _scope]);
+        layout.Controls.Add(where, 0, 1);
 
         var steps = uninstall ? generated.UninstallSteps : generated.InstallSteps;
         var body = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Margin = Padding.Empty };
@@ -138,7 +167,7 @@ internal sealed class PackageTestForm : DialogForm
         Append($"Source: {generated.SourceFolder}");
         if (_installers.Length > 0) Append("Uninstall helper: local before/after exports will be compared after installation.");
 
-        var footer = new TableLayoutPanel { ColumnCount = 4, Dock = DockStyle.Fill, AutoSize = true, Padding = new Padding(0, S(14), 0, 0) };
+        var footer = new TableLayoutPanel { ColumnCount = 5, Dock = DockStyle.Fill, AutoSize = true, Padding = new Padding(0, S(14), 0, 0) };
         _rescan.Visible = false;
         _rescan.Click += async (_, _) => await ReviewChanges();
         footer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
@@ -147,14 +176,119 @@ internal sealed class PackageTestForm : DialogForm
         _state.Anchor = AnchorStyles.Left;
         _run = new ModernButton($"Run {action}", ButtonVariant.Primary, Icons.Play);
         _run.Click += async (_, _) => await RunTestAsync();
-        _close.Click += (_, _) => Close();
+        _close.Click += (_, _) => { if (_stop != null) { _stop.Cancel(); _close.Enabled = false; _state.Text = "Stopping…"; } else Close(); };
+        _closeSandbox.Click += (_, _) => EndSandbox("Sandbox closed.");
+        _setup.Click += (_, _) => { OpenPrerequisites = true; Close(); };
+        _network.Checked = settings?.SandboxNetwork ?? true;
+        (settings?.TestInSandbox == true && WindowsSandboxPrerequisite.IsAvailable ? _sandbox : _here).Checked = true;
+        _sandbox.CheckedChanged += (_, _) => RefreshMode();
+        RefreshMode();
         footer.Controls.Add(_state, 0, 0);
         footer.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        footer.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         footer.Controls.Add(_rescan, 1, 0);
-        footer.Controls.Add(_run, 2, 0);
-        footer.Controls.Add(_close, 3, 0);
+        footer.Controls.Add(_closeSandbox, 2, 0);
+        footer.Controls.Add(_run, 3, 0);
+        footer.Controls.Add(_close, 4, 0);
         layout.Controls.Add(footer, 0, 4);
         FormClosing += (_, e) => { if (_running && e.CloseReason == CloseReason.UserClosing) e.Cancel = true; };
+    }
+
+    private void RefreshMode()
+    {
+        var sandbox = _sandbox.Checked;
+        var available = WindowsSandboxPrerequisite.IsAvailable;
+        _network.Visible = sandbox && available;
+        _setup.Visible = sandbox && !available;
+        _network.Enabled = _session == null;
+        var managers = _generated.App.Components.Any(c => c.Kind is ComponentKind.Winget or ComponentKind.Chocolatey);
+        _scope.Text = !sandbox ? _localScope : !available ? "Windows Sandbox is not installed on this PC. It is free and part of Windows Pro, Enterprise and Education." :
+            (_uninstall ? "Installs, detects, uninstalls and detects again" : "Installs the app and checks the detection") +
+            $" in a new Windows, as {(_elevated ? "SYSTEM, just like Intune" : "the signed-in user")}. Your PC stays unchanged." +
+            (managers ? " Winget and Chocolatey are not part of the Sandbox: those actions fail there." : "");
+        _run.Text = !sandbox ? _uninstall ? "Run uninstall" : "Run install" :
+            _installedInSandbox ? "Test uninstall too" : _session != null || ResultText != null ? "Test again" : "Test in Sandbox";
+        _run.Enabled = !_running && (!sandbox || available);
+        _here.Enabled = _sandbox.Enabled = !_running;
+        _closeSandbox.Visible = _session != null && !_running;
+        _close.Text = _running && sandbox ? "Stop test" : "Close";
+        _close.Enabled = !_running || sandbox;
+    }
+
+    /// <summary>Everything in the Sandbox is gone after this.</summary>
+    private void EndSandbox(string? message = null)
+    {
+        _session?.Dispose();
+        _session = null;
+        _test = null;
+        _installedInSandbox = false;
+        if (message != null) Append(message);
+        if (!IsDisposed) RefreshMode();
+    }
+
+    private async Task RunInSandboxAsync()
+    {
+        _running = true;
+        using var stop = _stop = new CancellationTokenSource();
+        _state.ForeColor = Theme.Text;
+        _state.Text = _installedInSandbox ? "Uninstalling in the Sandbox…" : "Starting Windows Sandbox…";
+        var output = new Progress<string>(Append);
+        var next = _installedInSandbox;
+        SandboxTestResult? result = null;
+        if (!next && _session != null) EndSandbox();
+        RefreshMode();
+        try
+        {
+            if (!next)
+            {
+                if (_settings != null)
+                {
+                    _settings.SandboxNetwork = _network.Checked;
+                    _settings.TestInSandbox = true;
+                    _settings.Save();
+                }
+                _output.Clear();
+                Append("Starting a new Windows Sandbox. This usually takes less than a minute…");
+                var options = new SandboxOptions { Apps = [SandboxApp.From(_generated)], Network = _network.Checked };
+                await SandboxSession.Closing.WaitAsync(stop.Token);
+                _session = await Task.Run(() => SandboxSession.Create(options, ct: stop.Token, progress: output));
+                await _session.StartAsync(stop.Token);
+                _test = new SandboxTest(_session.Channel);
+                _state.Text = "Testing in the Sandbox…";
+                result = await _test.InstallAsync(output, stop.Token);
+            }
+            if (result?.Success != false && (_uninstall || next)) result = await _test!.UninstallAsync(output, stop.Token);
+            _installedInSandbox = result!.Success && !_uninstall && !next && _generated.UninstallScript.Length > 0;
+            ResultText = result.Text;
+            _state.ForeColor = !result.Success ? Theme.Danger : result.Warning ? Theme.Warning : Theme.Success;
+            Append("");
+            Append(result.Text);
+            if (result.Success && (_uninstall || next)) EndSandbox("The Sandbox is closed.");
+            else Append("The Sandbox stays open, so that you can look around. It is thrown away when you close it.");
+            if (_installers.Length > 0 && result.Success) Append("Uninstall suggestions for EXE installers are only available when you test on this PC.");
+        }
+        catch (OperationCanceledException)
+        {
+            ResultText = "Test stopped.";
+            _state.ForeColor = Theme.TextSecondary;
+            EndSandbox("Test stopped. The Sandbox closes.");
+        }
+        catch (Exception ex)
+        {
+            ResultText = ex is SandboxClosedException ? "The Sandbox was closed before the test was ready." : "The test in the Sandbox could not be completed.";
+            _state.ForeColor = Theme.Danger;
+            EndSandbox(ex.Message);
+        }
+        finally
+        {
+            _stop = null;
+            _running = false;
+            if (!IsDisposed)
+            {
+                _state.Text = ResultText;
+                RefreshMode();
+            }
+        }
     }
 
     private static RichTextBox CodeBox(string label) => new()
@@ -206,8 +340,10 @@ internal sealed class PackageTestForm : DialogForm
     private async Task RunTestAsync()
     {
         if (_running) return;
+        if (_sandbox.Checked) { await RunInSandboxAsync(); return; }
+        if (_settings is { TestInSandbox: true }) { _settings.TestInSandbox = false; _settings.Save(); }
         _running = true;
-        _run.Enabled = _close.Enabled = false;
+        _run.Enabled = _close.Enabled = _here.Enabled = _sandbox.Enabled = false;
         _state.Text = "Running…";
         Append($"Started at {DateTime.Now:T}");
         try
@@ -247,7 +383,7 @@ internal sealed class PackageTestForm : DialogForm
         finally
         {
             _running = false;
-            _close.Enabled = true;
+            _close.Enabled = _here.Enabled = _sandbox.Enabled = true;
             _state.Text = ResultText;
             Append(ResultText ?? "Test ended.");
         }
@@ -256,6 +392,8 @@ internal sealed class PackageTestForm : DialogForm
     protected override void Dispose(bool disposing)
     {
         base.Dispose(disposing);
-        if (disposing) _codeFont.Dispose();
+        if (!disposing) return;
+        _codeFont.Dispose();
+        _session?.Dispose();
     }
 }

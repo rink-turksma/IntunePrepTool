@@ -160,6 +160,9 @@ internal sealed class PackageEditorView : AppView
             "Source", AppCommandId.OpenGeneratedSource, "Open the latest generated scripts");
         bar.Controls.Add(Step("2  Test install", AppCommandId.TestInstall, Icons.Play));
         bar.Controls.Add(Step("3  Test uninstall", AppCommandId.TestUninstall, Icons.Refresh));
+        var capture = Step("Capture settings", AppCommandId.CaptureInSandbox, Icons.Computer);
+        tips.SetToolTip(capture, "Install this package in Windows Sandbox, set up the app there and add your settings to the package");
+        bar.Controls.Add(capture);
         WithFolder(Step("4  Create .intunewin", AppCommandId.CreateIntunewin, Icons.Package),
             "Output", AppCommandId.OpenBuildOutput, "Open the latest .intunewin output");
         var document = Step("Documentation", AppCommandId.CreateDocumentation, Icons.Document);

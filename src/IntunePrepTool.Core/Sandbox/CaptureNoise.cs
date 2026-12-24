@@ -33,7 +33,7 @@ public static class CaptureNoise
     [
         @"AppData\Local\Microsoft", @"AppData\Local\Packages", @"AppData\Local\Temp", @"AppData\Local\CrashDumps", @"AppData\Local\ConnectedDevicesPlatform", @"AppData\Local\D3DSCache",
         @"AppData\Local\PeerDistRepub", @"AppData\Local\Publishers", @"AppData\Local\VirtualStore", @"AppData\Local\IconCache.db", @"AppData\LocalLow\Microsoft", @"AppData\Roaming\Microsoft",
-        "Links", "Searches", "Favorites", "Contacts", "Saved Games", "OneDrive", "MicrosoftEdgeBackups"
+        "Links", "Searches", "Favorites", "Contacts", "Saved Games", "OneDrive", "MicrosoftEdgeBackups", ".IntunePrepTool"
     ];
     private static readonly string[] ProgramData = ["Microsoft", "Package Cache", "Packages", "regid.1991-06.com.microsoft", "SoftwareDistribution", "USOPrivate", "USOShared", "ssh"];
     private static readonly string[] Programs = ["WindowsApps", "Windows Defender", "Windows Defender Advanced Threat Protection", "ModifiableWindowsApps", "PackageManagement", @"Microsoft\Edge", @"Microsoft\EdgeUpdate", @"Microsoft\EdgeWebView", @"Microsoft\EdgeCore", @"Microsoft\Temp"];
