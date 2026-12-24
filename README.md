@@ -5,17 +5,6 @@
 
 **Last update: 1 November 2025**  
 
-Created by **Rink Turksma** using *SAPIEN PowerShell Studio*.  
-
-## Imported Bug fixes! 
-
-1.7.1.0: Fixed: Adding a tenant without a Custom Privacy URL no longer fails. (after 1.6.8.0)
-
-1.7.2.0: Fixed issue uploading to a tenant without a Custom Privacy URL (For tenants added after update 1.7.1.0)
-
-1.7.3.0: Fixed some issues when uploading BuildingBlocks
----
-
 ## 📖 Overview  
 
 **IntunePrepTool** streamlines the packaging and deployment of applications to Microsoft Intune.  
@@ -28,6 +17,22 @@ With IntunePrepTool, administrators can:
 Built for **efficiency, transparency, and automation**, IntunePrepTool helps IT admins save time and reduce errors during app deployment.  
 
 ---
+
+New version coming soon! 
+<img width="1386" height="873" alt="image" src="https://github.com/user-attachments/assets/41324fe6-e8d5-4796-a279-c658a27d1eda" />
+
+Created by **Rink Turksma** using *SAPIEN PowerShell Studio*.  
+
+## Imported Bug fixes! 
+
+1.7.1.0: Fixed: Adding a tenant without a Custom Privacy URL no longer fails. (after 1.6.8.0)
+
+1.7.2.0: Fixed issue uploading to a tenant without a Custom Privacy URL (For tenants added after update 1.7.1.0)
+
+1.7.3.0: Fixed some issues when uploading BuildingBlocks
+---
+
+
 
 ## 🚀 Features  
 
