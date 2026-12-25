@@ -24,15 +24,43 @@ internal static class SandboxScreens
         button.GetType().GetMethod("PerformClick")!.Invoke(button, null);
     }
 
+    private static string _step = "";
     private static void WaitFor(string what, Func<bool> ready, int seconds = 90)
     {
+        _step = what;
         var until = DateTime.UtcNow.AddSeconds(seconds);
         while (!ready())
         {
-            if (DateTime.UtcNow > until) throw new TimeoutException(what);
+            if (DateTime.UtcNow > until)
+                throw new TimeoutException(what + ": " + string.Join(" | ", Application.OpenForms.Cast<Form>().SelectMany(f => All(f)).OfType<Label>().Select(l => l.Text)));
             Application.DoEvents();
             Thread.Sleep(10);
         }
+    }
+
+    private delegate bool WindowCallback(nint window, nint data);
+    [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern bool EnumWindows(WindowCallback callback, nint data);
+    [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern bool EnumChildWindows(nint parent, WindowCallback callback, nint data);
+    [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(nint window, out int process);
+    [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern bool IsWindowVisible(nint window);
+    [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)] private static extern int InternalGetWindowText(nint window, System.Text.StringBuilder text, int size);
+
+    private static List<string> WindowTexts()
+    {
+        var texts = new List<string>();
+        bool Add(nint window, nint _)
+        {
+            var text = new System.Text.StringBuilder(300);
+            if (InternalGetWindowText(window, text, 300) > 0) texts.Add(text.ToString());
+            return true;
+        }
+        EnumWindows((window, _) =>
+        {
+            GetWindowThreadProcessId(window, out var process);
+            if (process == Environment.ProcessId && IsWindowVisible(window)) { Add(window, 0); EnumChildWindows(window, Add, 0); }
+            return true;
+        }, 0);
+        return texts;
     }
 
     private static void Render(Form form, string name)
@@ -50,6 +78,12 @@ internal static class SandboxScreens
         // Without a message loop, DoEvents removes the context and async code would continue on another thread.
         WindowsFormsSynchronizationContext.AutoInstall = false;
         SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());
+        // An unexpected dialog would wait for a click that never comes.
+        using var watchdog = new System.Threading.Timer(_ =>
+        {
+            Console.Error.WriteLine($"Sandbox screens hang after: {_step}. Open windows: {string.Join(" | ", WindowTexts())}");
+            Environment.Exit(3);
+        }, null, TimeSpan.FromMinutes(5), Timeout.InfiniteTimeSpan);
         var root = Directory.CreateTempSubdirectory("ipt-sandbox-");
         var key = "IptSandbox_" + Guid.NewGuid().ToString("N");
         try { Capture(app, root, key); Host(app, root); }

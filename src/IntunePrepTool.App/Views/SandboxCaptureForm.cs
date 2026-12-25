@@ -221,10 +221,10 @@ internal sealed class SandboxCaptureForm : DialogForm
         {
             var now = await Task.Run(() => CaptureSnapshot.TakeAsync(_folders, _job.MachineView, _stop.Token));
             _changes = await Task.Run(() => _baseline!.Compare(now, _stop.Token));
+            ShowReview(shortcuts, _changes);
         }
-        catch (OperationCanceledException) { return; }
-        catch (Exception ex) { Problem("The changes could not be read", ex.Message, () => ShowSetup(shortcuts)); return; }
-        ShowReview(shortcuts, _changes);
+        catch (OperationCanceledException) { }
+        catch (Exception ex) { Problem("The changes could not be read", ex.Message, () => ShowSetup(shortcuts)); }
     }
 
     internal void ShowReview(string[] shortcuts, CaptureChanges changes)
