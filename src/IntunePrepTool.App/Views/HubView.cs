@@ -74,6 +74,7 @@ internal sealed class HubView : AppView
     [
         new(AppCommandId.UploadToIntune, Icons.Upload, "Upload current package", "Upload the System and/or User app, with logo, assignments and dependency."),
         new(AppCommandId.UploadExistingIntunewin, Icons.OpenFile, "Upload existing .intunewin", "Upload a .intunewin file that was created earlier."),
+        new(AppCommandId.ChangeAssignments, Icons.People, "Change assignments", "See and change who gets an app that is already in Intune, without uploading it again."),
     ]);
 
     public static HubView Download(IShell shell) => new(shell, "download", "Download", "Get installers to package.",

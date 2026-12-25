@@ -81,7 +81,7 @@ public sealed class IntuneDirectory(HttpClient http, string accessToken)
         var problems = assignments.SelectMany(a => a.Validate().Select(e => $"{a.Description}: {e}")).ToList();
         if (problems.Count > 0) return new StepResult(false, problems.Select(p => "INVALID " + p).ToList(), "Some assignments are not valid.");
 
-        progress?.Report($"Setting {assignments.Count} assignment(s)…");
+        progress?.Report(assignments.Count == 0 ? "Removing all assignments…" : $"Setting {assignments.Count} assignment(s)…");
         try
         {
             await _graph.PostAsync($"deviceAppManagement/mobileApps/{appId}/assign", new JsonObject
@@ -99,71 +99,157 @@ public sealed class IntuneDirectory(HttpClient http, string accessToken)
         }
     }
 
-    /// <summary>Read-only verification. Compare only after every page has been received.</summary>
-    public async Task<StepResult> VerifyAssignmentsAsync(string appId, IReadOnlyList<AppAssignment> assignments,
-        IProgress<string>? progress, CancellationToken ct)
+    /// <summary>All assignment rows of an app, or the reason why the list could not be read completely.</summary>
+    private async Task<(List<JsonObject> Rows, string? Problem)> ReadRowsAsync(string appId, CancellationToken ct)
     {
-        StepResult Incomplete(string reason)
-        {
-            var line = "INCOMPLETE  " + reason;
-            progress?.Report(line);
-            return new StepResult(false, [line], "Could not verify the full assignment list. Check Intune before retrying.");
-        }
-
+        var rows = new List<JsonObject>();
         try
         {
             var endpoint = $"{GraphApi.BetaUrl}deviceAppManagement/mobileApps/{Uri.EscapeDataString(appId)}/assignments";
             var next = endpoint;
             var visited = new HashSet<string>(StringComparer.Ordinal);
-            var remaining = new List<JsonObject>();
             while (true)
             {
                 ct.ThrowIfCancellationRequested();
-                if (!visited.Add(next)) return Incomplete("Intune repeated an assignment page.");
+                if (!visited.Add(next)) return ([], "Intune repeated an assignment page.");
                 var page = await _graph.GetAsync(next, ct).ConfigureAwait(false);
-                if (page["value"] is not JsonArray rows) return Incomplete("Missing assignment list.");
-                foreach (var row in rows)
+                if (page["value"] is not JsonArray items) return ([], "Missing assignment list.");
+                foreach (var row in items)
                 {
                     if (row is not JsonObject item || item["target"] is not JsonObject || item["intent"] is null)
-                        return Incomplete("Invalid assignment in the response.");
-                    remaining.Add(item);
+                        return ([], "Invalid assignment in the response.");
+                    rows.Add(item);
                 }
-                if (page["@odata.nextLink"] is not { } link) break;
+                if (page["@odata.nextLink"] is not { } link) return (rows, null);
                 // Only pass the bearer token to this app's assignment endpoint. Keep the opaque query intact.
                 if (link is not JsonValue value || !value.TryGetValue<string>(out var url) ||
                     !url.StartsWith(endpoint + "?", StringComparison.OrdinalIgnoreCase) || url.Contains('#'))
-                    return Incomplete("Invalid link to the next assignment page.");
+                    return ([], "Invalid link to the next assignment page.");
                 next = url;
             }
-            var lines = new List<string>();
-            var ok = true;
-            foreach (var assignment in assignments)
-            {
-                var expected = Key(assignment);
-                var index = remaining.FindIndex(row => string.Equals(Key(row), expected, StringComparison.OrdinalIgnoreCase));
-                if (index >= 0) remaining.RemoveAt(index);
-                else ok = false;
-                lines.Add((index >= 0 ? "OK      " : "MISSING ") + assignment.Description);
-            }
-            foreach (var extra in remaining)
-            {
-                ok = false;
-                lines.Add($"UNEXPECTED  {extra["intent"]} · {extra["target"]?["@odata.type"]} {extra["target"]?["groupId"]}".TrimEnd());
-            }
-            foreach (var line in lines) progress?.Report(line);
-            return new StepResult(ok, lines, ok ? null : "The assignments returned by Intune do not match the requested list.");
         }
-        catch (GraphException ex)
-        {
-            return Incomplete($"Intune returned HTTP {(int)ex.Status} while reading assignments.");
-        }
-        catch (HttpRequestException) { return Incomplete("Network error while reading assignments."); }
-        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return Incomplete("Assignment verification timed out."); }
-        catch (System.Text.Json.JsonException) { return Incomplete("Invalid JSON in the assignment response."); }
+        catch (GraphException ex) { return ([], $"Intune returned HTTP {(int)ex.Status} while reading assignments."); }
+        catch (HttpRequestException) { return ([], "Network error while reading assignments."); }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return ([], "Assignment verification timed out."); }
+        catch (System.Text.Json.JsonException) { return ([], "Invalid JSON in the assignment response."); }
     }
+
+    /// <summary>Read-only verification. Compare only after every page has been received.</summary>
+    public async Task<StepResult> VerifyAssignmentsAsync(string appId, IReadOnlyList<AppAssignment> assignments,
+        IProgress<string>? progress, CancellationToken ct)
+    {
+        var (remaining, problem) = await ReadRowsAsync(appId, ct).ConfigureAwait(false);
+        if (problem is not null)
+        {
+            var line = "INCOMPLETE  " + problem;
+            progress?.Report(line);
+            return new StepResult(false, [line], "Could not verify the full assignment list. Check Intune before retrying.");
+        }
+        remaining.RemoveAll(FromPolicySet);
+        var lines = new List<string>();
+        var ok = true;
+        foreach (var assignment in assignments)
+        {
+            var expected = Key(assignment);
+            var index = remaining.FindIndex(row => string.Equals(Key(row), expected, StringComparison.OrdinalIgnoreCase));
+            if (index >= 0) remaining.RemoveAt(index);
+            else ok = false;
+            lines.Add((index >= 0 ? "OK      " : "MISSING ") + assignment.Description);
+        }
+        foreach (var extra in remaining)
+        {
+            ok = false;
+            lines.Add($"UNEXPECTED  {extra["intent"]} · {extra["target"]?["@odata.type"]} {extra["target"]?["groupId"]}".TrimEnd());
+        }
+        foreach (var line in lines) progress?.Report(line);
+        return new StepResult(ok, lines, ok ? null : "The assignments returned by Intune do not match the requested list.");
+    }
+
+    /// <summary>The current assignments of an app, with the names of groups and filters. Nothing changes in Intune.</summary>
+    public async Task<IReadOnlyList<AppAssignment>> ReadAssignmentsAsync(string appId, IReadOnlyList<AssignmentFilter> filters, CancellationToken ct)
+    {
+        var (rows, problem) = await ReadRowsAsync(appId, ct).ConfigureAwait(false);
+        if (problem is not null) throw new InvalidDataException(problem);
+        var result = new List<AppAssignment>();
+        var names = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var row in rows.Where(r => !FromPolicySet(r)))
+        {
+            var target = row["target"]!.AsObject();
+            var type = target["@odata.type"]?.ToString() ?? string.Empty;
+            var group = target["groupId"]?.ToString();
+            if (group is not null && !names.ContainsKey(group)) names[group] = await GroupNameAsync(group, ct).ConfigureAwait(false);
+            var filter = target["deviceAndAppManagementAssignmentFilterId"]?.ToString();
+            if (string.IsNullOrEmpty(filter) || filter == Guid.Empty.ToString()) filter = null;
+            result.Add(new AppAssignment
+            {
+                Source = row,
+                Intent = row["intent"]!.ToString().ToLowerInvariant() switch
+                {
+                    "uninstall" => AssignmentIntent.Uninstall,
+                    "required" => AssignmentIntent.Required,
+                    _ => AssignmentIntent.Available
+                },
+                Target = type.EndsWith("allDevicesAssignmentTarget", StringComparison.OrdinalIgnoreCase) ? AssignmentTargetKind.AllDevices
+                    : type.EndsWith("allLicensedUsersAssignmentTarget", StringComparison.OrdinalIgnoreCase) ? AssignmentTargetKind.AllUsers
+                    : AssignmentTargetKind.DeviceGroup,
+                GroupId = group,
+                GroupName = group is null ? null : names[group],
+                Exclude = type.EndsWith("exclusionGroupAssignmentTarget", StringComparison.OrdinalIgnoreCase),
+                FilterId = filter,
+                FilterName = filter is null ? null : filters.FirstOrDefault(f => f.Id == filter)?.DisplayName,
+                FilterMode = target["deviceAndAppManagementAssignmentFilterType"]?.ToString() == "exclude" ? AssignmentFilterMode.Exclude : AssignmentFilterMode.Include,
+                Notifications = row["settings"]?["notifications"]?.ToString() switch
+                {
+                    "showReboot" => AssignmentNotifications.ShowReboot,
+                    "hideAll" => AssignmentNotifications.HideAll,
+                    _ => AssignmentNotifications.ShowAll
+                }
+            });
+        }
+        return result;
+    }
+
+    private async Task<string> GroupNameAsync(string id, CancellationToken ct)
+    {
+        try { return (await _graph.GetAsync($"groups/{Uri.EscapeDataString(id)}?$select=id,displayName", ct).ConfigureAwait(false))["displayName"]?.ToString() ?? id; }
+        catch (GraphException ex) when (ex.Status == System.Net.HttpStatusCode.NotFound) { return $"{id} (deleted group)"; }
+        catch (GraphException) { return id; }
+    }
+
+    /// <summary>
+    /// Saves a changed list for an app that is already in Intune. Intune replaces the whole list, so nothing is
+    /// written when somebody else changed it after <paramref name="loaded"/> was read.
+    /// </summary>
+    public async Task<StepResult> SaveAssignmentsAsync(string appId, IReadOnlyList<AppAssignment> loaded, IReadOnlyList<AppAssignment> wanted,
+        IProgress<string>? progress, CancellationToken ct)
+    {
+        progress?.Report("Checking that nobody else changed the assignments…");
+        var (now, problem) = await ReadRowsAsync(appId, ct).ConfigureAwait(false);
+        if (problem is not null) return new StepResult(false, ["INCOMPLETE  " + problem], "Nothing was changed: the current assignments could not be read.");
+        static IEnumerable<string> State(IEnumerable<JsonObject> rows) => rows.Select(r => Sent(r).ToJsonString()).Order(StringComparer.Ordinal);
+        var policySets = now.RemoveAll(FromPolicySet);
+        if (!State(now).SequenceEqual(State(loaded.Select(a => a.Source!))))
+            return new StepResult(false, [], "Nothing was changed: the assignments were changed in Intune after you opened them. Open them again.");
+        var result = await AssignAsync(appId, wanted, progress, ct).ConfigureAwait(false);
+        if (policySets == 0) return result;
+        var (after, unread) = await ReadRowsAsync(appId, ct).ConfigureAwait(false);
+        return unread is null && after.Count(FromPolicySet) >= policySets ? result
+            : new StepResult(false, result.Lines, "Assignments that come from a policy set could not be confirmed. Check Intune → Policy sets.");
+    }
+
+    /// <summary>Assignments of a policy set are managed there; they are neither shown nor sent.</summary>
+    private static bool FromPolicySet(JsonObject row) => string.Equals(row["source"]?.ToString(), "policySets", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>The parts of a row that are sent back.</summary>
+    private static JsonObject Sent(JsonObject row) => new()
+    {
+        ["@odata.type"] = "#microsoft.graph.mobileAppAssignment",
+        ["intent"] = row["intent"]?.DeepClone(), ["target"] = row["target"]?.DeepClone(), ["settings"] = row["settings"]?.DeepClone()
+    };
 
     internal static JsonObject Body(AppAssignment assignment)
     {
+        if (assignment is { Source: { } source, Edited: false }) return Sent(source);
         var target = new JsonObject
         {
             ["@odata.type"] = assignment.Target switch
@@ -180,29 +266,32 @@ public sealed class IntuneDirectory(HttpClient http, string accessToken)
             target["deviceAndAppManagementAssignmentFilterId"] = assignment.FilterId;
             target["deviceAndAppManagementAssignmentFilterType"] = assignment.FilterMode == AssignmentFilterMode.Include ? "include" : "exclude";
         }
+        // Settings that this app does not show, such as a deadline, stay as they are in Intune.
+        var settings = assignment.Source?["settings"]?.DeepClone() as JsonObject ?? new JsonObject
+        {
+            ["@odata.type"] = "#microsoft.graph.win32LobAppAssignmentSettings",
+            ["deliveryOptimizationPriority"] = "notConfigured",
+            ["installTimeSettings"] = null,
+            ["restartSettings"] = null
+        };
+        settings["notifications"] = assignment.Notifications switch
+        {
+            AssignmentNotifications.ShowReboot => "showReboot",
+            AssignmentNotifications.HideAll => "hideAll",
+            _ => "showAll"
+        };
         return new JsonObject
         {
             ["@odata.type"] = "#microsoft.graph.mobileAppAssignment",
             ["intent"] = assignment.Intent switch
             {
+                AssignmentIntent.Available when assignment.Source?["intent"]?.ToString() == "availableWithoutEnrollment" => "availableWithoutEnrollment",
                 AssignmentIntent.Available => "available",
                 AssignmentIntent.Uninstall => "uninstall",
                 _ => "required"
             },
             ["target"] = target,
-            ["settings"] = new JsonObject
-            {
-                ["@odata.type"] = "#microsoft.graph.win32LobAppAssignmentSettings",
-                ["notifications"] = assignment.Notifications switch
-                {
-                    AssignmentNotifications.ShowReboot => "showReboot",
-                    AssignmentNotifications.HideAll => "hideAll",
-                    _ => "showAll"
-                },
-                ["deliveryOptimizationPriority"] = "notConfigured",
-                ["installTimeSettings"] = null,
-                ["restartSettings"] = null
-            }
+            ["settings"] = settings
         };
     }
 

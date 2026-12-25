@@ -34,6 +34,21 @@ if (Test-Path $work) { throw 'This Windows Sandbox was used before.' }
 New-Item -ItemType Directory -Path "$work\logs" -Force | Out-Null
 Copy-Item "$in\agent.ps1" $work
 $job = [IO.File]::ReadAllText("$in\job.json", $utf8) | ConvertFrom-Json
+# Smart App Control looks up every file online. In the Sandbox that makes an MSI take minutes, and in newer Windows
+# versions it blocks unsigned programs. Turned off here only: this Windows is thrown away afterwards.
+$note = 'Smart App Control: not changed.'
+try {
+    $policy = 'HKLM:\SYSTEM\CurrentControlSet\Control\CI\Policy'
+    $tool = "$env:SystemRoot\System32\CiTool.exe"
+    $state = (Get-ItemProperty $policy -ErrorAction SilentlyContinue).VerifiedAndReputablePolicyState
+    if ($env:USERNAME -eq 'WDAGUtilityAccount' -and $state -and (Test-Path $tool)) {
+        Set-ItemProperty $policy VerifiedAndReputablePolicyState 0 -Type DWord
+        '' | & $tool --refresh --json 2>&1 | Out-Null
+        $note = 'Smart App Control is off in this Sandbox, so that installers run at normal speed.'
+    }
+}
+catch { $note = "Smart App Control could not be turned off in this Sandbox: $_" }
+[IO.File]::WriteAllText("$out\note.txt", $note, $utf8)
 $commands = "$in\commands"
 $results = $out
 if ($job.Capture) {

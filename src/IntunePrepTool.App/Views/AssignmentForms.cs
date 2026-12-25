@@ -23,7 +23,7 @@ internal sealed class AssignmentsForm : DialogForm
     public IReadOnlyList<AppAssignment> Result => _items;
 
     public AssignmentsForm(string appName, string tenantName, IReadOnlyList<AppAssignment> current, IntuneDirectory directory,
-        IReadOnlyList<AssignmentFilter> filters, string? filterProblem)
+        IReadOnlyList<AssignmentFilter> filters, string? filterProblem, bool inIntune = false)
     {
         _directory = directory;
         _filters = filters;
@@ -49,7 +49,8 @@ internal sealed class AssignmentsForm : DialogForm
 
         var intro = Ui.Stack();
         intro.Controls.Add(Ui.Text($"Assignments of {appName}", Theme.Title));
-        intro.Controls.Add(Ui.Secondary($"Set in {tenantName} after each upload, and saved in the package for the next upload to this tenant. " +
+        intro.Controls.Add(Ui.Secondary((inIntune ? $"The current assignments in {tenantName}. Nothing changes until you save. "
+                                            : $"Set in {tenantName} after each upload, and saved in the package for the next upload to this tenant. ") +
                                         "Device groups and all devices can use a device filter.", S(800)).With(l => l.Margin = new Padding(0, S(4), 0, S(10))));
         layout.Controls.Add(intro, 0, 0);
 
@@ -62,7 +63,7 @@ internal sealed class AssignmentsForm : DialogForm
         card.Controls.Add(_list);
         layout.Controls.Add(card, 0, 2);
 
-        var ok = new ModernButton("Apply", ButtonVariant.Primary);
+        var ok = new ModernButton(inIntune ? "Save in Intune…" : "Apply", ButtonVariant.Primary);
         var cancel = new ModernButton("Cancel");
         var footer = new FlowLayoutPanel { FlowDirection = FlowDirection.RightToLeft, Dock = DockStyle.Fill, AutoSize = true, Padding = new Padding(0, S(12), 0, 0) };
         footer.Controls.Add(cancel);
@@ -103,7 +104,7 @@ internal sealed class AssignmentsForm : DialogForm
 
     private void Edit()
     {
-        if (_list.SelectedIndex < 0) return;
+        if (_list.SelectedIndex < 0 || _items[_list.SelectedIndex].IsUnknownTarget) return;
         var index = _list.SelectedIndex;
         using var editor = new AssignmentEditForm(_items[index], _directory, _filters, _filterProblem);
         if (editor.ShowDialog(this) != DialogResult.OK) return;
@@ -121,7 +122,11 @@ internal sealed class AssignmentsForm : DialogForm
         UpdateButtons();
     }
 
-    private void UpdateButtons() => _edit.Enabled = _remove.Enabled = _list.SelectedIndex >= 0;
+    private void UpdateButtons()
+    {
+        _remove.Enabled = _list.SelectedIndex >= 0;
+        _edit.Enabled = _remove.Enabled && !_items[_list.SelectedIndex].IsUnknownTarget;
+    }
 }
 
 /// <summary>
@@ -167,6 +172,7 @@ internal sealed class AssignmentEditForm : DialogForm
     private readonly InfoBar _message = new() { Visible = false, Dock = DockStyle.Top };
     private readonly Control _filterRow;
     private readonly int _filterCount;
+    private readonly bool _userFilter;
     private List<EntraGroup> _groups = [];
     private CancellationTokenSource? _searchCts;
 
@@ -175,7 +181,11 @@ internal sealed class AssignmentEditForm : DialogForm
     public AssignmentEditForm(AppAssignment value, IntuneDirectory directory, IReadOnlyList<AssignmentFilter> filters, string? filterProblem)
     {
         _directory = directory;
+        // A filter that could not be loaded stays available, so an edit doesn't drop it.
+        if (value.FilterId is { } filterId && filters.All(f => f.Id != filterId))
+            filters = [.. filters, new AssignmentFilter(filterId, value.FilterName ?? filterId, null)];
         _filterCount = filters.Count;
+        _userFilter = value.HasIntuneFilter;
         Result = value.Clone();
         Text = "Assignment  ·  IntunePrepTool";
         StartPosition = FormStartPosition.CenterParent;
@@ -335,8 +345,8 @@ internal sealed class AssignmentEditForm : DialogForm
         // "All devices/users" cannot be excluded.
         _exclude.Enabled = !all;
         if (all && _exclude.Checked) _include.Checked = true;
-        _filterRow.Visible = devices;
-        var canFilter = devices && !_exclude.Checked && _filterCount > 0;
+        _filterRow.Visible = devices || _userFilter;
+        var canFilter = _filterRow.Visible && !_exclude.Checked && _filterCount > 0;
         _filter.Enabled = canFilter;
         if (!canFilter) _filter.SelectedIndex = 0;
         _filterMode.Enabled = canFilter && _filter.SelectedItem is AssignmentFilter;
@@ -394,7 +404,9 @@ internal sealed class AssignmentEditForm : DialogForm
             GroupName = item.Group?.DisplayName,
             Exclude = !item.IsAll && _exclude.Checked,
             Notifications = (AssignmentNotifications)Math.Max(0, _notifications.SelectedIndex),
-            FilterMode = (AssignmentFilterMode)Math.Max(0, _filterMode.SelectedIndex)
+            FilterMode = (AssignmentFilterMode)Math.Max(0, _filterMode.SelectedIndex),
+            Source = Result.Source,
+            Edited = Result.Source is not null
         };
         if (_filter.SelectedItem is AssignmentFilter filter && result.CanUseFilter)
         {

@@ -135,6 +135,9 @@ public sealed class SandboxSession : IDisposable
         return new DriveInfo(drive).DriveType == DriveType.Fixed;
     }
 
+    /// <summary>What the agent changed in this Sandbox before the test; null when it says nothing.</summary>
+    public string? Note => SandboxChannel.ReadText(Path.Combine(ResultFolder, "note.txt"), 500) is { Length: > 0 } text ? SandboxChannel.Clean(text) : null;
+
     /// <summary>Only one Windows Sandbox can be open at a time.</summary>
     public static bool IsRunning() => ProcessNames.Any(Any);
 

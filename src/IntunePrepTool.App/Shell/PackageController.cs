@@ -290,6 +290,15 @@ internal sealed class PackageController(IShell shell)
         }
     }
 
+    /// <summary>Assignments of any Win32 app in a tenant; works without a package.</summary>
+    public void ChangeAssignments()
+    {
+        var customer = Session.CustomerName is { } name ? shell.Services.Customers.Find(name) : null;
+        using var form = new IntuneAssignmentsForm(shell.Services, customer?.DefaultTenantName);
+        form.ShowDialog(shell.Window);
+        if (form.Saved) shell.SetStatus("Assignments changed in Intune.");
+    }
+
     public void UploadToIntune()
     {
         var project = Session.Project;

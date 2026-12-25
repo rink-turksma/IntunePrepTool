@@ -155,7 +155,8 @@ Use a test machine. Closing the preview before Run leaves the snapshot on disk w
 
 Choose **Windows Sandbox** in the test window to keep your PC unchanged. IntunePrepTool starts a new Sandbox and runs
 the steps of Intune: detection, install, detection, uninstall, detection. A System app runs as SYSTEM, a User app as the
-Sandbox user. **Test install** leaves the Sandbox open so that you can look around; **Test uninstall too** goes on from there.
+Sandbox user. Smart App Control is turned off inside the Sandbox, because it can make every MSI take two minutes and block
+unsigned installers; on a device where it is on, results can differ. **Test install** leaves the Sandbox open so that you can look around; **Test uninstall too** goes on from there.
 
 For an EXE, **Test install** compares the installed apps before and after, also in the Sandbox, and suggests the uninstall
 command. Paths in the profile of the test user become `%LOCALAPPDATA%`, `%APPDATA%` or `%USERPROFILE%`.
@@ -357,6 +358,8 @@ Script code and full source paths are left out. Values of arguments and registry
 - **Update existing package** keeps previous tenant IDs for supersedence and dependencies. Build each new version before uploading it.
 - **Create .intunewin** (Build → 4) generates fresh scripts per Win32 app and runs IntuneWinAppUtil.exe. The output goes to `<package>.build\<time>\<app>\output\install.intunewin`; the path is stored in the package.
 - **Upload to Intune** (Build → 5) uploads the built apps to a tenant (certificate sign-in) with Microsoft Graph. It sets dependencies between the apps in install order and, optionally, supersedence of one or more apps chosen from the tenant (update or replace per app). App IDs per tenant are stored in the package.
+- **Update the existing app** (choice per app in the upload window, when an earlier upload is still in the tenant) sends the new content to the same Intune app instead of creating a new one. Version, commands, architecture and detection change together, after all content has been processed. Name, texts, logo, return codes, extra requirement rules, assignments and supersedence stay. If something fails before that, the app keeps its current content. The install behavior (System or User) has to be the same.
+- **Change assignments** (Upload page) shows the current assignments of any Win32 app in a tenant and changes them without an upload. It lists the changes before saving. Settings that IntunePrepTool does not show, such as a deadline, stay. If someone else changed the assignments in the meantime, nothing is saved.
 - **Upload time** in the log covers one app, from reading the archive through setting the committed content version. Preparation includes local extraction, Graph registration and waiting for Azure storage. Transfer includes Azure's confirmation of the block list. Intune commit includes processing the file and selecting its version. Sign-in, package creation, relationships, assignments and subsequent publication checks are separate. During transfer, bytes sent can exceed bytes confirmed until Azure acknowledges each block.
 - **Open package folder** opens the newest build folder.
 - **Assignments** (Upload → Assignments…): Required, Available or Uninstall to Entra device or user groups (include or exclude), all devices or all users. Device targets can use an Intune device filter. Saved per tenant in the package and confirmed after the upload.

@@ -35,6 +35,12 @@ public sealed record AppUpload(Win32AppDefinition App, string IntuneWinPath, str
 {
     /// <summary>Assignments to set after the upload (from the package, for the chosen tenant).</summary>
     public IReadOnlyList<AppAssignment> Assignments { get; init; } = [];
+
+    /// <summary>
+    /// The app in Intune that gets this content instead of a new app. Its name, texts, logo, assignments and
+    /// supersedence stay as they are in Intune.
+    /// </summary>
+    public string? UpdateAppId { get; init; }
 }
 
 /// <summary>Result per uploaded app.</summary>
@@ -48,6 +54,9 @@ public sealed record UploadedApp(AppTarget Target, string AppId, string DisplayN
 
     /// <summary>Null when no assignments were configured for this tenant.</summary>
     public StepResult? Assignments { get; init; }
+
+    /// <summary>An existing app was updated; no new app was created.</summary>
+    public bool Updated { get; init; }
 }
 
 /// <summary>
@@ -123,7 +132,7 @@ public sealed class IntuneUploader(HttpClient http, string accessToken)
     /// </summary>
     public static IReadOnlyList<AppUpload> Plan(PackageProject project, IEnumerable<AppTarget> targets,
         IReadOnlyDictionary<AppTarget, IReadOnlyList<Supersedence>>? supersedes = null, string? tenantName = null,
-        ExternalInstaller? external = null, CancellationToken cancellationToken = default)
+        ExternalInstaller? external = null, CancellationToken cancellationToken = default, IReadOnlyDictionary<AppTarget, string>? updates = null)
     {
         var chosen = targets.ToHashSet();
         var uploads = new List<AppUpload>();
@@ -153,6 +162,11 @@ public sealed class IntuneUploader(HttpClient http, string accessToken)
                 ExternalInstallCommand = external.Install,
                 ExternalUninstallCommand = external.Uninstall
             };
+            if (updates is not null && updates.TryGetValue(app.Target, out var updateId))
+            {
+                uploads.Add(new AppUpload(definition, file, detection, []) { UpdateAppId = updateId });
+                continue;
+            }
             uploads.Add(new AppUpload(definition, file, detection,
                 supersedes is not null && supersedes.TryGetValue(app.Target, out var list) ? list : [])
             {
@@ -209,7 +223,7 @@ public sealed class IntuneUploader(HttpClient http, string accessToken)
                 break;
             }
             ids[upload.App.Target] = id;
-            results.Add(new UploadedApp(upload.App.Target, id, upload.App.DisplayName));
+            results.Add(new UploadedApp(upload.App.Target, id, upload.App.DisplayName) { Updated = upload.UpdateAppId is not null });
             uploaded?.Report(results[^1]);
         }
 
@@ -223,10 +237,36 @@ public sealed class IntuneUploader(HttpClient http, string accessToken)
             var relationships = new JsonArray();
             var wanted = new List<(string TargetId, string Text)>();
             var skipped = new List<string>();
+            var kept = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (upload.UpdateAppId is not null && upload.App.DependsOn.Count > 0)
+            {
+                // The call below replaces all relationships of the app, so what is there goes along.
+                try
+                {
+                    var current = await _graph.GetAsync($"deviceAppManagement/mobileApps/{appId}/relationships", ct).ConfigureAwait(false);
+                    foreach (var item in (current["value"]?.AsArray() ?? []).OfType<JsonObject>())
+                    {
+                        // "parent" rows belong to the other app.
+                        if (item["targetType"]?.ToString() == "parent" || item["targetId"]?.ToString() is not { } targetId) continue;
+                        var copy = new JsonObject { ["@odata.type"] = item["@odata.type"]?.DeepClone(), ["targetId"] = targetId };
+                        foreach (var name in new[] { "dependencyType", "supersedenceType" })
+                            if (item[name] is { } value) copy[name] = value.DeepClone();
+                        relationships.Add(copy);
+                        kept.Add(targetId);
+                    }
+                }
+                catch (Exception ex) when (ex is GraphException or HttpRequestException)
+                {
+                    progress?.Report($"The relationships of {upload.App.DisplayName} could not be read and stay as they are: {ex.Message}");
+                    results[i] = results[i] with { Relationships = new StepResult(false, ["FAILED  Reading the current relationships"], ex.Message) };
+                    continue;
+                }
+            }
             foreach (var dependency in upload.App.DependsOn)
             {
                 if (ids.TryGetValue(dependency, out var dependencyId))
                 {
+                    if (kept.Contains(dependencyId)) continue;
                     relationships.Add(new JsonObject
                     {
                         ["@odata.type"] = "#microsoft.graph.mobileAppDependency",
@@ -251,6 +291,12 @@ public sealed class IntuneUploader(HttpClient http, string accessToken)
                 wanted.Add((old.AppId, $"Supersedes: {old.DisplayName} ({(old.Replace ? "replace" : "update")})"));
             }
             foreach (var line in skipped) progress?.Report(line);
+            if (upload.UpdateAppId is not null && wanted.Count == 0)
+            {
+                if (kept.Count > 0) progress?.Report($"Relationships of {upload.App.DisplayName} stay as they are.");
+                if (skipped.Count > 0) results[i] = results[i] with { Relationships = new StepResult(false, skipped, "Not all dependencies could be set.") };
+                continue;
+            }
             if (relationships.Count == 0)
             {
                 if (skipped.Count > 0) results[i] = results[i] with { Relationships = new StepResult(false, skipped, "Not all dependencies could be set.") };
@@ -323,12 +369,24 @@ public sealed class IntuneUploader(HttpClient http, string accessToken)
         IProgress<string>? progress, IntuneWinFile package, byte[] detection, string content,
         System.Diagnostics.Stopwatch timer, CancellationToken ct)
     {
-        progress?.Report("Creating the Win32 app…");
-        var app = await _graph.PostAsync("deviceAppManagement/mobileApps", AppBody(project, upload.App, package, detection, privacyUrl), ct).ConfigureAwait(false);
-        var appId = Value(app, "id");
+        JsonObject? existing = null;
+        string appId;
+        if (upload.UpdateAppId is { } updateId)
+        {
+            appId = updateId;
+            existing = await ReadForUpdateAsync(upload.App, appId, ct).ConfigureAwait(false);
+            progress?.Report($"Updating the existing app {existing["displayName"]} {existing["displayVersion"]} (app ID {appId}). It keeps working with its current content until the new content is ready.");
+        }
+        else
+        {
+            progress?.Report("Creating the Win32 app…");
+            var app = await _graph.PostAsync("deviceAppManagement/mobileApps", AppBody(project, upload.App, package, detection, privacyUrl), ct).ConfigureAwait(false);
+            appId = Value(app, "id");
+        }
         var basePath = $"deviceAppManagement/mobileApps/{appId}/microsoft.graph.win32LobApp/contentVersions";
-        progress?.Report($"Created the Win32 app (app ID {appId}).");
+        if (existing is null) progress?.Report($"Created the Win32 app (app ID {appId}).");
         var completed = false;
+        var switching = false;
         try
         {
             var version = await _graph.PostAsync(basePath, [], ct).ConfigureAwait(false);
@@ -371,20 +429,24 @@ public sealed class IntuneUploader(HttpClient http, string accessToken)
             }, ct).ConfigureAwait(false);
             await WaitForStateAsync(filePath, "commitFile", progress, ct, CommitTimeout(encryptedSize)).ConfigureAwait(false);
 
-            await _graph.PatchAsync($"deviceAppManagement/mobileApps/{appId}", new JsonObject
-            {
-                ["@odata.type"] = "#microsoft.graph.win32LobApp",
-                ["committedContentVersion"] = versionId
-            }, ct).ConfigureAwait(false);
+            // One request, so an existing app never has new content with the old detection or the other way around.
+            var change = existing is null ? new JsonObject { ["@odata.type"] = "#microsoft.graph.win32LobApp" }
+                : UpdateBody(existing, AppBody(project, upload.App, package, detection, privacyUrl));
+            change["committedContentVersion"] = versionId;
+            switching = true;
+            await _graph.PatchAsync($"deviceAppManagement/mobileApps/{appId}", change, ct).ConfigureAwait(false);
             completed = true;
             var elapsed = timer.Elapsed;
-            progress?.Report($"Uploaded {upload.App.DisplayName} (app ID {appId}).");
+            progress?.Report($"{(existing is null ? "Uploaded" : "Updated")} {upload.App.DisplayName} (app ID {appId}).");
             progress?.Report($"Upload time: {elapsed.TotalSeconds:F2} s total · preparation {prepared.TotalSeconds:F2} s · Azure transfer {(transferred-prepared).TotalSeconds:F2} s · Intune commit {(elapsed-transferred).TotalSeconds:F2} s.");
             return appId;
         }
         finally
         {
-            if (!completed)
+            if (!completed && existing is not null)
+                progress?.Report(switching ? $"It is not certain whether app {appId} was updated. Check its version in Intune → Apps → Windows."
+                    : $"The existing app {appId} was not changed; it keeps its current content.");
+            else if (!completed)
             {
                 // Don't leave an app without content in the tenant: it shows as a broken app in Intune.
                 try
@@ -398,6 +460,41 @@ public sealed class IntuneUploader(HttpClient http, string accessToken)
                 }
             }
         }
+    }
+
+    /// <summary>Checks that this app can take the new content. Nothing changes yet.</summary>
+    private async Task<JsonObject> ReadForUpdateAsync(Win32AppDefinition app, string appId, CancellationToken ct)
+    {
+        JsonObject existing;
+        try { existing = await _graph.GetAsync($"deviceAppManagement/mobileApps/{appId}", ct).ConfigureAwait(false); }
+        catch (GraphException ex) when (ex.Status == System.Net.HttpStatusCode.NotFound)
+        {
+            throw new InvalidOperationException($"{app.DisplayName} is no longer in this tenant. Load the apps again and upload it as a new app.", ex);
+        }
+        if (existing["@odata.type"]?.ToString() != "#microsoft.graph.win32LobApp")
+            throw new InvalidOperationException($"{existing["displayName"]} is not a Win32 app and can't be updated.");
+        // Intune does not change the install behavior of an app that exists.
+        var account = app.Context == InstallContext.System ? "system" : "user";
+        if (existing["installExperience"]?["runAsAccount"]?.ToString() is { } current && !string.Equals(current, account, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException($"{existing["displayName"]} installs as {current} in Intune and this app as {account}. Upload it as a new app.");
+        return existing;
+    }
+
+    /// <summary>
+    /// Only what belongs to the content: version, commands, architecture, restart behavior and detection.
+    /// Name, description, logo, notes, return codes and extra requirement rules may have been edited in Intune and stay.
+    /// </summary>
+    internal static JsonObject UpdateBody(JsonObject existing, JsonObject full)
+    {
+        var body = new JsonObject { ["@odata.type"] = "#microsoft.graph.win32LobApp" };
+        foreach (var name in new[] { "displayVersion", "fileName", "setupFilePath", "installCommandLine", "uninstallCommandLine", "applicableArchitectures" })
+            body[name] = full[name]?.DeepClone();
+        var experience = existing["installExperience"]?.DeepClone() as JsonObject ?? full["installExperience"]!.DeepClone().AsObject();
+        experience["deviceRestartBehavior"] = full["installExperience"]!["deviceRestartBehavior"]!.DeepClone();
+        body["installExperience"] = experience;
+        body["rules"] = new JsonArray([.. (existing["rules"] as JsonArray ?? []).OfType<JsonObject>()
+            .Where(rule => rule["ruleType"]?.ToString() != "detection").Concat(full["rules"]!.AsArray().OfType<JsonObject>()).Select(rule => (JsonNode)rule.DeepClone())]);
+        return body;
     }
 
     internal static JsonObject AppBody(PackageProject project, Win32AppDefinition app, IntuneWinFile package, byte[] detection, string? privacyUrl)

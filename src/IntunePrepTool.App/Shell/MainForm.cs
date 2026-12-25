@@ -197,6 +197,7 @@ internal sealed class MainForm : Form, IShell
         Commands.Handle(AppCommandId.CreateIntunewin, _packages.CreateIntuneWin, HasProject);
         Commands.Handle(AppCommandId.UploadToIntune, _packages.UploadToIntune, HasProject);
         Commands.Handle(AppCommandId.UploadExistingIntunewin, _packages.UploadExisting);
+        Commands.Handle(AppCommandId.ChangeAssignments, _packages.ChangeAssignments);
         Commands.Handle(AppCommandId.OpenPackageFolder, _packages.OpenPackageFolder, HasProject);
         Commands.Handle(AppCommandId.OpenGeneratedSource, () => _packages.OpenBuildFolders(false), HasProject);
         Commands.Handle(AppCommandId.OpenBuildOutput, () => _packages.OpenBuildFolders(true), HasProject);

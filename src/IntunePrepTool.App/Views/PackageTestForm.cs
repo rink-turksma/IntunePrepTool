@@ -255,6 +255,7 @@ internal sealed class PackageTestForm : DialogForm
                 await SandboxSession.Closing.WaitAsync(stop.Token);
                 _session = await Task.Run(() => SandboxSession.Create(options, ct: stop.Token, progress: output));
                 await _session.StartAsync(stop.Token);
+                if (_session.Note is { } note) Append(note);
                 _test = new SandboxTest(_session.Channel) { CompareApps = _installers.Length > 0 };
                 _state.Text = "Testing in the Sandbox…";
                 result = await _test.InstallAsync(output, stop.Token);

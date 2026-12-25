@@ -30,6 +30,7 @@ internal enum AppCommandId
     // Upload
     UploadToIntune,
     UploadExistingIntunewin,
+    ChangeAssignments,
 
     // Download
     DownloadFromWinget,

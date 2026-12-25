@@ -44,6 +44,7 @@ internal static class CommandDefinitions
             PlannedDescription = "Upload the current package to one or more tenants, with logo, assignments (all users / all devices) and the option to copy assignments from the previous version." });
         r.Add(new(AppCommandId.UploadExistingIntunewin, "Upload &existing .intunewin...") {
             PlannedDescription = "Upload a .intunewin file that was created earlier (config.csv / package file of an older package)." });
+        r.Add(new(AppCommandId.ChangeAssignments, "Change &assignments in Intune..."));
 
         // Download
         r.Add(new(AppCommandId.DownloadFromWinget, "Source from &Winget...") {

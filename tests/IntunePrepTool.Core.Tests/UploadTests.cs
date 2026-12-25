@@ -13,6 +13,9 @@ internal sealed class FakeIntune : HttpMessageHandler
     public List<(HttpMethod Method, string Url, string Body)> Requests { get; } = [];
     public List<JsonObject> Apps { get; } = [];
     public string? Committed { get; private set; }
+    /// <summary>The app that GET returns, for updates of an existing app.</summary>
+    public JsonObject? Existing { get; init; }
+    public bool FailPatch { get; init; }
     private int _next;
     private bool _awaitingCommit;
     public bool FailStorage { get; init; }
@@ -32,8 +35,8 @@ internal sealed class FakeIntune : HttpMessageHandler
     public Action<JsonObject>? ChangeAssignment { get; init; }
     public bool AddAllDevices { get; init; }
     public Func<Uri, HttpResponseMessage>? AssignmentPage { get; init; }
-    private readonly Dictionary<string, JsonArray> _relationships = [];
-    private readonly Dictionary<string, JsonArray> _assignments = [];
+    internal readonly Dictionary<string, JsonArray> Relationships = [];
+    internal readonly Dictionary<string, JsonArray> Assignments = [];
     public bool DropFilterOnAssign { get; init; }
     public int PendingPolls { get; init; }
     private int _polls;
@@ -71,6 +74,13 @@ internal sealed class FakeIntune : HttpMessageHandler
             json = path.Contains("skiptoken", StringComparison.Ordinal)
                 ? """{"value":[{"id":"old-2","displayName":"7-Zip","displayVersion":"23.01"}]}"""
                 : """{"value":[{"id":"old-1","displayName":"Zoom","displayVersion":"5.0","publisher":"Zoom"}],"@odata.nextLink":"https://graph.microsoft.com/beta/deviceAppManagement/mobileApps?$skiptoken=x"}""";
+        else if (request.Method == HttpMethod.Get && Existing is not null && path == "deviceAppManagement/mobileApps/old-1") json = Existing.ToJsonString();
+        else if (request.Method == HttpMethod.Patch && FailPatch) return new HttpResponseMessage(HttpStatusCode.InternalServerError);
+        else if (request.Method == HttpMethod.Get && path.StartsWith("groups/", StringComparison.Ordinal))
+        {
+            if (path.StartsWith("groups/gone", StringComparison.Ordinal)) return new HttpResponseMessage(HttpStatusCode.NotFound);
+            json = """{"id":"g1","displayName":"SG-Win-Devices"}""";
+        }
         else if (request.Method == HttpMethod.Post && path == "deviceAppManagement/mobileApps")
         {
             Apps.Add(JsonNode.Parse(body)!.AsObject());
@@ -98,12 +108,12 @@ internal sealed class FakeIntune : HttpMessageHandler
                     { Content = new StringContent("""{"error":{"code":"BadRequest","message":"Supersedence not allowed"}}""", Encoding.UTF8, "application/json") };
             var id = path.Split('/')[2];
             var list = JsonNode.Parse(body)!["relationships"]!.AsArray();
-            _relationships[id] = DropRelationships ? [] : JsonNode.Parse(list.ToJsonString())!.AsArray();
+            Relationships[id] = DropRelationships ? [] : JsonNode.Parse(list.ToJsonString())!.AsArray();
         }
         else if (request.Method == HttpMethod.Get && path.EndsWith("/relationships", StringComparison.Ordinal))
         {
             var id = path.Split('/')[2];
-            json = new JsonObject { ["value"] = _relationships.TryGetValue(id, out var list) ? JsonNode.Parse(list.ToJsonString()) : new JsonArray() }.ToJsonString();
+            json = new JsonObject { ["value"] = Relationships.TryGetValue(id, out var list) ? JsonNode.Parse(list.ToJsonString()) : new JsonArray() }.ToJsonString();
         }
         else if (request.Method == HttpMethod.Get && path.StartsWith("groups?", StringComparison.Ordinal))
             json = """{"value":[{"id":"g2","displayName":"SG-Win-Users","groupTypes":[],"securityEnabled":true},{"id":"g1","displayName":"SG-Win-Devices","groupTypes":["DynamicMembership"],"securityEnabled":true}]}""";
@@ -117,14 +127,14 @@ internal sealed class FakeIntune : HttpMessageHandler
                 foreach (var item in list) item!["target"]!.AsObject().Remove("deviceAndAppManagementAssignmentFilterId");
             foreach (var item in list.OfType<JsonObject>()) ChangeAssignment?.Invoke(item);
             if (AddAllDevices) list.Add(IntuneDirectory.Body(new AppAssignment { Target = AssignmentTargetKind.AllDevices }));
-            _assignments[id] = JsonNode.Parse(list.ToJsonString())!.AsArray();
+            Assignments[id] = JsonNode.Parse(list.ToJsonString())!.AsArray();
         }
         else if (request.Method == HttpMethod.Get && AssignmentPage is not null && request.RequestUri.AbsolutePath.EndsWith("/assignments", StringComparison.Ordinal))
             return AssignmentPage(request.RequestUri);
         else if (request.Method == HttpMethod.Get && path.EndsWith("/assignments", StringComparison.Ordinal))
         {
             var id = path.Split('/')[2];
-            json = new JsonObject { ["value"] = _assignments.TryGetValue(id, out var list) ? JsonNode.Parse(list.ToJsonString()) : new JsonArray() }.ToJsonString();
+            json = new JsonObject { ["value"] = Assignments.TryGetValue(id, out var list) ? JsonNode.Parse(list.ToJsonString()) : new JsonArray() }.ToJsonString();
         }
         else if (path.EndsWith("/renewUpload", StringComparison.Ordinal))
         {
@@ -599,7 +609,7 @@ public sealed class AssignmentTests : IDisposable
     }
 
     [Fact]
-    public void Validates_assignments()
+    public void ValidatesAssignments()
     {
         Assert.Empty(DeviceGroup().Validate());
         Assert.NotEmpty(new AppAssignment { Target = AssignmentTargetKind.DeviceGroup }.Validate()); // no group

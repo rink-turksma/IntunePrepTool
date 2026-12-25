@@ -27,6 +27,12 @@ internal sealed class UploadForm : DialogForm
         public required Label AssignSummary { get; init; }
         public required ModernButton Assign { get; init; }
         public required bool Built { get; init; }
+        public required ModernComboBox Mode { get; init; }
+
+        /// <summary>The app of the previous upload to this tenant, when it is still there.</summary>
+        public TenantApp? Previous { get; set; }
+
+        public bool Update => Previous is not null && Mode.SelectedIndex == 1;
         public List<Supersedence> Supersedes { get; set; } = [];
     }
 
@@ -88,7 +94,7 @@ internal sealed class UploadForm : DialogForm
         intro.Controls.Add(Ui.Text($"Upload {project.Name} to Intune", Theme.Title));
         intro.Controls.Add(Ui.Secondary(external != null ? $"Existing archive: {external.File}. Settings apply to this upload only." :
                                         "Each Win32 app is uploaded from its last Create .intunewin, in install order. Dependencies between the apps " +
-                                        "are set automatically. Optionally choose existing apps in the tenant that the new app supersedes.", S(920))
+                                        "are set automatically. An app that you uploaded before can be updated in place, or superseded by a new app.", S(920))
             .With(l => l.Margin = new Padding(0, S(4), 0, S(12))));
         layout.Controls.Add(intro, 0, 0);
 
@@ -107,7 +113,7 @@ internal sealed class UploadForm : DialogForm
         grid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, S(360)));
         grid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, S(376))); // AutoSize keeps the width of the first text and cuts off longer ones
         grid.Controls.Add(Ui.Caption("App (install order)"), 0, 0);
-        grid.Controls.Add(Ui.Caption("Supersedes apps in tenant"), 1, 0);
+        grid.Controls.Add(Ui.Caption("In Intune"), 1, 0);
         grid.Controls.Add(Ui.Caption("Assignments (saved per tenant)"), 2, 0);
         var row = 1;
         foreach (var app in project.GetWin32Apps())
@@ -127,9 +133,13 @@ internal sealed class UploadForm : DialogForm
             var cell = Ui.Stack();
             cell.Controls.Add(include);
             cell.Controls.Add(info);
-            var summary = Ui.Secondary("None", S(380)).With(l => l.Margin = new Padding(0, S(6), 0, S(2)));
-            var choose = new ModernButton("Choose apps…", ButtonVariant.Secondary) { Enabled = false, AccessibleName = $"Choose superseded apps for {app.DisplayName}" };
+            var summary = Ui.Secondary("New app, supersedes nothing", S(340)).With(l => l.Margin = new Padding(0, S(6), 0, S(2)));
+            var choose = new ModernButton("Superseded apps…", ButtonVariant.Secondary) { Enabled = false, AccessibleName = $"Choose superseded apps for {app.DisplayName}" };
             var supersedeCell = Ui.Stack();
+            var mode = new ModernComboBox { Width = S(330), Visible = false, Margin = new Padding(0, S(4), 0, 0), AccessibleName = $"New app or update for {app.DisplayName}" };
+            mode.Items.AddRange(["Upload as a new app", "Update the existing app"]);
+            mode.SelectedIndex = 0;
+            supersedeCell.Controls.Add(mode);
             supersedeCell.Controls.Add(summary);
             supersedeCell.Controls.Add(choose.With(b => b.Margin = new Padding(0, 0, 0, S(8))));
             var assignSummary = Ui.Secondary("None", S(364)).With(l => l.Margin = new Padding(0, S(6), 0, S(2)));
@@ -137,7 +147,8 @@ internal sealed class UploadForm : DialogForm
             var assignCell = Ui.Stack();
             assignCell.Controls.Add(assignSummary);
             assignCell.Controls.Add(assign.With(b => b.Margin = new Padding(0, 0, 0, S(8))));
-            var appRow = new AppRow { App = app, Include = include, Summary = summary, Choose = choose, AssignSummary = assignSummary, Assign = assign, Built = built };
+            var appRow = new AppRow { App = app, Include = include, Summary = summary, Choose = choose, AssignSummary = assignSummary, Assign = assign, Built = built, Mode = mode };
+            mode.SelectedIndexChanged += (_, _) => { ShowSummary(appRow); ShowAssignments(appRow); UpdateButtons(); };
             choose.Click += (_, _) => ChooseSupersedence(appRow);
             assign.Click += (_, _) => EditAssignments(appRow);
             include.CheckedChanged += (_, _) => UpdateButtons();
@@ -171,7 +182,7 @@ internal sealed class UploadForm : DialogForm
         {
             _directory = null;
             _tenantApps = [];
-            foreach (var row in _rows) { row.Supersedes.Clear(); ShowSummary(row); ShowAssignments(row); }
+            foreach (var row in _rows) { row.Supersedes.Clear(); SetPrevious(row, null); ShowSummary(row); ShowAssignments(row); }
             _message.Visible = false;
             SelectMissing();
             await LoadTenantAppsAsync();
@@ -232,8 +243,9 @@ internal sealed class UploadForm : DialogForm
         foreach (var row in _rows)
         {
             row.Include.Enabled = !_running && row.Built;
-            row.Choose.Enabled = !_running && row.Built && _tenantApps.Count > 0;
-            row.Assign.Enabled = !_running && _directory is not null && SelectedTenant is not null;
+            row.Choose.Enabled = !_running && row.Built && _tenantApps.Count > 0 && !row.Update;
+            row.Mode.Enabled = !_running && row.Built;
+            row.Assign.Enabled = !_running && _directory is not null && SelectedTenant is not null && !row.Update;
         }
     }
 
@@ -276,7 +288,9 @@ internal sealed class UploadForm : DialogForm
                 // Keep choices that still exist; suggest the version this package uploaded last time (Replace).
                 row.Supersedes = row.Supersedes.Where(s => apps.Any(a => a.Id == s.AppId)).ToList();
                 var previousId = _project.FindApp(row.App.Target)?.IntuneAppIds.GetValueOrDefault(tenant.Name);
-                if (row.Supersedes.Count == 0 && apps.FirstOrDefault(a => a.Id == previousId) is { } previous)
+                var previous = apps.FirstOrDefault(a => a.Id == previousId);
+                SetPrevious(row, _external is null ? previous : null);
+                if (row.Supersedes.Count == 0 && previous is not null)
                     row.Supersedes.Add(new Supersedence(previous.Id, previous.ToString(), Replace: true));
                 ShowSummary(row);
                 ShowAssignments(row);
@@ -284,6 +298,13 @@ internal sealed class UploadForm : DialogForm
         }, "The apps could not be loaded");
         if (_tenantApps.Count == 0 && !_tenantState.Text.Contains("Win32 app(s)", StringComparison.Ordinal))
             _tenantState.Text = "The apps of the tenant are not loaded. Supersedence can be chosen after Load apps from tenant.";
+    }
+
+    private static void SetPrevious(AppRow row, TenantApp? previous)
+    {
+        if (previous is null || previous.Id != row.Previous?.Id) row.Mode.SelectedIndex = 0;
+        row.Previous = previous;
+        row.Mode.Visible = previous is not null;
     }
 
     private void ChooseSupersedence(AppRow row)
@@ -300,6 +321,12 @@ internal sealed class UploadForm : DialogForm
 
     private void ShowAssignments(AppRow row)
     {
+        if (row.Update)
+        {
+            row.AssignSummary.Text = "Stay as they are in Intune";
+            row.AssignSummary.ForeColor = Theme.Text;
+            return;
+        }
         var list = AssignmentsOf(row);
         row.AssignSummary.Text = list.Count == 0 ? "None (assign later in Intune)" : string.Join(Environment.NewLine, list.Select(a => a.Description));
         row.AssignSummary.ForeColor = list.Count == 0 ? Theme.TextTertiary : Theme.Text;
@@ -321,9 +348,15 @@ internal sealed class UploadForm : DialogForm
 
     private static void ShowSummary(AppRow row)
     {
+        if (row.Update)
+        {
+            row.Summary.Text = $"{row.Previous} gets the new content, version, commands and detection. Name, texts, logo and supersedence stay.";
+            row.Summary.ForeColor = Theme.Text;
+            return;
+        }
         row.Summary.Text = row.Supersedes.Count == 0
-            ? "None"
-            : string.Join(Environment.NewLine, row.Supersedes.Select(s => $"{s.DisplayName}  ({(s.Replace ? "replace" : "update")})"));
+            ? "New app, supersedes nothing"
+            : "Supersedes " + string.Join(Environment.NewLine + "Supersedes ", row.Supersedes.Select(s => $"{s.DisplayName}  ({(s.Replace ? "replace" : "update")})"));
         row.Summary.ForeColor = row.Supersedes.Count == 0 ? Theme.TextTertiary : Theme.Text;
     }
 
@@ -332,13 +365,29 @@ internal sealed class UploadForm : DialogForm
         if (_running || SelectedTenant is not { } tenant) return;
         var chosen = _rows.Where(r => r.Include.Checked).ToList();
         var supersedes = chosen
-            .Where(r => r.Supersedes.Count > 0)
+            .Where(r => r.Supersedes.Count > 0 && !r.Update)
             .ToDictionary(r => r.App.Target, r => (IReadOnlyList<Supersedence>)r.Supersedes.ToList());
+        var updates = chosen.Where(r => r.Update).ToDictionary(r => r.App.Target, r => r.Previous!.Id);
+        if (updates.Count > 0)
+        {
+            var page = new TaskDialogPage
+            {
+                Caption = "Upload to Intune", Icon = TaskDialogIcon.Warning, Heading = "Update the existing app in Intune?",
+                Text = string.Join(Environment.NewLine, chosen.Where(r => r.Update).Select(r => $"{r.Previous}  →  {r.App.DisplayName} {_project.Version}")) +
+                       $"{Environment.NewLine}{Environment.NewLine}The new content goes to everyone in {tenant.Name} who has this app assigned. " +
+                       "Where it is required, devices install it when the new detection script does not find the app."
+            };
+            var update = new TaskDialogButton("Update");
+            page.Buttons.Add(update);
+            page.Buttons.Add(TaskDialogButton.Cancel);
+            page.DefaultButton = TaskDialogButton.Cancel;
+            if (TaskDialog.ShowDialog(this, page) != update) return;
+        }
         await RunAsync(async ct =>
         {
             Log("Checking selected build files and sources…");
             var targets = chosen.Select(r => r.App.Target).ToArray();
-            var plan = await Task.Run(() => IntuneUploader.Plan(_project, targets, supersedes, tenant.Name, _external, ct), ct);
+            var plan = await Task.Run(() => IntuneUploader.Plan(_project, targets, supersedes, tenant.Name, _external, ct, updates), ct);
             var existing = _project.Apps
                 .Where(a => a.IntuneAppIds.ContainsKey(tenant.Name) && AppTarget.TryParse(a.Key, out _))
                 .ToDictionary(a => { AppTarget.TryParse(a.Key, out var t); return t; }, a => a.IntuneAppIds[tenant.Name]);
@@ -392,7 +441,7 @@ internal sealed class UploadForm : DialogForm
         var problems = 0;
         foreach (var result in results)
         {
-            lines.Add($"{result.DisplayName}: uploaded.");
+            lines.Add($"{result.DisplayName}: {(result.Updated ? "existing app updated" : "uploaded")}.");
             if (result.Relationships is { } relationships)
             {
                 if (!relationships.Success) problems++;
@@ -408,6 +457,10 @@ internal sealed class UploadForm : DialogForm
                     ? $"  Assignments set and confirmed ({assignments.Lines.Count})."
                     : $"  Assignments NOT complete: {assignments.Error}");
                 lines.AddRange(assignments.Lines.Select(l => "  " + l.Trim()));
+            }
+            else if (result.Updated)
+            {
+                lines.Add("  Assignments and supersedence not changed.");
             }
             else
             {
