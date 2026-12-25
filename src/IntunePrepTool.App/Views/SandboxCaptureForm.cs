@@ -88,7 +88,8 @@ internal sealed class SandboxCaptureForm : DialogForm
         _list.Columns.Add("What", S(420));
         _list.Columns.Add("New value", S(250));
         _list.Columns.Add("Before", S(170));
-        _list.Resize += (_, _) => _list.Columns[0].Width = Math.Max(S(200), _list.ClientSize.Width - S(422));
+        // From the outer width: the inner width changes with the scroll bars, and those depend on the columns.
+        _list.SizeChanged += (_, _) => FitColumns();
         _list.ItemChecked += (_, e) =>
         {
             if (_filling || e.Item.Tag is not { } change) return;
@@ -99,6 +100,12 @@ internal sealed class SandboxCaptureForm : DialogForm
         _all.CheckedChanged += (_, _) => Fill();
         _add.Click += async (_, _) => await SendAsync();
         Compact();
+    }
+
+    private void FitColumns()
+    {
+        var width = Math.Max(S(200), _list.Width - SystemInformation.VerticalScrollBarWidth - S(424));
+        if (_list.Columns[0].Width != width) _list.Columns[0].Width = width;
     }
 
     private string AppNames => string.Join(" and ", _job.Apps.Select(a => a.Name).Distinct());
@@ -129,8 +136,14 @@ internal sealed class SandboxCaptureForm : DialogForm
 
     private void Report(string state)
     {
-        try { File.WriteAllText(Path.Combine(_results, StateFile), state); }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        // The PC reads this file at the same time; a missed state would leave it waiting.
+        for (var i = 0; ; i++)
+            try { File.WriteAllText(Path.Combine(_results, StateFile), state); return; }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                if (i == 20) return;
+                Thread.Sleep(25);
+            }
     }
 
     // ---- 1. Install ----

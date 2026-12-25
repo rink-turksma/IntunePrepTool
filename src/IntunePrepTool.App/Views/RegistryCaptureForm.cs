@@ -159,7 +159,8 @@ internal sealed class RegistryCaptureForm : DialogForm
         _list.Columns.Add("Name", S(124));
         _list.Columns.Add("Before", S(135));
         _list.Columns.Add("After", S(135));
-        _list.Resize += (_, _) => _list.Columns[2].Width = Math.Max(S(142), _list.ClientSize.Width - S(606));
+        _list.SizeChanged += (_, _) => // from the outer width, so that scroll bars and columns don't change each other
+            _list.Columns[2].Width = Math.Max(S(142), _list.Width - SystemInformation.VerticalScrollBarWidth - S(608));
         layout.Controls.Add(_split, 0, 1);
         _status.Margin = new Padding(0, S(6), 0, S(4));
         top.Controls.Add(_status);

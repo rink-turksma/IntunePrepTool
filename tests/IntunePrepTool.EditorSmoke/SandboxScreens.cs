@@ -122,7 +122,7 @@ internal static class SandboxScreens
         var folders = new CaptureFolders(profile, data, programs, "");
         var job = new SandboxJob(true, null, PackageArchitecture.X64, [new("Contoso Reader", "System")]);
         using var form = (Form)Activator.CreateInstance(type, job, channel, results, folders)!;
-        string State() { try { return File.ReadAllText(Path.Combine(results, "state.txt")); } catch (IOException) { return ""; } }
+        string? State() => SandboxChannel.ReadText(Path.Combine(results, "state.txt"), 20);
         form.Show();
         WaitFor("install output", () => All(form).OfType<TextBox>().Any(t => t.Text.Contains("exit code: 0")));
         Render(form, "sandbox-1-install");

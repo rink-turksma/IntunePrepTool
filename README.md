@@ -157,6 +157,9 @@ Choose **Windows Sandbox** in the test window to keep your PC unchanged. IntuneP
 the steps of Intune: detection, install, detection, uninstall, detection. A System app runs as SYSTEM, a User app as the
 Sandbox user. **Test install** leaves the Sandbox open so that you can look around; **Test uninstall too** goes on from there.
 
+For an EXE, **Test install** compares the installed apps before and after, also in the Sandbox, and suggests the uninstall
+command. Paths in the profile of the test user become `%LOCALAPPDATA%`, `%APPDATA%` or `%USERPROFILE%`.
+
 Windows Sandbox is an optional item on the Prerequisites page. The page checks the Windows edition, version, processor,
 memory and virtualization, and installs it when the PC is suitable (Windows restarts once). Winget and Chocolatey are not
 part of the Sandbox.
