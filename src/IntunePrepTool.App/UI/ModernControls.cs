@@ -315,6 +315,10 @@ internal sealed class StatusIcon : Control
         _timer.Enabled = _kind == StatusKind.Busy && Visible;
     }
 
+    /// <summary>A step that still has to come shows its number.</summary>
+    [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
+    public int Number { get; init; }
+
     public static (string Glyph, Color Fore, Color Back) Style(StatusKind kind) => kind switch
     {
         StatusKind.Success => (Icons.Check, Theme.Success, Theme.SuccessSubtle),
@@ -343,6 +347,14 @@ internal sealed class StatusIcon : Control
         }
 
         var (glyph, fore, back) = Style(_kind);
+        if (_kind == StatusKind.Neutral && Number > 0)
+        {
+            using var fill = new SolidBrush(back);
+            g.FillEllipse(fill, rect);
+            TextRenderer.DrawText(g, Number.ToString(System.Globalization.CultureInfo.InvariantCulture), Theme.Caption, new Rectangle(0, 0, Width, Height), Theme.TextSecondary,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+            return;
+        }
         Icons.DrawInCircle(g, glyph, rect, back, fore, Width / Factor * 0.32f); // points, not pixels
     }
 

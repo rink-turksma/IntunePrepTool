@@ -66,7 +66,7 @@ internal sealed class CaptureInSandboxForm : DialogForm
         _steps = new (StatusIcon, Label, Label)[texts.Length];
         for (var i = 0; i < texts.Length; i++)
         {
-            var icon = new StatusIcon(S(22)) { Margin = new Padding(0, S(2), S(12), S(20)) };
+            var icon = new StatusIcon(S(22)) { Number = i + 1, Margin = new Padding(0, S(2), S(12), S(20)) };
             var words = Ui.Stack(S(10));
             _steps[i] = (icon, Ui.Text(texts[i].Item1, Theme.BodyStrong, Theme.Text, S(500)), Ui.Text(texts[i].Item2, Theme.Body, Theme.TextSecondary, S(500)));
             words.Controls.AddRange([_steps[i].Title, _steps[i].Text]);

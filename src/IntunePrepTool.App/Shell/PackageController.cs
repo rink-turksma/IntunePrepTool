@@ -51,13 +51,15 @@ internal sealed class PackageController(IShell shell)
             var problem = ScriptGenerator.Issues(component, uninstall == false).FirstOrDefault(i => i.Severity == ValidationSeverity.Error);
             if (problem != null) throw new InvalidOperationException($"{component.Title}: {problem.Message}");
         }
-        if (uninstall is bool remove && app.Components.All(c => c switch
+        static bool HasAction(PackageComponent component, bool remove) => component switch
         {
-            PowerShellScriptComponent ps => !ps.HasAction(remove),
-            FileFolderComponent files => !files.Items.Any(i => i.OnUninstall == remove || remove && i.RemoveOnUninstall),
-            RegistryComponent registry => !registry.Entries.Any(i => i.OnUninstall == remove),
-            _ => false
-        }))
+            PowerShellScriptComponent ps => ps.HasAction(remove),
+            FileFolderComponent files => files.Items.Any(i => i.OnUninstall == remove || remove && i.RemoveOnUninstall),
+            RegistryComponent registry => registry.Entries.Any(i => i.OnUninstall == remove),
+            _ => true
+        };
+        // An app that installs something also registers its version, and the uninstall always removes that.
+        if (uninstall is bool remove && !app.Components.Any(c => HasAction(c, remove) || remove && HasAction(c, false)))
             throw new InvalidOperationException(remove ? "No uninstall actions configured." : "No install actions configured.");
         if (project.FilePath is null && !SaveAs()) return null;
         var root = BuildRoot(project) + (uninstall.HasValue ? "-test" : "");
@@ -468,6 +470,9 @@ internal sealed class PackageController(IShell shell)
                 return;
             }
 
+            // The results are on this PC. Close the Sandbox now: a question below must not wait behind its window.
+            sandbox.Close();
+            (shell.Window as Form)?.Activate();
             PackageComponent? selected = null;
             var added = 0;
             foreach (var (user, registry, files) in new[] { (false, result.MachineRegistry, result.MachineFiles), (true, result.UserRegistry, result.UserFiles) })

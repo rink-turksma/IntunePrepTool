@@ -173,7 +173,8 @@ part of the Sandbox.
 3. Clear what you don't want and click **Add to package**. The Sandbox closes by itself.
 
 Settings of the computer go to the System app, settings of the user to the User app. When the package has no such app yet,
-IntunePrepTool offers to add it. Changes that Windows makes by itself are hidden, and values that contain the profile path of
+IntunePrepTool offers to add it. A file that a user already has is kept; choose **Replace files that users
+already have** to overwrite it. Changes that Windows makes by itself are hidden, and values that contain the profile path of
 the Sandbox are not selected.
 
 The package is shared read-only with the Sandbox; only a separate result folder is writable. Everything that comes back is checked

@@ -76,7 +76,7 @@ public sealed record SandboxCapture
     private sealed record Item(bool User, FileFolderAction Action, string Destination, string? Source, bool Overwrite);
 
     /// <summary>In the Sandbox: writes the chosen changes to the shared folder.</summary>
-    public static void Write(string resultFolder, IEnumerable<RegistryChange> registry, IEnumerable<FileChange> files, CaptureFolders folders, CancellationToken ct)
+    public static void Write(string resultFolder, IEnumerable<RegistryChange> registry, IEnumerable<FileChange> files, CaptureFolders folders, CancellationToken ct, bool replaceExisting = false)
     {
         var target = Path.Combine(resultFolder, FolderName);
         if (Directory.Exists(target)) Directory.Delete(target, true);
@@ -93,7 +93,7 @@ public sealed record SandboxCapture
         {
             var source = Path.Combine(target, context.Key ? "user" : "machine");
             var entries = FileCapture.Prepare([.. context], context.Key ? InstallContext.User : InstallContext.System, false, source, ct);
-            items.AddRange(entries.Select(e => new Item(context.Key, e.Action, e.DestinationPath, e.SourcePath, e.Overwrite)));
+            items.AddRange(entries.Select(e => new Item(context.Key, e.Action, e.DestinationPath, e.SourcePath, e.Overwrite || replaceExisting && e.Action == FileFolderAction.Copy)));
         }
         File.WriteAllText(Path.Combine(target, FilesFile), JsonSerializer.Serialize(items));
         File.WriteAllText(Path.Combine(target, DoneFile), "done"); // last: from now on the PC reads the folder

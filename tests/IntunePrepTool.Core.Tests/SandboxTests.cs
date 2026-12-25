@@ -405,11 +405,14 @@ public sealed class SandboxTests : IDisposable
         Assert.Equal("Value", Assert.Single(back.UserRegistry).ValueName);
         Assert.Equal(RegistryAction.RemoveValue, Assert.Single(back.MachineRegistry).Action);
         var entry = Assert.Single(back.MachineFiles);
+        Assert.False(entry.Overwrite); // a user keeps his own file, unless chosen otherwise
         Assert.Equal(Path.Combine(data, "Contoso", "license.dat"), entry.DestinationPath);
         SandboxCapture.ImportFiles(results, false, back.MachineFiles, source, default);
         Assert.Equal("abc", File.ReadAllText(Path.Combine(source, entry.SourcePath!)));
         Assert.Single(back.UserFiles);
         Assert.Equal(2, back.UserCount);
+        SandboxCapture.Write(results, [], files, folders, default, replaceExisting: true);
+        Assert.All(SandboxCapture.Read(results).MachineFiles, e => Assert.True(e.Overwrite));
     }
 
     [Theory]

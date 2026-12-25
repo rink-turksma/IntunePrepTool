@@ -38,7 +38,9 @@ internal sealed class SandboxCaptureForm : DialogForm
         Dock = DockStyle.Fill, View = View.Details, CheckBoxes = true, FullRowSelect = true, HideSelection = false,
         BorderStyle = BorderStyle.None, ShowItemToolTips = true, ShowGroups = true, BackColor = Theme.Surface, ForeColor = Theme.Text, AccessibleName = "Changes"
     };
-    private readonly ModernCheckBox _all = new("Also show what Windows changed by itself");
+    private readonly ModernCheckBox _all = new("Show Windows changes too");
+    // Off by default: a user who worked with the app before keeps his own settings.
+    private readonly ModernCheckBox _replace = new("Replace files that users already have");
     private readonly ModernButton _add = new("Add to package", ButtonVariant.Primary, Icons.Check);
     private CaptureSnapshot? _baseline;
     private CaptureChanges? _changes;
@@ -248,7 +250,8 @@ internal sealed class SandboxCaptureForm : DialogForm
         Fill();
         var more = new ModernButton("Change more settings");
         more.Click += (_, _) => ShowSetup(shortcuts);
-        Footer(_add, more, _all.With(a => a.Margin = new Padding(S(14), S(7), 0, 0)));
+        _replace.Visible = changes.Files.Any(f => f.Before == null);
+        Footer(_add, more, _replace.With(a => a.Margin = new Padding(S(14), S(7), 0, 0)), _all.With(a => a.Margin = new Padding(S(14), S(7), 0, 0)));
         Report(StateReview);
     }
 
@@ -346,16 +349,17 @@ internal sealed class SandboxCaptureForm : DialogForm
     private async Task SendAsync()
     {
         var chosen = _list.CheckedItems.Cast<ListViewItem>().Select(i => i.Tag).ToArray();
+        var replace = _replace.Checked;
         Enabled = false;
         Head(StatusKind.Busy, "Adding your changes", "The files and settings go to IntunePrepTool on your PC…");
         try
         {
-            await Task.Run(() => SandboxCapture.Write(_results, chosen.OfType<RegistryChange>(), chosen.OfType<FileChange>(), _folders, _stop.Token));
+            await Task.Run(() => SandboxCapture.Write(_results, chosen.OfType<RegistryChange>(), chosen.OfType<FileChange>(), _folders, _stop.Token, replace));
             _finished = true;
             Compact();
             Show(new Panel());
             Footer();
-            Head(StatusKind.Success, "Done", "Your changes are on their way to the package. This Sandbox closes by itself.");
+            Head(StatusKind.Success, "Done", "Go back to IntunePrepTool on your PC to finish. This Sandbox closes by itself.");
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException or InvalidOperationException or NotSupportedException)
         {
@@ -421,7 +425,7 @@ internal sealed class SandboxCaptureForm : DialogForm
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing) { _list.Dispose(); _log.Dispose(); _all.Dispose(); _add.Dispose(); }
+        if (disposing) { _list.Dispose(); _log.Dispose(); _all.Dispose(); _replace.Dispose(); _add.Dispose(); }
         base.Dispose(disposing);
     }
 }

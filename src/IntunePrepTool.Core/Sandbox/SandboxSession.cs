@@ -43,7 +43,7 @@ public sealed class SandboxSession : IDisposable
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "IntunePrepTool", "Sandbox");
 
     private readonly string _folder;
-    private bool _started, _disposed;
+    private bool _started, _closing, _disposed;
     private DateTime _startedAt;
 
     public string ConfigurationFile { get; }
@@ -187,27 +187,42 @@ public sealed class SandboxSession : IDisposable
     }
 
     /// <summary>
-    /// Closes the Sandbox when it is still open and removes the folder after that, or at the latest with the next session.
+    /// Closes the Sandbox, but keeps the folder with its results until <see cref="Dispose"/>.
     /// Returns at once; <see cref="Closing"/> ends when Windows is ready for a new Sandbox.
     /// </summary>
+    public void Close()
+    {
+        if (_closing || !_started || !IsRunning()) return;
+        _closing = true;
+        RequestClose();
+        Background("Close Windows Sandbox", FinishClosing);
+    }
+
+    /// <summary>Closes the Sandbox when it is still open and removes the folder after that, or at the latest with the next session.</summary>
     public void Dispose()
     {
         if (_disposed) return;
         _disposed = true;
-        if (!_started || !IsRunning())
+        Close();
+        if (Closing.IsCompleted) { SourceCopy.RemoveStaging(_folder); return; }
+        var closing = Closing;
+        Background("Remove Sandbox session", () =>
         {
-            SourceCopy.RemoveStaging(_folder);
-            return;
-        }
-        RequestClose();
+            closing.Wait();
+            if (!IsRunning()) SourceCopy.RemoveStaging(_folder);
+        });
+    }
+
+    /// <summary>A foreground thread: closing IntunePrepTool now must not leave the window of the Sandbox behind.</summary>
+    private static void Background(string name, Action work)
+    {
         var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         Closing = done.Task;
-        // A foreground thread: closing IntunePrepTool now must not leave the window of the Sandbox behind.
         new Thread(() =>
         {
-            try { FinishClosing(); }
+            try { work(); }
             finally { done.SetResult(); }
-        }) { Name = "Close Windows Sandbox" }.Start();
+        }) { Name = name }.Start();
     }
 
     public static Task Closing { get; private set; } = Task.CompletedTask;
@@ -236,6 +251,5 @@ public sealed class SandboxSession : IDisposable
                 }
                 catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException) { } // already gone
         for (var i = 0; i < 20 && IsRunning(); i++) Thread.Sleep(500);
-        if (!IsRunning()) SourceCopy.RemoveStaging(_folder);
     }
 }

@@ -150,10 +150,11 @@ internal static class SandboxScreens
         foreach (var row in Rows().Where(i => !i.Group!.Header.Contains(key) && !i.Group.Header.StartsWith("Files"))) row.Checked = false;
         Render(form, "sandbox-3-review");
         Row("ShowWelcome").Checked = false;
-        var all = All(form).OfType<CheckBox>().Single(c => c.Text.StartsWith("Also show"));
+        var all = All(form).OfType<CheckBox>().Single(c => c.Text.StartsWith("Show Windows"));
         all.Checked = true;
         if (!Rows().Any(i => i.Text.Contains("noise")) || Row("ShowWelcome").Checked) throw new InvalidOperationException("Show everything lost the selection.");
         all.Checked = false;
+        All(form).OfType<CheckBox>().Single(c => c.Text.StartsWith("Replace files")).Checked = true;
         Click(form, "Add ");
         WaitFor("result", () => SandboxCapture.IsReady(results) || All(form).OfType<Label>().Any(l => l.Text == "Not added yet"));
         if (!SandboxCapture.IsReady(results)) throw new InvalidOperationException(string.Join(" ", All(form).OfType<Label>().Select(l => l.Text)));
@@ -164,7 +165,7 @@ internal static class SandboxScreens
         agent.Wait();
 
         var result = SandboxCapture.Read(results);
-        if (result.UserRegistry.Count != 1 || result.UserRegistry[0].ValueName != "Theme" || result.UserFiles.Count != 1 || !result.UserFiles[0].Overwrite || result.MachineFiles.Count != 1)
+        if (result.UserRegistry.Count != 1 || result.UserRegistry[0].ValueName != "Theme" || result.UserFiles.Count != 1 || !result.UserFiles[0].Overwrite || result.MachineFiles.Count != 1 || !result.MachineFiles[0].Overwrite)
             throw new InvalidOperationException($"Wrong result: {result.UserRegistry.Count} {result.UserFiles.Count} {result.MachineRegistry.Count} {result.MachineFiles.Count}");
         var source = Folder("package");
         SandboxCapture.ImportFiles(results, true, result.UserFiles, source, default);
@@ -193,6 +194,14 @@ internal static class SandboxScreens
             Render(test, "sandbox-test");
             All(test).OfType<RadioButton>().Single(r => r.Text == "This PC").Checked = true;
             if (!All(test).Single(c => c.Text == "Run install").Enabled) throw new InvalidOperationException("Test on this PC is blocked.");
+        }
+        // Only captured settings: nothing to undo, but the uninstall removes the registration and can be tested.
+        using (var remove = (Form)Activator.CreateInstance(app.GetType("IntunePrepTool.App.Views.PackageTestForm", true)!, generated, true, false, settings)!)
+        {
+            remove.StartPosition = FormStartPosition.Manual;
+            remove.Location = new Point(10, 10);
+            remove.Show();
+            Render(remove, "sandbox-uninstall");
         }
         using var capture = (Form)Activator.CreateInstance(app.GetType("IntunePrepTool.App.Views.CaptureInSandboxForm", true)!,
             new List<GeneratedApp> { generated }, settings, PackageArchitecture.X64)!;
