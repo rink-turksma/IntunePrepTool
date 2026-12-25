@@ -15,13 +15,13 @@ With IntunePrepTool, administrators can:
 - Easily configure **Registry keys (HKCU/HKLM)**, create **shortcuts**, and perform **file/folder actions** using the built-in Building Blocks feature.  
 
 Built for **efficiency, transparency, and automation**, IntunePrepTool helps IT admins save time and reduce errors during app deployment.  
-
+Created by **Rink Turksma** using *SAPIEN PowerShell Studio*.  
 ---
 
 New version coming soon! 
 <img width="1386" height="873" alt="image" src="https://github.com/user-attachments/assets/41324fe6-e8d5-4796-a279-c658a27d1eda" />
 
-Created by **Rink Turksma** using *SAPIEN PowerShell Studio*.  
+
 
 ## Imported Bug fixes! 
 
