@@ -1,6 +1,9 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Text;
+using System.Text.Json;
+using IntunePrepTool.Core.Building;
+using IntunePrepTool.Core.Packaging;
 
 namespace IntunePrepTool.Core.Sandbox;
 
@@ -88,6 +91,31 @@ public sealed class SandboxChannel(string commandFolder, string resultFolder)
             if (!string.IsNullOrWhiteSpace(error)) throw new InvalidOperationException($"The Sandbox could not run {action}: {Clean(error)}");
             await Task.Delay(Poll, ct).ConfigureAwait(false);
         }
+    }
+
+    /// <summary>The uninstall entries of the Sandbox. Unusable items are left out: the list only leads to suggestions that the user reviews.</summary>
+    public async Task<IReadOnlyList<UninstallEntry>> ReadInstalledAsync(CancellationToken ct)
+    {
+        var name = _next.ToString("0000", CultureInfo.InvariantCulture);
+        await RunAsync("apps", 0, null, ct).ConfigureAwait(false);
+        return ParseInstalled(ReadText(Path.Combine(resultFolder, name + ".json"), 4 * 1024 * 1024));
+    }
+
+    private sealed record InstalledItem(string? Context, string? View, string? Key, string? DisplayName, string? DisplayVersion, string? Publisher,
+        string? UninstallString, string? QuietUninstallString, string? InstallDate);
+
+    internal static IReadOnlyList<UninstallEntry> ParseInstalled(string? json)
+    {
+        List<InstalledItem?>? items;
+        try { items = JsonSerializer.Deserialize<List<InstalledItem?>>(json ?? ""); }
+        catch (JsonException ex) { throw new InvalidDataException("The Sandbox returned an unreadable list of installed apps.", ex); }
+        static bool Fits(string? text) => text is null || text.Length <= MaxLine && !text.Any(char.IsControl);
+        return [.. (items ?? []).OfType<InstalledItem>()
+            .Where(i => i.Context is "System" or "User" && i.View is "Registry32" or "Registry64" && !string.IsNullOrWhiteSpace(i.Key) && !i.Key.Contains('\\') &&
+                new[] { i.Key, i.DisplayName, i.DisplayVersion, i.Publisher, i.UninstallString, i.QuietUninstallString, i.InstallDate }.All(Fits))
+            .Select(i => new UninstallEntry(Enum.Parse<InstallContext>(i.Context!), i.View!, i.Key!, string.IsNullOrWhiteSpace(i.DisplayName) ? i.Key! : i.DisplayName,
+                i.DisplayVersion ?? "", i.Publisher ?? "", i.UninstallString ?? "", i.QuietUninstallString ?? "", i.InstallDate ?? ""))
+            .DistinctBy(e => e.Location, StringComparer.OrdinalIgnoreCase)];
     }
 
     /// <summary>Text written by the other side; null when it isn't there (yet). Links are never followed.</summary>

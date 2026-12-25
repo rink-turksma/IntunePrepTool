@@ -35,8 +35,42 @@ public sealed record UninstallSuggestion(UninstallEntry Entry, bool IsNew, ExeUn
     }
 }
 
+/// <summary>
+/// The profile of the user who tested the installer. A per-user installer registers its uninstaller with that full path,
+/// which exists on no other device; the package needs %LOCALAPPDATA% and so on.
+/// </summary>
+public sealed record ProfileFolders(IReadOnlyList<(string Path, string Variable)> Folders)
+{
+    internal static readonly string[] Variables = ["LOCALAPPDATA", "APPDATA", "USERPROFILE"]; // from specific to general
+
+    public static ProfileFolders Current() => new([.. Variables.Select(name => (Environment.GetEnvironmentVariable(name) ?? "", name))]);
+
+    /// <summary>With the short name too: programs in the Sandbox often register that one.</summary>
+    public static ProfileFolders Of(params string[] profiles) => new([.. profiles.SelectMany(p => new[]
+        { ($@"{p}\AppData\Local", "LOCALAPPDATA"), ($@"{p}\AppData\Roaming", "APPDATA"), (p, "USERPROFILE") })]);
+
+    public static bool IsPersonal(string? path) => path != null &&
+        Regex.IsMatch(path, @"^[A-Z]:\\Users\\(?!Public\\)[^\\]+\\", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    public string Replace(string text)
+    {
+        foreach (var (path, variable) in Folders)
+            if (path.Length > 3) text = text.Replace(path + "\\", $"%{variable}%\\", StringComparison.OrdinalIgnoreCase);
+        return text;
+    }
+}
+
 public static class UninstallDiscovery
 {
+    /// <summary>
+    /// What an installer added or changed. HKCU can be shared by both registry views; only identical results are combined.
+    /// Commands of a User app no longer point to the profile in which it was tested.
+    /// </summary>
+    public static UninstallSuggestion[] Suggest(IEnumerable<UninstallEntry> before, IEnumerable<UninstallEntry> after, ProfileFolders profile) =>
+        [.. Compare(before, after).DistinctBy(s => s.Entry.Context == InstallContext.User ? s.Entry with { View = "" } : s.Entry)
+            .Select(s => s.Entry.Context != InstallContext.User ? s :
+                s with { Target = profile.Replace(s.Target), Arguments = profile.Replace(s.Arguments) })];
+
     private static readonly Regex Exe = new("""^\s*(?:"(?<path>[^"]+\.exe)"|(?<path>[^"]+?\.exe))(?=\s|$)\s*(?<args>.*)$""",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(150));
     private static readonly Regex Msi = new(

@@ -123,6 +123,8 @@ public sealed class ExeComponent : PackageComponent
 
         if (UninstallMode == ExeUninstallMode.OtherExe && !Building.UninstallDiscovery.IsInstalledExe(UninstallExePath))
             yield return Error("Enter an absolute path to the installed uninstall EXE without quotes or arguments.");
+        if (UninstallMode == ExeUninstallMode.OtherExe && Building.ProfileFolders.IsPersonal(UninstallExePath))
+            yield return Warning(@"The uninstall path is in the profile of one user and does not exist on other devices. Use %LOCALAPPDATA%\… or %APPDATA%\… instead.");
 
         if (UninstallMode == ExeUninstallMode.MsiExec && (!Guid.TryParse(ProductCode, out var code) || code == Guid.Empty))
             yield return Error("Enter a valid MSI product code.");

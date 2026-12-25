@@ -68,6 +68,32 @@ function Send-Log([string]$From, [string]$To, [long]$Position) {
     finally { $source.Dispose() }
 }
 
+function Get-InstalledApps {
+    # The uninstall entries, for the suggestions of an EXE installer. The PC checks them before use.
+    $list = New-Object System.Collections.ArrayList
+    foreach ($context in 'System', 'User') {
+        $hive = if ($context -eq 'System') { 'LocalMachine' } else { 'CurrentUser' }
+        foreach ($view in 'Registry32', 'Registry64') {
+            $base = [Microsoft.Win32.RegistryKey]::OpenBaseKey($hive, $view)
+            $uninstall = $base.OpenSubKey('SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall')
+            if (!$uninstall) { continue }
+            foreach ($id in $uninstall.GetSubKeyNames()) {
+                try { $key = $uninstall.OpenSubKey($id) } catch { continue }
+                if (!$key) { continue }
+                $entry = [ordered]@{ Context = $context; View = $view; Key = $id }
+                foreach ($value in 'DisplayName', 'DisplayVersion', 'Publisher', 'UninstallString', 'QuietUninstallString', 'InstallDate') {
+                    $entry[$value] = $key.GetValue($value, $null, 'DoNotExpandEnvironmentNames') -as [string]
+                }
+                $key.Dispose()
+                if ($entry.UninstallString -or $entry.QuietUninstallString) { [void]$list.Add($entry) }
+            }
+            $uninstall.Dispose()
+            $base.Dispose()
+        }
+    }
+    return ConvertTo-Json -InputObject @($list) -Compress
+}
+
 function Start-Step([string]$Name, [string]$File, [string]$Context) {
     $arguments = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File $work\agent.ps1 -Worker -Script $File -Log $work\logs\$Name.log -Exit $work\logs\$Name.exit"
     if ($Context -ne 'System') {
@@ -109,8 +135,14 @@ while ($true) {
     if (Test-Path "$in\close") { break }
     $name = $next.ToString('0000')
     try {
-        if ($phase -eq 'idle' -and (Test-Path "$commands\$name.cmd")) {
-            $action, $index = [IO.File]::ReadAllText("$commands\$name.cmd").Trim() -split '\|'
+        $command = if ($phase -eq 'idle' -and (Test-Path "$commands\$name.cmd")) { [IO.File]::ReadAllText("$commands\$name.cmd").Trim() }
+        if ($command -eq 'apps|0') {
+            Write-Result "$results\$name.json" (Get-InstalledApps)
+            Write-Result "$results\$name.exit" '0'
+            $next++
+        }
+        elseif ($command) {
+            $action, $index = $command -split '\|'
             if ($action -notin 'install', 'uninstall', 'detection') { throw "Unknown command $action" }
             $index = [int]$index
             $app = @($job.Apps)[$index]

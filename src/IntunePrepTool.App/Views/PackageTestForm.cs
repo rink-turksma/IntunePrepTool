@@ -40,7 +40,7 @@ internal sealed class PackageTestForm : DialogForm
     private SandboxSession? _session;
     private SandboxTest? _test;
     private CancellationTokenSource? _stop;
-    private bool _installedInSandbox;
+    private bool _installedInSandbox, _scanned;
 
     /// <summary>The user wants to install Windows Sandbox first.</summary>
     public bool OpenPrerequisites { get; private set; }
@@ -169,7 +169,7 @@ internal sealed class PackageTestForm : DialogForm
 
         var footer = new TableLayoutPanel { ColumnCount = 5, Dock = DockStyle.Fill, AutoSize = true, Padding = new Padding(0, S(14), 0, 0) };
         _rescan.Visible = false;
-        _rescan.Click += async (_, _) => await ReviewChanges();
+        _rescan.Click += async (_, _) => { if (_running) return; if (_sandbox.Checked) await RescanSandbox(); else await ReviewChanges(); };
         footer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         footer.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         footer.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
@@ -211,6 +211,8 @@ internal sealed class PackageTestForm : DialogForm
         _run.Enabled = !_running && (!sandbox || available);
         _here.Enabled = _sandbox.Enabled = !_running;
         _closeSandbox.Visible = _session != null && !_running;
+        // An installer can finish in the background; the button then finds what came later.
+        _rescan.Visible = _installers.Length > 0 && !_running && (sandbox ? _session != null && _test?.Installed == true : _scanned);
         _close.Text = _running && sandbox ? "Stop test" : "Close";
         _close.Enabled = !_running || sandbox;
     }
@@ -253,7 +255,7 @@ internal sealed class PackageTestForm : DialogForm
                 await SandboxSession.Closing.WaitAsync(stop.Token);
                 _session = await Task.Run(() => SandboxSession.Create(options, ct: stop.Token, progress: output));
                 await _session.StartAsync(stop.Token);
-                _test = new SandboxTest(_session.Channel);
+                _test = new SandboxTest(_session.Channel) { CompareApps = _installers.Length > 0 };
                 _state.Text = "Testing in the Sandbox…";
                 result = await _test.InstallAsync(output, stop.Token);
             }
@@ -265,7 +267,15 @@ internal sealed class PackageTestForm : DialogForm
             Append(result.Text);
             if (result.Success && (_uninstall || next)) EndSandbox("The Sandbox is closed.");
             else Append("The Sandbox stays open, so that you can look around. It is thrown away when you close it.");
-            if (_installers.Length > 0 && result.Success) Append("Uninstall suggestions for EXE installers are only available when you test on this PC.");
+            if (_installers.Length > 0 && !next)
+            {
+                if (_test?.Installed == true)
+                {
+                    _state.Text = ResultText;
+                    await ReviewSandboxChanges(stop.Token);
+                }
+                else Append("No uninstall settings were suggested because installation did not complete successfully.");
+            }
         }
         catch (OperationCanceledException)
         {
@@ -318,22 +328,57 @@ internal sealed class PackageTestForm : DialogForm
                 _snapshot.Capture(true);
                 return _snapshot.Compare();
             });
-            var relevant = changes.Where(c => c.Entry.Context == _installers[0].Context).ToArray();
-            Append($"Uninstall entries: {relevant.Length} new or changed in {_installers[0].Context}, {changes.Count - relevant.Length} in the other context.");
             if (_snapshot.Warnings.Count > 0) Append($"Partial registry scan: {_snapshot.Warnings[0]}");
-            using var review = new UninstallReviewForm(_installers, relevant, _snapshot.Warnings.Count == 0);
-            if (review.ShowDialog(this) == DialogResult.OK && review.Target is { } exe && review.Suggestion is { } selection)
-            {
-                UninstallFound?.Invoke(exe, selection);
-                Append($"Updated {exe.Title}. Close this window to review the parameters and save your package.");
-            }
+            Review(changes, _snapshot.Warnings.Count == 0);
         }
         catch (Exception ex) { Append($"Uninstall comparison failed: {ex.Message}"); }
         finally
         {
-            _rescan.Visible = true;
+            _scanned = _rescan.Visible = true;
             _running = false;
             _rescan.Enabled = _close.Enabled = true;
+        }
+    }
+
+    private void Review(IReadOnlyList<UninstallSuggestion> changes, bool complete)
+    {
+        var relevant = changes.Where(c => c.Entry.Context == _installers[0].Context).ToArray();
+        Append($"Uninstall entries: {relevant.Length} new or changed in {_installers[0].Context}, {changes.Count - relevant.Length} in the other context.");
+        using var review = new UninstallReviewForm(_installers, relevant, complete);
+        if (review.ShowDialog(this) == DialogResult.OK && review.Target is { } exe && review.Suggestion is { } selection)
+        {
+            UninstallFound?.Invoke(exe, selection);
+            Append($"Updated {exe.Title}. Close this window to review the parameters and save your package.");
+        }
+    }
+
+    private async Task ReviewSandboxChanges(CancellationToken ct)
+    {
+        Append("Comparing installed applications in the Sandbox…");
+        IReadOnlyList<UninstallSuggestion> changes;
+        try { changes = await _test!.FindUninstallAsync(ct); }
+        catch (Exception ex) when (ex is InvalidOperationException or InvalidDataException)
+        {
+            Append($"Uninstall comparison failed: {ex.Message}");
+            return;
+        }
+        Review(changes, complete: true);
+    }
+
+    private async Task RescanSandbox()
+    {
+        if (_running) return;
+        _running = true;
+        using var stop = _stop = new CancellationTokenSource();
+        RefreshMode();
+        try { await ReviewSandboxChanges(stop.Token); }
+        catch (OperationCanceledException) { }
+        catch (SandboxClosedException ex) { EndSandbox(ex.Message); }
+        finally
+        {
+            _stop = null;
+            _running = false;
+            if (!IsDisposed) RefreshMode();
         }
     }
 

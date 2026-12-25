@@ -71,6 +71,10 @@ internal sealed class ExeScriptWriter : IComponentScriptWriter
         script.Line("if (-not [IO.File]::Exists($program)) { throw \"File not found: $program\" }")
             .Line("$options = @{ FilePath = $program; WorkingDirectory = $PSScriptRoot; PassThru = $true }");
         if (arguments.Length > 0) script.Line($"$options.ArgumentList = {Quote(arguments)}");
+        // Only the folders that a suggestion fills in; other percent signs belong to the program.
+        if (remove && exe.Context == InstallContext.User)
+            foreach (var name in ProfileFolders.Variables.Where(v => arguments.Contains($"%{v}%", StringComparison.Ordinal)))
+                script.Line($"$options.ArgumentList = $options.ArgumentList.Replace('%{name}%', $env:{name})");
         // Without -Wait: keep the handle so the exit code is available, then wait for the whole process tree.
         script.Line("$process = Start-Process @options")
             .Line("$null = $process.Handle")

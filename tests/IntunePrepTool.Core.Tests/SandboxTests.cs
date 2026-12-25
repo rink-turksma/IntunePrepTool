@@ -156,24 +156,15 @@ public sealed class SandboxTests : IDisposable
 
     /// <summary>
     /// The real agent with the real Windows PowerShell. The guard and the fixed C:\ are replaced, because this is not a Sandbox.
-    /// The SYSTEM part needs administrator rights and runs on the build server.
     /// </summary>
-    [Theory]
-    [InlineData(InstallContext.User)]
-    [InlineData(InstallContext.System)]
-    public async Task Agent_runs_the_scripts_of_a_package(InstallContext context)
+    private static async Task WithAgent(InstallContext context, Action<string> prepare, Func<SandboxChannel, Task> run, int commands = 9)
     {
-        if (!OperatingSystem.IsWindows()) return;
-        if (context == InstallContext.System && !(Prerequisites.LocalEnvironment.IsElevated && Environment.GetEnvironmentVariable("GITHUB_ACTIONS") == "true")) return;
         var drive = Directory.CreateTempSubdirectory("iptagent").FullName; // the agent uses paths without spaces
         try
         {
             string input = Path.Combine(drive, "IptInput"), results = Path.Combine(drive, "IptResult"), app = Path.Combine(drive, "IptApps", "0");
-            foreach (var folder in new[] { Path.Combine(input, "commands"), results, Path.Combine(app, "sub") }) Directory.CreateDirectory(folder);
-            File.WriteAllText(Path.Combine(app, "sub", "data.txt"), "from the package");
-            File.WriteAllText(Path.Combine(app, "install.ps1"),
-                "Write-Output \"as $([Security.Principal.WindowsIdentity]::GetCurrent().User.Value)\"; Write-Output (Get-Content .\\sub\\data.txt); Write-Output 'één'; Start-Sleep 2; Write-Warning 'late'; exit 3010", new UTF8Encoding(true));
-            File.WriteAllText(Path.Combine(app, "detection.ps1"), "throw 'broken'", new UTF8Encoding(true));
+            foreach (var folder in new[] { Path.Combine(input, "commands"), results, app }) Directory.CreateDirectory(folder);
+            prepare(app);
             File.WriteAllText(Path.Combine(input, "job.json"), JsonSerializer.Serialize(new SandboxJob(false, null, PackageArchitecture.X64, [new("Contoso", context.ToString())])));
             var script = SandboxSession.AgentScript();
             foreach (var (from, to) in new[] { (@"$root = 'C:\'", $@"$root = '{drive}\'"), ("$env:USERNAME -ne 'WDAGUtilityAccount'", "$false"), ("$env:USERNAME -eq 'WDAGUtilityAccount'", "$false") })
@@ -189,14 +180,7 @@ public sealed class SandboxTests : IDisposable
             {
                 var channel = new SandboxChannel(Path.Combine(input, "commands"), results);
                 await channel.WaitReadyAsync(TimeSpan.FromSeconds(60), default);
-                Assert.Equal(3010, await channel.RunAsync("install", 0, _output, default));
-                Assert.Contains("from the package", _lines);
-                Assert.Contains("één", _lines);
-                Assert.Contains(_lines, l => l.Contains("late"));
-                Assert.Equal(context == InstallContext.System, _lines.Contains("as S-1-5-18"));
-                Assert.NotEqual(0, await channel.RunAsync("detection", 0, _output, default));
-                Assert.Contains(_lines, l => l.Contains("broken"));
-                await Assert.ThrowsAsync<InvalidOperationException>(() => channel.RunAsync("format", 0, _output, default));
+                await run(channel);
                 File.WriteAllText(Path.Combine(input, "close"), "");
                 Assert.True(agent.WaitForExit(20_000));
                 Assert.Equal("", await problem);
@@ -205,11 +189,151 @@ public sealed class SandboxTests : IDisposable
             {
                 if (!agent.HasExited) agent.Kill(true);
                 if (context == InstallContext.System)
-                    foreach (var name in new[] { "Ipt0001", "Ipt0002" })
-                        Process.Start(new ProcessStartInfo("schtasks.exe", $"/Delete /TN {name} /F") { UseShellExecute = false, CreateNoWindow = true })!.WaitForExit();
+                    for (var i = 1; i <= commands; i++)
+                        Process.Start(new ProcessStartInfo("schtasks.exe", $"/Delete /TN Ipt{i:0000} /F") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardError = true })!.WaitForExit();
             }
         }
         finally { try { Directory.Delete(drive, true); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { } }
+    }
+
+    private static bool BuildServer => Environment.GetEnvironmentVariable("GITHUB_ACTIONS") == "true";
+
+    /// <summary>The SYSTEM part needs administrator rights and runs on the build server.</summary>
+    [Theory]
+    [InlineData(InstallContext.User)]
+    [InlineData(InstallContext.System)]
+    public async Task Agent_runs_the_scripts_of_a_package(InstallContext context)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        if (context == InstallContext.System && !(Prerequisites.LocalEnvironment.IsElevated && BuildServer)) return;
+        await WithAgent(context, app =>
+        {
+            Directory.CreateDirectory(Path.Combine(app, "sub"));
+            File.WriteAllText(Path.Combine(app, "sub", "data.txt"), "from the package");
+            File.WriteAllText(Path.Combine(app, "install.ps1"),
+                "Write-Output \"as $([Security.Principal.WindowsIdentity]::GetCurrent().User.Value)\"; Write-Output (Get-Content .\\sub\\data.txt); Write-Output 'één'; Start-Sleep 2; Write-Warning 'late'; exit 3010", new UTF8Encoding(true));
+            File.WriteAllText(Path.Combine(app, "detection.ps1"), "throw 'broken'", new UTF8Encoding(true));
+        }, async channel =>
+        {
+            var apps = await channel.ReadInstalledAsync(default);
+            Assert.All(apps, a => Assert.True((a.Command + a.QuietCommand).Length > 0));
+            if (BuildServer) Assert.Contains(apps, a => a.Context == InstallContext.System && a.View == "Registry64");
+            Assert.Equal(3010, await channel.RunAsync("install", 0, _output, default));
+            Assert.Contains("from the package", _lines);
+            Assert.Contains("één", _lines);
+            Assert.Contains(_lines, l => l.Contains("late"));
+            Assert.Equal(context == InstallContext.System, _lines.Contains("as S-1-5-18"));
+            Assert.NotEqual(0, await channel.RunAsync("detection", 0, _output, default));
+            Assert.Contains(_lines, l => l.Contains("broken"));
+            await Assert.ThrowsAsync<InvalidOperationException>(() => channel.RunAsync("format", 0, _output, default));
+        });
+    }
+
+    /// <summary>
+    /// A real EXE that installs per user (a copy of cmd.exe that runs a small setup script), from an unknown uninstall command
+    /// to a package that installs, is detected and is removed. Changes the profile, so only on the build server.
+    /// </summary>
+    [Fact]
+    public async Task Per_user_exe_goes_from_suggestion_to_a_complete_test()
+    {
+        if (!OperatingSystem.IsWindows() || !BuildServer) return;
+        var name = "IptTest" + Guid.NewGuid().ToString("N");
+        var installed = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), name);
+        var key = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\" + name;
+        try
+        {
+            var setup = Path.Combine(_root, "Setup.exe");
+            File.Copy(Path.Combine(Environment.SystemDirectory, "cmd.exe"), setup);
+            var remove = $"Remove-Item 'HKCU:\\{key}' -Recurse; Remove-Item -LiteralPath (Join-Path $PSScriptRoot 'app.txt')";
+            var script = Path.Combine(_root, "setup.ps1");
+            File.WriteAllText(script, $$"""
+                $ErrorActionPreference = 'Stop'
+                $folder = Join-Path $env:LOCALAPPDATA '{{name}}'
+                New-Item -ItemType Directory $folder -Force | Out-Null
+                Copy-Item "$env:SystemRoot\System32\cmd.exe" "$folder\uninstall.exe" -Force
+                Set-Content "$folder\app.txt" 'app'
+                Set-Content "$folder\remove.ps1" @'
+                {{remove}}
+                '@
+                New-Item 'HKCU:\{{key}}' -Force | Out-Null
+                Set-ItemProperty 'HKCU:\{{key}}' DisplayName '{{name}}'
+                Set-ItemProperty 'HKCU:\{{key}}' DisplayVersion '1.0'
+                Set-ItemProperty 'HKCU:\{{key}}' UninstallString "`"$folder\uninstall.exe`" /d /c powershell -NoProfile -ExecutionPolicy Bypass -File `"$folder\remove.ps1`""
+                """);
+            var project = new PackageProject { Name = name, Version = "1.0", CustomerName = TestCustomer.New() };
+            project.AddApp(new(InstallContext.User, PackageArchitecture.X64));
+            foreach (var other in project.Targets.Where(t => t.Context == InstallContext.System).ToList()) project.RemoveApp(other);
+            var exe = (ExeComponent)project.AddComponent(ComponentKind.Exe, InstallContext.User);
+            exe.ExePath = setup;
+            exe.InstallArguments = $"/d /c powershell -NoProfile -ExecutionPolicy Bypass -File \"{script}\"";
+            var target = project.GetWin32Apps().Single(a => a.Components.Contains(exe));
+            void Copy(Building.GeneratedApp app, string folder)
+            {
+                foreach (var file in Directory.GetFiles(app.SourceFolder)) File.Copy(file, Path.Combine(folder, Path.GetFileName(file)));
+            }
+
+            // 1. How to remove it is still unknown.
+            await WithAgent(InstallContext.User, folder => Copy(new Building.ScriptGenerator().GenerateInstallTest(project, target, Folder("first")), folder), async channel =>
+            {
+                var test = new SandboxTest(channel) { CompareApps = true, Profile = Building.ProfileFolders.Current() };
+                var result = await test.InstallAsync(_output, default);
+                Assert.True(test.Installed, string.Join("\n", _lines));
+                Assert.True(result.Success, result.Text + "\n" + string.Join("\n", _lines));
+                var found = Assert.Single(await test.FindUninstallAsync(default));
+                Assert.Equal($@"%LOCALAPPDATA%\{name}\uninstall.exe", found.Target);
+                Assert.EndsWith($"-File \"%LOCALAPPDATA%\\{name}\\remove.ps1\"", found.Arguments);
+                found.ApplyTo(exe);
+            });
+            Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(key);
+            Directory.Delete(installed, true);
+            Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(@"SOFTWARE\Intune_" + project.CustomerName, false);
+
+            // 2. The complete test with the suggestion.
+            await WithAgent(InstallContext.User, folder => Copy(new Building.ScriptGenerator().Generate(project, target, Folder("second")), folder), async channel =>
+            {
+                var test = new SandboxTest(channel);
+                var result = await test.InstallAsync(_output, default);
+                Assert.True(result.Success, result.Text + "\n" + string.Join("\n", _lines));
+                Assert.True(File.Exists(Path.Combine(installed, "app.txt")));
+                result = await test.UninstallAsync(_output, default);
+                Assert.True(result.Success, result.Text + "\n" + string.Join("\n", _lines));
+                Assert.False(File.Exists(Path.Combine(installed, "app.txt")));
+                Assert.DoesNotContain(await channel.ReadInstalledAsync(default), a => a.Key == name);
+            });
+        }
+        finally
+        {
+            Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(key, false);
+            if (Directory.Exists(installed)) Directory.Delete(installed, true);
+        }
+    }
+
+    [Fact]
+    public async Task Installed_apps_become_suggestions_and_strange_items_are_left_out()
+    {
+        const string old = """{"Context":"System","View":"Registry64","Key":"Old","DisplayName":"Old","UninstallString":"C:\\Old\\u.exe /S"}""";
+        const string added = """{"Context":"User","View":"Registry64","Key":"Acme","DisplayName":"Acme","UninstallString":"\"C:\\Users\\WDAGUT~1\\AppData\\Local\\Acme\\u.exe\" /S"}""";
+        var lists = new Queue<string>([$"[{old}]", $"[{old},{added}]"]);
+        var found = await WithGuest(command =>
+        {
+            if (command == "apps|0")
+            {
+                var name = lists.Count == 2 ? "0002" : "0005";
+                File.WriteAllText(Path.Combine(_root, "results", name + ".json"), lists.Dequeue());
+            }
+            return ("", ".exit", command == "detection|0" && lists.Count == 2 ? "1" : "0");
+        }, async channel =>
+        {
+            var test = new SandboxTest(channel) { CompareApps = true };
+            Assert.True((await test.InstallAsync(_output, default)).Success);
+            return await test.FindUninstallAsync(default);
+        });
+        Assert.Equal(@"%LOCALAPPDATA%\Acme\u.exe", Assert.Single(found).Target);
+
+        Assert.Empty(SandboxChannel.ParseInstalled("""[null,{"Context":"Other","View":"Registry64","Key":"a"},{"Context":"User","View":"x","Key":"a"},{"Context":"User","View":"Registry64","Key":"a\\b"},{"Context":"User","View":"Registry64","Key":"a","UninstallString":"a\nb"}]"""));
+        Assert.Single(SandboxChannel.ParseInstalled($"[{old},{old}]"));
+        Assert.Throws<InvalidDataException>(() => SandboxChannel.ParseInstalled("no list"));
+        Assert.Throws<InvalidDataException>(() => SandboxChannel.ParseInstalled(null));
     }
 
     // ---- Capture ----

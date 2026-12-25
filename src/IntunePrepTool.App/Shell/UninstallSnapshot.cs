@@ -45,10 +45,8 @@ internal sealed class UninstallSnapshot
         return Suggestions(Load(false), Load(true));
     }
 
-    // HKCU can be shared by both registry views. Only collapse actually identical results.
     internal static UninstallSuggestion[] Suggestions(IEnumerable<UninstallEntry> before, IEnumerable<UninstallEntry> after) =>
-        UninstallDiscovery.Compare(before, after)
-            .DistinctBy(s => s.Entry.Context == InstallContext.User ? s.Entry with { View = "" } : s.Entry).ToArray();
+        UninstallDiscovery.Suggest(before, after, ProfileFolders.Current());
 
     private void Read(InstallContext context, RegistryView view, List<UninstallEntry> entries)
     {

@@ -127,6 +127,35 @@ public sealed class ExeTests : IDisposable
     }
 
     [Fact]
+    public void User_suggestion_works_in_every_profile()
+    {
+        var user = Sample(@"""C:\Users\Rink\AppData\Local\Acme\un.exe"" /S _?=C:\Users\RINK\AppData\Roaming\Acme /log=C:\Users\Rinko\x") with { Context = InstallContext.User };
+        var profile = ProfileFolders.Of(@"C:\Users\Rink");
+        var suggestion = Assert.Single(UninstallDiscovery.Suggest([], [user, user with { View = "Registry32" }], profile));
+        Assert.Equal(@"%LOCALAPPDATA%\Acme\un.exe", suggestion.Target);
+        Assert.Equal(@"/S _?=%APPDATA%\Acme /log=C:\Users\Rinko\x", suggestion.Arguments);
+        Assert.Contains(@"C:\Users\Rink\", suggestion.Entry.Command);
+        // For a System app the path is a real path on the device.
+        Assert.StartsWith(@"C:\Users\Rink", Assert.Single(UninstallDiscovery.Suggest([], [user with { Context = InstallContext.System }], profile)).Target);
+
+        _project.AddApp(new(InstallContext.User, PackageArchitecture.X64));
+        foreach (var other in _project.Targets.Where(t => t.Context == InstallContext.System).ToList()) _project.RemoveApp(other);
+        var exe = (ExeComponent)_project.AddComponent(ComponentKind.Exe, InstallContext.User);
+        exe.ExePath = Path.Combine(_root, "setup.exe");
+        File.WriteAllText(exe.ExePath, "fixture");
+        exe.InstallArguments = "/S /x=%APPDATA%";
+        suggestion.ApplyTo(exe);
+        Assert.DoesNotContain(exe.Validate(), i => i.Message.Contains("profile of one user"));
+        var app = Build();
+        Assert.Contains("$options.ArgumentList.Replace('%APPDATA%', $env:APPDATA)", File.ReadAllText(app.UninstallScript));
+        Assert.DoesNotContain("ArgumentList.Replace", File.ReadAllText(app.InstallScript));
+        exe.UninstallExePath = @"C:\Users\Rink\AppData\Local\Acme\un.exe";
+        Assert.Contains(exe.Validate(), i => i.Message.Contains("profile of one user"));
+        exe.UninstallExePath = @"C:\Users\Public\Acme\un.exe";
+        Assert.DoesNotContain(exe.Validate(), i => i.Message.Contains("profile of one user"));
+    }
+
+    [Fact]
     public void No_change_and_unsupported_commands_do_not_guess()
     {
         var a = Sample(@"C:\Windows\System32\cmd.exe /c other-command");
