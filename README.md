@@ -46,14 +46,16 @@ An example with **Create, build and test**: *Update Demo with Demo-2.msi and tes
 | `ipt_info` | Version, available tools and the names of the packages in the folder | |
 | `ipt_inspect` | Summary of a package: name, version, customer, apps, action types and what is missing | |
 | `ipt_validate` | Whether it can be built, with a fix per issue, and whether the last build is current | |
-| `ipt_create_msi` | New package from an MSI, with the defaults of the wizard | yes |
-| `ipt_update` | New version next to the old one, optionally with a new MSI. The original does not change | yes |
+| `ipt_create` | New package from an MSI, EXE, MSIX/Appx or PowerShell script (file or code), with the defaults of the wizard | yes |
+| `ipt_exe_uninstall` | Installs an EXE in a new Windows Sandbox and saves how it is uninstalled and detected, or saves a command that you give | yes |
+| `ipt_update` | New version next to the old one, optionally with a new installer or script. The original does not change | yes |
 | `ipt_build` | Scripts and .intunewin | yes |
 | `ipt_test` | Detection, install, detection, uninstall, detection in a new Windows Sandbox | yes |
 | `ipt_status` | Progress or result of a build or test, or cancel it | yes |
 | `ipt_plan_upload` | What an upload would do: tenant, new or update, and what blocks it. No sign-in | uploads |
 | `ipt_publish` | Opens the upload window of IntunePrepTool, filled in. You decide there | uploads |
 
+- **EXE:** Inno Setup, NSIS and WiX Burn are recognized and get their usual silent arguments; a WinGet manifest next to the file is used when it is there. For other installers the client has to give the arguments. **MSIX** becomes a 64-bit System app unless you ask for a User app. **PowerShell** can be a `.ps1` or code from the client; the upload window tells you when a request contains script code.
 - Paths are relative to the chosen folder. Links, other drives and parent folders are refused. An MSI can also be in the Downloads folder of the customer.
 - Files outside those folders never go into a build that a client starts. Use **Create package directory** in the editor for such a package.
 - Answers hold names, versions, relative paths and short messages. Scripts, arguments, registry values, notes and output of installers stay on your PC. The full output of a test is in `test-log.txt` next to the build.

@@ -25,13 +25,16 @@ internal sealed record ActionServices(
     Func<IIntuneWinBuilder?> Builder,
     Func<bool> SandboxAvailable,
     Func<SandboxApp, IProgress<string>, CancellationToken, Task<SandboxOutcome>> Test,
+    Func<SandboxApp, IProgress<string>, CancellationToken, Task<InstallOutcome>> Install,
+    Func<string, ExeMetadata> ReadExe,
+    Func<string, MsixMetadata> ReadMsix,
     ITenantRepository Tenants,
     Func<ApprovalRequest, CancellationToken, Task<ApprovalOutcome>>? AskUser)
 {
     public static ActionServices ForThisPc() => new(new JsonCustomerRepository(), MsiMetadata.Read,
         () => IntuneWinBuilder.FindTool(AppPaths.ToolsFolder, Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "IntunePrepTool"))
             is { } tool ? new IntuneWinBuilder(tool) : null,
-        () => WindowsSandboxPrerequisite.IsAvailable, TestInSandboxAsync, new JsonTenantRepository(),
+        () => WindowsSandboxPrerequisite.IsAvailable, TestInSandboxAsync, InstallInSandboxAsync, ExeMetadata.Read, MsixMetadata.Read, new JsonTenantRepository(),
         // The small server for tests has no windows.
         System.Reflection.Assembly.GetEntryAssembly()?.GetName().Name == "IntunePrepTool" && Environment.ProcessPath is { } exe
             ? (request, ct) => AskUserAsync(exe, request, ct) : null);
@@ -62,14 +65,46 @@ internal sealed record ActionServices(
 
     private static async Task<SandboxOutcome> TestInSandboxAsync(SandboxApp app, IProgress<string> output, CancellationToken ct)
     {
-        await SandboxSession.Closing.WaitAsync(ct).ConfigureAwait(false);
-        using var session = SandboxSession.Create(new SandboxOptions { Apps = [app], Network = AppSettings.Load().SandboxNetwork }, ct: ct, progress: output);
-        await session.StartAsync(ct).ConfigureAwait(false);
+        using var session = await StartAsync(app, output, ct).ConfigureAwait(false);
         var test = new SandboxTest(session.Channel);
         var result = await test.InstallAsync(output, ct).ConfigureAwait(false);
         if (result.Success) result = await test.UninstallAsync(output, ct).ConfigureAwait(false);
         return new(result, test.Steps, test.RestartNeeded);
     }
+
+    /// <summary>Only installs, and compares the installed apps before and after.</summary>
+    private static async Task<InstallOutcome> InstallInSandboxAsync(SandboxApp app, IProgress<string> output, CancellationToken ct)
+    {
+        using var session = await StartAsync(app, output, ct).ConfigureAwait(false);
+        var test = new SandboxTest(session.Channel) { CompareApps = true };
+        var result = await test.InstallAsync(output, ct).ConfigureAwait(false);
+        return new(test.Installed, result.Text, test.Installed ? await test.FindUninstallAsync(ct).ConfigureAwait(false) : []);
+    }
+
+    private static async Task<SandboxSession> StartAsync(SandboxApp app, IProgress<string> output, CancellationToken ct)
+    {
+        await SandboxSession.Closing.WaitAsync(ct).ConfigureAwait(false);
+        var session = SandboxSession.Create(new SandboxOptions { Apps = [app], Network = AppSettings.Load().SandboxNetwork }, ct: ct, progress: output);
+        try
+        {
+            await session.StartAsync(ct).ConfigureAwait(false);
+            return session;
+        }
+        catch
+        {
+            session.Dispose();
+            throw;
+        }
+    }
+}
+
+/// <summary>The installation of an EXE in a clean Windows, with the uninstall entries that it added.</summary>
+internal sealed record InstallOutcome(bool Installed, string Text, IReadOnlyList<UninstallSuggestion> Found);
+
+/// <summary>What a client gives for a new action, or for a new version of one.</summary>
+internal sealed record ActionInput(string? File = null, string? Code = null, string? Uninstall = null, string? UninstallCode = null, string? Arguments = null, IReadOnlyList<string>? Files = null)
+{
+    public bool Any => new[] { File, Code, Uninstall, UninstallCode, Arguments }.Any(v => !string.IsNullOrWhiteSpace(v));
 }
 
 /// <summary>
@@ -132,74 +167,261 @@ internal sealed class PackageActions(PackageInspector packages, ActionServices p
 
     // ---- Create and update ------------------------------------------------------------------------------------------
 
-    /// <summary>An MSI below the package folder, or else in the Downloads folder of the customer.</summary>
-    private (string Path, MsiMetadata Data) Msi(string relative, Customer? customer)
+    private static readonly string[] MsixTypes = [".msix", ".appx", ".msixbundle", ".appxbundle"];
+
+    private static ComponentKind? KindOf(string file) => Path.GetExtension(file).ToLowerInvariant() switch
     {
-        var file = PackageFolder.Find(Root, relative, ".msi");
-        if (file is null && customer?.DownloadFolder is { Length: > 0 } downloads && Path.IsPathFullyQualified(downloads))
-            file = PackageFolder.Find(downloads, relative, ".msi");
-        if (file is null)
-            throw new ActionException("The MSI was not found.", "Use a relative path to an .msi in the package folder or in the Downloads folder of the customer.", "msi");
-        MsiMetadata data;
-        try { data = pc.ReadMsi(file.FullName); }
-        catch (Exception ex) when (ex is Win32Exception or InvalidDataException) { throw new ActionException("Windows Installer cannot read this MSI.", "Check the file.", "msi"); }
-        if (!Guid.TryParse(data.Code, out var code) || code == Guid.Empty) throw new ActionException("The MSI has no valid ProductCode.", "Check the file.", "msi");
-        return (file.FullName, data);
+        ".msi" => ComponentKind.Msi, ".exe" => ComponentKind.Exe, ".ps1" => ComponentKind.PowerShellScript,
+        ".msix" or ".appx" or ".msixbundle" or ".appxbundle" => ComponentKind.Msix, _ => null
+    };
+
+    /// <summary>A file below the package folder, or else in the Downloads folder of the customer.</summary>
+    private string Source(string relative, Customer? customer, string field)
+    {
+        var extension = Path.GetExtension(relative);
+        var file = extension.Length > 1 ? PackageFolder.Find(Root, relative, extension) : null;
+        if (file is null && extension.Length > 1 && customer?.DownloadFolder is { Length: > 0 } downloads && Path.IsPathFullyQualified(downloads))
+            file = PackageFolder.Find(downloads, relative, extension);
+        return file?.FullName ?? throw new ActionException("A file was not found.", "Use a relative path in the package folder or in the Downloads folder of the customer.", field);
     }
 
-    public JsonObject CreateMsi(string msi, string? customerName, string? app, string? name, string? version)
+    private static string Script(string file, string field)
+    {
+        try { return PowerShellScriptComponent.ReadScript(file); }
+        catch (Exception ex) when (ex is InvalidDataException or System.Text.DecoderFallbackException) { throw new ActionException("This is not a readable PowerShell script.", "Use a .ps1 file saved as UTF-8.", field); }
+    }
+
+    /// <summary>What a file says about itself, and how it goes into an action. Everything that can fail happens before a package changes.</summary>
+    private sealed record Prepared(ComponentKind Kind, string Name, string Version, string Publisher, Action<PackageComponent> Fill, IReadOnlyList<string> Extras, List<string> Notes);
+
+    private Prepared Prepare(ActionInput input, Customer? customer, InstallContext context, ComponentKind? expected = null)
+    {
+        if (!string.IsNullOrWhiteSpace(input.File) && !string.IsNullOrWhiteSpace(input.Code)) throw new ActionException("Give either file or code.", null, "file", "code");
+        var kind = !string.IsNullOrWhiteSpace(input.File) ? KindOf(input.File) : ComponentKind.PowerShellScript;
+        if (kind is null) throw new ActionException("This file type is not supported.", "Use an .msi, .exe, .msix, .appx, a bundle or a .ps1.", "file");
+        if (expected is { } old && old != kind) throw new ActionException($"This action is of the type {old}.", "Give a file of the same type, or make a new package with ipt_create.", "file");
+        if (kind != ComponentKind.PowerShellScript && !string.IsNullOrWhiteSpace(input.UninstallCode)) throw new ActionException("Only a PowerShell action takes uninstall code.", null, "uninstall_code");
+        if (kind != ComponentKind.Exe && !string.IsNullOrWhiteSpace(input.Arguments)) throw new ActionException("Only an EXE takes arguments here.", "Leave them out. Other arguments can be set in IntunePrepTool.", "arguments");
+        if (kind is ComponentKind.Msi or ComponentKind.Msix && !string.IsNullOrWhiteSpace(input.Uninstall)) throw new ActionException("The uninstall of this type is known already.", "Leave out uninstall.", "uninstall");
+        var file = string.IsNullOrWhiteSpace(input.File) ? null : Source(input.File, customer, "file");
+        var extras = (input.Files ?? []).Select(f => Source(f, customer, "files")).ToList();
+        if (extras.Append(file).OfType<string>().Select(Path.GetFileName).Distinct(StringComparer.OrdinalIgnoreCase).Count() != extras.Count + (file is null ? 0 : 1))
+            throw new ActionException("All files need a different name.", null, "files");
+        var notes = new List<string>();
+        switch (kind)
+        {
+            case ComponentKind.Msi:
+                var msi = Msi(file!);
+                var transforms = extras.Where(f => Path.GetExtension(f).Equals(".mst", StringComparison.OrdinalIgnoreCase)).ToList();
+                if (transforms.Count > 1) throw new ActionException("Give at most one .mst.", null, "files");
+                return new(ComponentKind.Msi, msi.Name, msi.Version, msi.Manufacturer, c =>
+                {
+                    var action = (MsiComponent)c;
+                    (action.MsiPath, action.ProductCode, action.ProductVersion) = (file!, msi.Code, msi.Version);
+                    if (transforms.Count == 1) action.MstPath = transforms[0];
+                }, [.. extras.Except(transforms)], notes);
+            case ComponentKind.Msix:
+                MsixMetadata msix;
+                try { msix = pc.ReadMsix(file!); }
+                catch (InvalidDataException) { throw new ActionException("This is not a readable MSIX or Appx package.", "Check the file.", "file"); }
+                var dependencies = extras.Where(f => MsixTypes.Contains(Path.GetExtension(f).ToLowerInvariant())).ToList();
+                if (!System.Text.RegularExpressions.Regex.IsMatch(msix.Architectures, "x86|x64|neutral", System.Text.RegularExpressions.RegexOptions.IgnoreCase)) notes.Add("This package is for ARM only.");
+                notes.Add("Windows installs an MSIX only when it trusts its signature. The Sandbox test shows that for a public certificate; your own certificate must be on the devices.");
+                return new(ComponentKind.Msix, msix.Name, msix.ApplicationVersion ?? msix.Version, Common(msix.Publisher), c =>
+                {
+                    var action = (MsixComponent)c;
+                    action.SelectPackage(file!, msix);
+                    if (dependencies.Count > 0) action.DependencyPaths = dependencies;
+                }, [.. extras.Except(dependencies)], notes);
+            case ComponentKind.Exe:
+                ExeMetadata exe;
+                try { exe = pc.ReadExe(file!); }
+                catch (InvalidDataException) { throw new ActionException("This is not a Windows program.", "Check the file.", "file"); }
+                var manifest = Manifest(file!);
+                var arguments = input.Arguments?.Trim() is { Length: > 0 } given ? given
+                    : (manifest ?? new WingetManifest(null, null, null, null, null, null) { InstallerType = exe.InstallerType }).InstallArguments;
+                if (arguments is null && expected is null)
+                    throw new ActionException("The silent install arguments of this EXE are not known.", "Look them up for this product or ask the user, and give arguments.", "arguments");
+                if (string.IsNullOrWhiteSpace(input.Arguments) && expected is null)
+                    notes.Add(manifest?.InstallArguments is not null ? "The silent arguments come from the WinGet manifest next to the EXE." : $"Recognized as {exe.InstallerType}: its usual silent arguments are used.");
+                var uninstall = string.IsNullOrWhiteSpace(input.Uninstall) ? null : Uninstall(input.Uninstall, file!, context);
+                return new(ComponentKind.Exe, manifest?.Name ?? exe.Name, manifest?.Version ?? exe.Version, manifest?.Publisher ?? exe.Publisher, c =>
+                {
+                    var action = (ExeComponent)c;
+                    action.ExePath = file!;
+                    if (expected is null || !string.IsNullOrWhiteSpace(input.Arguments)) action.InstallArguments = arguments!;
+                    uninstall?.Invoke(action);
+                }, extras, notes);
+            default:
+                var install = file is null ? input.Code : Script(file, "file");
+                var remove = string.IsNullOrWhiteSpace(input.Uninstall) ? input.UninstallCode : Script(Source(input.Uninstall, customer, "uninstall"), "uninstall");
+                if (string.IsNullOrWhiteSpace(install) && string.IsNullOrWhiteSpace(remove)) throw new ActionException("There is no script.", "Give a .ps1 with file, or code.", "file", "code");
+                if (string.IsNullOrWhiteSpace(remove) && expected is null) notes.Add("There is no uninstall script: an uninstall only removes the detection of this package.");
+                notes.Add("Detection is a marker that the package writes after the script ends with exit code 0. Let the script stop with another exit code when something fails.");
+                return new(ComponentKind.PowerShellScript, file is null ? "" : Path.GetFileNameWithoutExtension(file), "1.0.0", "", c =>
+                {
+                    var action = (PowerShellScriptComponent)c;
+                    if (!string.IsNullOrWhiteSpace(install))
+                    {
+                        action.SetCode(false, install);
+                        action.InstallFileName = file is null ? null : Path.GetFileName(file);
+                    }
+                    if (!string.IsNullOrWhiteSpace(remove))
+                    {
+                        action.SetCode(true, remove);
+                        action.UninstallFileName = string.IsNullOrWhiteSpace(input.Uninstall) ? null : Path.GetFileName(input.Uninstall);
+                    }
+                }, extras, notes);
+        }
+    }
+
+    /// <summary>CN of a certificate subject.</summary>
+    private static string Common(string subject) =>
+        System.Text.RegularExpressions.Regex.Match(subject, "(?:^|,\\s*)CN=(?:\"([^\"]+)\"|([^,]+))") is { Success: true } match ? (match.Groups[1].Value + match.Groups[2].Value).Trim() : subject;
+
+    /// <summary>The manifest that "winget download" writes next to an installer.</summary>
+    private static WingetManifest? Manifest(string installer)
+    {
+        var file = Path.ChangeExtension(installer, ".yaml");
+        try { return File.Exists(file) ? WingetManifest.Read(file) : null; }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException) { return null; }
+    }
+
+    /// <summary>A silent uninstall command: the setup EXE itself with arguments, an installed program, or msiexec with a ProductCode.</summary>
+    private static Action<ExeComponent> Uninstall(string command, string setup, InstallContext context)
+    {
+        command = command.Trim();
+        var name = System.Text.RegularExpressions.Regex.Match(command, "^(?:\"([^\"\\\\/:]+\\.exe)\"|([^\"\\\\/:]+?\\.exe))\\s+(\\S.*)$", System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Singleline);
+        if (name.Success && !(name.Groups[1].Value + name.Groups[2].Value).Equals("msiexec.exe", StringComparison.OrdinalIgnoreCase))
+        {
+            if (!(name.Groups[1].Value + name.Groups[2].Value).Equals(Path.GetFileName(setup), StringComparison.OrdinalIgnoreCase)) throw Wrong();
+            return exe =>
+            {
+                exe.UninstallMode = ExeUninstallMode.SameExe;
+                exe.UninstallArguments = name.Groups[3].Value;
+                exe.UninstallExePath = exe.ProductCode = exe.DetectionKey = exe.DetectionView = null;
+            };
+        }
+        if (UninstallDiscovery.FromCommand(command, context) is not { } found) throw Wrong();
+        return exe =>
+        {
+            exe.UninstallMode = found.Mode;
+            exe.UninstallExePath = found.Mode == ExeUninstallMode.OtherExe ? found.Target : null;
+            exe.ProductCode = found.Mode == ExeUninstallMode.MsiExec ? found.Target : null;
+            exe.UninstallArguments = found.Arguments;
+            exe.DetectionKey = exe.DetectionView = null; // detection by the marker of the package
+        };
+
+        static ActionException Wrong() => new("This uninstall command cannot be used.",
+            "Give the setup EXE of this package with arguments, a program with its full path (%ProgramFiles% is allowed) and arguments, or msiexec /x with a ProductCode.", "uninstall");
+    }
+
+    private MsiMetadata Msi(string file)
+    {
+        MsiMetadata data;
+        try { data = pc.ReadMsi(file); }
+        catch (Exception ex) when (ex is Win32Exception or InvalidDataException) { throw new ActionException("Windows Installer cannot read this MSI.", "Check the file.", "file"); }
+        if (!Guid.TryParse(data.Code, out var code) || code == Guid.Empty) throw new ActionException("The MSI has no valid ProductCode.", "Check the file.", "file");
+        return data;
+    }
+
+    public JsonObject Create(ActionInput input, string? customerName, string? app, string? name, string? version, string? publisher)
     {
         Customer? customer = null;
         if (!string.IsNullOrWhiteSpace(customerName))
             customer = pc.Customers.Find(customerName.Trim()) ??
                 throw new ActionException("Unknown customer.", "Use the exact name from Settings, Customers in IntunePrepTool.", "customer");
         else if (pc.Customers.GetAll().Count > 0) throw new ActionException("Choose the customer.", "Ask the user for the customer name.", "customer");
-        var target = PackageProject.DefaultVariant;
+        // Provisioning an MSIX for all users needs a 64-bit process.
+        var target = input.File is { } given && KindOf(given) == ComponentKind.Msix ? new(InstallContext.System, PackageArchitecture.X64) : PackageProject.DefaultVariant;
         if (!string.IsNullOrWhiteSpace(app) && (!AppTarget.TryParse(app, out target) || !PackageProject.AllVariants.Contains(target)))
             throw new ActionException("Unknown app type.", "Use System-x86, System-x64, User-x86 or User-x64.", "app");
-        var (path, data) = Msi(msi, customer);
-        if (string.IsNullOrWhiteSpace(name ?? data.Name)) throw new ActionException("The MSI has no product name.", "Ask the user for a package name.", "name");
+        var ready = Prepare(input, customer, target.Context);
+        if (ready.Kind == ComponentKind.Msix && target == new AppTarget(InstallContext.System, PackageArchitecture.X86))
+            throw new ActionException("An MSIX for all users needs a 64-bit app.", "Use System-x64 or a User type.", "app");
+        name = string.IsNullOrWhiteSpace(name) ? ready.Name : name.Trim();
+        version = string.IsNullOrWhiteSpace(version) ? ready.Version : version.Trim();
+        if (name.Length == 0) throw new ActionException("There is no product name.", "Ask the user for a package name.", "name");
+        if (version.Length == 0) throw new ActionException("There is no product version.", "Ask the user for the version.", "version");
         PackageProject project;
-        try { project = PackageCreation.FromMsi(path, data, Root, target, customer?.Name, name, version); }
+        try
+        {
+            project = PackageCreation.Create(new(ready.Kind, target, name, version, string.IsNullOrWhiteSpace(publisher) ? ready.Publisher : publisher.Trim(), customer?.Name, ready.Fill, ready.Extras), Root);
+        }
         catch (InvalidOperationException) { throw new ActionException("The package name and version must form a valid folder name.", "Give another name or version.", "name", "version"); }
-        catch (IOException) when (Directory.Exists(Path.Combine(Root, $"{(name ?? data.Name).Trim()} {(version ?? data.Version).Trim()}")))
+        catch (IOException) when (Directory.Exists(Path.Combine(Root, $"{name} {version}")))
         {
             throw new ActionException("A package with this name and version already exists.", "Use ipt_update for a new version, or give another name or version.", "name", "version");
         }
-        return new JsonObject
+        var result = new JsonObject
         {
             ["schema"] = 1, ["path"] = Relative(project.FilePath!), ["name"] = project.Name, ["version"] = project.Version,
-            ["customer"] = project.CustomerName, ["app"] = target.Key, ["next"] = "Run ipt_build."
+            ["customer"] = project.CustomerName, ["app"] = target.Key, ["action"] = ready.Kind.ToString()
         };
+        if (ready.Notes.Count > 0) result["notes"] = new JsonArray([.. ready.Notes.Select(n => (JsonNode)n)]);
+        result["next"] = Open(project) is null ? "Run ipt_build." : "Run ipt_exe_uninstall, then ipt_build.";
+        return result;
     }
 
-    public JsonObject Update(string path, string? version, string? msi, string? action)
+    public JsonObject Update(string path, string? version, ActionInput input, string? action)
     {
         var (original, _) = Load(path);
         CheckInputs(original);
         var customer = original.CustomerName is { } customerName ? pc.Customers.Find(customerName) : null;
-        MsiReplacement? replacement = null;
-        MsiComponent? old = null;
+        ActionReplacement? replacement = null;
         JsonObject? change = null;
         var notes = new JsonArray();
-        if (!string.IsNullOrWhiteSpace(msi))
+        if (input.Any)
         {
-            var actions = original.GetWin32Apps().SelectMany(a => a.Components.Select((c, i) => (Key: $"{a.Key}.{i + 1}.Msi", Msi: c as MsiComponent)))
-                .Where(a => a.Msi is not null).ToList();
-            if (actions.Count == 0) throw new ActionException("This package has no MSI action.", "Leave out msi, or replace the installer in IntunePrepTool.", "msi");
+            var kind = input.File is { Length: > 0 } file ? KindOf(file) ?? throw new ActionException("This file type is not supported.", "Use a file of the same type as the action.", "file")
+                : !string.IsNullOrWhiteSpace(input.Code) || !string.IsNullOrWhiteSpace(input.UninstallCode) ? ComponentKind.PowerShellScript
+                : throw new ActionException("Give the new file as well.", null, "file");
+            var actions = original.GetWin32Apps().SelectMany(a => a.Components.Select((c, i) => (Key: $"{a.Key}.{i + 1}.{c.Kind}", Action: c)))
+                .Where(a => a.Action.Kind == kind).ToList();
+            if (actions.Count == 0) throw new ActionException($"This package has no action of the type {kind}.", "Use a file of the same type, or make a new package with ipt_create.", "file");
+            var names = string.Join(", ", actions.Take(8).Select(a => a.Key));
             if (string.IsNullOrWhiteSpace(action) && actions.Count > 1)
-                throw new ActionException("This package has several MSI actions: " + string.Join(", ", actions.Take(8).Select(a => a.Key)) + ".", "Choose one with action.", "action");
+                throw new ActionException($"This package has several actions of this type: {names}.", "Choose one with action.", "action");
             var chosen = actions.FirstOrDefault(a => string.IsNullOrWhiteSpace(action) || a.Key.Equals(action, StringComparison.OrdinalIgnoreCase));
-            old = chosen.Msi ?? throw new ActionException("Unknown MSI action.", "Use one of: " + string.Join(", ", actions.Take(8).Select(a => a.Key)) + ".", "action");
-            var (file, data) = Msi(msi, customer);
-            replacement = new(old.Id, file, data);
-            version = string.IsNullOrWhiteSpace(version) ? data.Version : version;
-            change = new JsonObject { ["action"] = chosen.Key, ["from"] = old.ProductVersion, ["to"] = data.Version };
-            if (string.Equals(old.ProductCode, data.Code, StringComparison.OrdinalIgnoreCase)) notes.Add("The new MSI has the same ProductCode as the old one.");
-            if (OldName(old.MsiPath) is { Length: > 0 } before && !before.Equals(data.Name, StringComparison.OrdinalIgnoreCase))
-                notes.Add("The product name in the new MSI differs from the old MSI. Check that it is the right installer.");
-            if (!string.IsNullOrWhiteSpace(old.MstPath)) notes.Add("The MST transform was kept. Check that it fits the new MSI.");
-            if (!string.IsNullOrWhiteSpace(old.MspPath)) notes.Add("The MSP patch was kept. It was made for the old MSI: check or remove it in IntunePrepTool.");
+            var old = chosen.Action ?? throw new ActionException("Unknown action.", $"Use one of: {names}.", "action");
+            if (input.Files is { Count: > 0 }) throw new ActionException("Extra files cannot be replaced here.", "Change them in the source folder of the new version.", "files");
+            var ready = Prepare(input, customer, old.Context, kind);
+            foreach (var note in ready.Notes) notes.Add(note);
+            var before = old switch { MsiComponent m => m.ProductVersion, MsixComponent x => x.Metadata?.ApplicationVersion ?? x.Metadata?.Version, _ => null };
+            change = new JsonObject { ["action"] = chosen.Key };
+            if (before is not null) change["from"] = before;
+            if (kind != ComponentKind.PowerShellScript)
+            {
+                change["to"] = ready.Version;
+                if (string.IsNullOrWhiteSpace(version)) version = ready.Version;
+            }
+            var lookAgain = false;
+            switch (old)
+            {
+                case MsiComponent msi:
+                    var data = Msi(Source(input.File!, customer, "file"));
+                    if (string.Equals(msi.ProductCode, data.Code, StringComparison.OrdinalIgnoreCase)) notes.Add("The new MSI has the same ProductCode as the old one.");
+                    if (OldName(msi.MsiPath) is { Length: > 0 } name && !name.Equals(data.Name, StringComparison.OrdinalIgnoreCase))
+                        notes.Add("The product name in the new MSI differs from the old MSI. Check that it is the right installer.");
+                    if (!string.IsNullOrWhiteSpace(msi.MstPath)) notes.Add("The MST transform was kept. Check that it fits the new MSI.");
+                    if (!string.IsNullOrWhiteSpace(msi.MspPath)) notes.Add("The MSP patch was kept. It was made for the old MSI: check or remove it in IntunePrepTool.");
+                    break;
+                case MsixComponent msix:
+                    var family = pc.ReadMsix(Source(input.File!, customer, "file")).FamilyName;
+                    if (msix.PackageFamilyName is { Length: > 0 } known && !known.Equals(family, StringComparison.OrdinalIgnoreCase)) notes.Add("The new MSIX is another product or has another publisher. Check that it is the right package.");
+                    if (msix.DependencyPaths.Count > 0) notes.Add("The dependencies were kept. Check that they fit the new MSIX.");
+                    break;
+                case ExeComponent exe when string.IsNullOrWhiteSpace(input.Uninstall):
+                    // A ProductCode, and a key with the version in it, belong to the old version only.
+                    lookAgain = exe.UninstallMode == ExeUninstallMode.MsiExec || exe.DetectionKey is { } key && original.Version.Trim() is { Length: > 0 } was && key.Contains(was, StringComparison.OrdinalIgnoreCase);
+                    if (lookAgain) notes.Add("The uninstall settings belonged to the old version. Run ipt_exe_uninstall for the new one.");
+                    break;
+            }
+            replacement = new(old.Id, c =>
+            {
+                ready.Fill(c);
+                if (lookAgain && c is ExeComponent exe) Forget(exe);
+            });
         }
         if (string.IsNullOrWhiteSpace(version)) throw new ActionException("Give the new version.", null, "version");
         if (version.Trim().Equals(original.Version.Trim(), StringComparison.OrdinalIgnoreCase))
@@ -220,11 +442,127 @@ internal sealed class PackageActions(PackageInspector packages, ActionServices p
             ["schema"] = 1, ["path"] = Relative(project.FilePath!), ["original"] = Relative(original.FilePath!), ["name"] = project.Name,
             ["from"] = original.Version, ["to"] = project.Version
         };
-        if (change is not null) result["msi"] = change;
+        if (change is not null) result["replaced"] = change;
         if (notes.Count > 0) result["notes"] = notes;
-        result["next"] = "Run ipt_build. The original did not change.";
+        result["next"] = (Open(project) is null ? "Run ipt_build." : "Run ipt_exe_uninstall, then ipt_build.") + " The original did not change.";
         return result;
     }
+
+    // ---- Uninstall of an EXE ----------------------------------------------------------------------------------------
+
+    private static bool Unknown(PackageComponent component) => component is ExeComponent { UninstallMode: ExeUninstallMode.Unconfigured };
+
+    /// <summary>The first app with an EXE that has no uninstall settings yet.</summary>
+    private static Win32AppDefinition? Open(PackageProject project) => project.GetWin32Apps().FirstOrDefault(a => a.Components.Any(Unknown));
+
+    private static void Forget(ExeComponent exe)
+    {
+        exe.UninstallMode = ExeUninstallMode.Unconfigured;
+        exe.UninstallArguments = "";
+        exe.UninstallExePath = exe.ProductCode = exe.DetectionKey = exe.DetectionView = null;
+    }
+
+    /// <summary>What the last look found, per package file: with several entries the client chooses one in a second call.</summary>
+    private readonly Dictionary<string, (string Digest, IReadOnlyList<UninstallSuggestion> Found)> _found = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Installs the EXE in a new Windows Sandbox and takes over how Windows would uninstall and detect it.
+    /// <paramref name="uninstall"/> is a silent command to use instead, or the name of one of the entries that were found.
+    /// </summary>
+    public Func<JobList.Job, Task<JsonObject>> ExeUninstall(string path, string? app, string? uninstall)
+    {
+        var (project, digest) = Load(path);
+        var candidates = Choose(project, app).SelectMany(a => a.Components.OfType<ExeComponent>().Select(e => (App: a, Exe: e))).ToList();
+        if (candidates.Count == 0) throw new ActionException("This package has no EXE action.", "MSI, MSIX and PowerShell need no extra uninstall settings.", "path");
+        if (candidates.Count > 1 && candidates.Where(c => Unknown(c.Exe)).ToList() is { Count: 1 } open) candidates = open;
+        if (candidates.Count > 1) throw new ActionException("This package has several EXE actions.", string.IsNullOrWhiteSpace(app) ? "Choose the app with app, or use Test install in IntunePrepTool." : "Use Test install in IntunePrepTool.", "app");
+        var (chosen, exe) = candidates[0];
+        var file = project.FilePath!;
+        if (!string.IsNullOrWhiteSpace(uninstall))
+        {
+            if (_found.GetValueOrDefault(file) is { Found: { } known } last && last.Digest == digest &&
+                known.Where(f => f.Entry.Name.Equals(uninstall.Trim(), StringComparison.OrdinalIgnoreCase)).ToList() is { Count: > 0 } named)
+                return _ => Task.FromResult(Use(named[0]));
+            var set = Uninstall(uninstall, exe.ExePath, exe.Context);
+            return _ =>
+            {
+                set(exe);
+                return Task.FromResult(Keep(new JsonObject { ["state"] = "done", ["saved"] = true, ["detection"] = "marker of the package" }));
+            };
+        }
+        CheckInputs(project);
+        if (!pc.SandboxAvailable()) throw new ActionException("Windows Sandbox is not installed. Nothing was installed.", "Install it on the Prerequisites page of IntunePrepTool, or give a silent uninstall command with uninstall.");
+        try { PackageBuild.Validate(project, chosen, installTest: true); }
+        catch (InvalidOperationException) { throw new ActionException("This package is not complete.", "Run ipt_validate."); }
+        return async job =>
+        {
+            job.Stage = $"installing {chosen.Key} in Windows Sandbox";
+            var root = PackageBuild.NewFolder(project);
+            var log = Path.Combine(root, "install-log.txt");
+            var generated = await Task.Run(() => PackageBuild.Generator(project, pc.Customers).Generate(project, chosen, root, true, job.Stop.Token, null), job.Stop.Token).ConfigureAwait(false);
+            InstallOutcome outcome;
+            await using (var writer = new StreamWriter(log, append: false) { AutoFlush = true })
+                outcome = await pc.Install(new SandboxApp(chosen.DisplayName, chosen.Context, generated.SourceFolder), new LogWriter(writer), job.Stop.Token).ConfigureAwait(false);
+            if (!outcome.Installed)
+                return new JsonObject
+                {
+                    ["state"] = "done", ["saved"] = false, ["result"] = outcome.Text, ["log"] = Relative(log),
+                    ["next"] = "The installation itself did not work. Check the silent arguments: make the package again with other arguments."
+                };
+            // New entries first; an installer can also touch the entry of something that was there already.
+            var found = outcome.Found.Where(f => f.Entry.Context == chosen.Context && f.Mode != ExeUninstallMode.Unconfigured).ToList();
+            if (found.Any(f => f.IsNew)) found = [.. found.Where(f => f.IsNew)];
+            if (found.Count == 1) return Use(found[0]);
+            if (found.Count == 0)
+                return new JsonObject
+                {
+                    ["state"] = "done", ["saved"] = false,
+                    ["next"] = outcome.Found.Any(f => f.Entry.Context != chosen.Context)
+                        ? $"The EXE installs for the other context than {chosen.Context}. Make the package with a {(chosen.Context == InstallContext.System ? "User" : "System")} app."
+                        : "The EXE registered no uninstall. Give a silent uninstall command with uninstall, or ask the user."
+                };
+            _found[file] = (digest, found);
+            return new JsonObject
+            {
+                ["state"] = "done", ["saved"] = false,
+                ["found"] = new JsonArray([.. found.Take(12).Select(f => (JsonNode)new JsonObject { ["name"] = Label(f.Entry.Name), ["version"] = Label(f.Entry.Version), ["silent"] = f.Quiet })]),
+                ["next"] = "Choose the entry of the product itself: call ipt_exe_uninstall again with uninstall = its name."
+            };
+        };
+
+        JsonObject Use(UninstallSuggestion entry)
+        {
+            var silent = entry.Quiet;
+            // NSIS does not register its silent switch, but it is always the same.
+            if (!silent && entry.Mode == ExeUninstallMode.OtherExe && Technology(exe.ExePath) == "nullsoft")
+                (entry, silent) = (entry with { Arguments = $"{entry.Arguments} /S".Trim(), Quiet = true }, true);
+            entry.ApplyTo(exe);
+            var result = new JsonObject
+            {
+                ["state"] = "done", ["saved"] = true, ["entry"] = Label(entry.Entry.Name), ["entryVersion"] = Label(entry.Entry.Version), ["silent"] = silent, ["detection"] = "uninstall entry in the registry"
+            };
+            if (!silent) result["notes"] = new JsonArray("No silent uninstall is registered. If the test waits for input, give the silent command with uninstall.");
+            return Keep(result);
+        }
+
+        JsonObject Keep(JsonObject result)
+        {
+            if (Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(file))) != digest) throw new ActionException("The package was changed in the meantime.", "Try again.");
+            project.MarkDirty();
+            PackageProjectSerializer.Save(project, file);
+            result["next"] = "Run ipt_build, then ipt_test.";
+            return result;
+        }
+    }
+
+    private string? Technology(string exe)
+    {
+        try { return pc.ReadExe(exe).InstallerType; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException) { return null; }
+    }
+
+    /// <summary>A name that an installer registered: shortened and without control characters.</summary>
+    private static string Label(string text) => new([.. (text.Length > 96 ? text[..96] : text).Select(c => char.IsControl(c) ? ' ' : c)]);
 
     private string? OldName(string path)
     {
@@ -242,7 +580,7 @@ internal sealed class PackageActions(PackageInspector packages, ActionServices p
         ["name"] = "Enter a package name.", ["version"] = "Enter a package version.", ["customer"] = "Choose a customer. Optional.",
         ["apps"] = "Add an app.", ["duplicateAppName"] = "Give each app its own name.", ["unassignedAction"] = "Move the action to an existing app.",
         ["actions"] = "Add an action to this app, or remove the app.", ["msiPath"] = "Choose the MSI.", ["productCode"] = "Choose the MSI again, so that its ProductCode is read.",
-        ["exePath"] = "Choose the EXE.", ["uninstallMode"] = "Set how the EXE is uninstalled. Test install in IntunePrepTool can suggest it.",
+        ["exePath"] = "Choose the EXE.", ["uninstallMode"] = "Run ipt_exe_uninstall: it finds out how the EXE is uninstalled.",
         ["installOrUninstall"] = "Enter the PowerShell code.", ["settings"] = "Open this action in IntunePrepTool: it shows what is missing.",
         ["file"] = "A source file is missing. Choose it again.", ["outsideFolder"] = "Its files are outside the package folder. Use Create package directory for this action in IntunePrepTool.",
         ["contentPrepTool"] = "Install the Win32 Content Prep Tool on the Prerequisites page.", ["windowsSandbox"] = "Install Windows Sandbox on the Prerequisites page. Only needed for ipt_test."
@@ -458,6 +796,7 @@ internal sealed class PackageActions(PackageInspector packages, ActionServices p
         var plan = Prepare(path, tenant, app, update);
         var ready = plan.Apps.All(a => a.Blocker is null);
         var notes = new JsonArray();
+        if (plan.Apps.Any(a => a.App.Components.Any(c => c is PowerShellScriptComponent or ScheduledTaskComponent))) notes.Add("This upload contains script code. The user should read it in IntunePrepTool first.");
         if (update) notes.Add("The new content goes to everyone who has the app assigned. Name, texts, logo, assignments and supersedence stay.");
         else
         {

@@ -77,6 +77,10 @@ public static class UninstallDiscovery
         """^\s*"?(?:(?:[a-z]:\\Windows|%SystemRoot%|%windir%)\\(?:System32|SysWOW64|Sysnative)\\)?msiexec(?:\.exe)?"?\s+[/\-](?:i|x|uninstall|package)\s*"?(\{[0-9a-f-]{36}\})"?(?:\s|$)""",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
 
+    /// <summary>A command that the user or an AI client gives: msiexec with a ProductCode, or a program on the device. Null for anything else.</summary>
+    public static UninstallSuggestion? FromCommand(string command, InstallContext context) =>
+        Parse(new(context, "", "", "", "", "", command, ""), true, command.Trim(), true);
+
     public static bool IsInstalledExe(string? path) =>
         !string.IsNullOrWhiteSpace(path) && path.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) &&
         path.IndexOfAny(['"', '\r', '\n', '\0']) < 0 &&

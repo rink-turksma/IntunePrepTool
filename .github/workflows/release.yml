@@ -50,9 +50,33 @@ jobs:
           $signature = Get-AuthenticodeSignature $file
           if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notlike '*O=Microsoft Corporation*') { throw "Unexpected signature: $($signature.Status)" }
 
+      - name: Small real installers for the recognition test
+        shell: pwsh
+        run: |
+          $folder = (New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\installers").FullName
+          $work = (New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\installer-scripts").FullName
+          'demo' > "$work\demo.txt"
+          $nsis = "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
+          if (Test-Path $nsis) {
+            Set-Content "$work\demo.nsi" ('Name "Demo"', "OutFile `"$folder\nullsoft.exe`"", 'InstallDir "$PROGRAMFILES\Demo"', 'VIProductVersion 1.2.3.0', 'VIAddVersionKey ProductName Demo',
+              'VIAddVersionKey ProductVersion 1.2.3', 'VIAddVersionKey FileVersion 1.2.3', 'VIAddVersionKey FileDescription Demo', 'VIAddVersionKey LegalCopyright Demo', 'Section', 'SetOutPath $INSTDIR', "File `"$work\demo.txt`"", 'SectionEnd')
+            & $nsis /V2 "$work\demo.nsi"
+            if ($LASTEXITCODE) { throw 'makensis failed.' }
+          }
+          $inno = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (Test-Path $inno) {
+            Set-Content "$work\demo.iss" ('[Setup]', 'AppName=Demo', 'AppVersion=1.2.3', 'VersionInfoVersion=1.2.3', 'DefaultDirName={autopf}\Demo', "OutputDir=$folder", 'OutputBaseFilename=inno', '[Files]', "Source: `"$work\demo.txt`"; DestDir: `"{app}`"")
+            & $inno /Q "$work\demo.iss"
+            if ($LASTEXITCODE) { throw 'ISCC failed.' }
+          }
+          $burn = Get-ChildItem "$env:ProgramData\Package Cache" -Recurse -Filter 'VC_redist*.exe' -ErrorAction Ignore | Select-Object -First 1
+          if ($burn) { Copy-Item $burn.FullName "$folder\burn.exe" }
+          Get-ChildItem $folder | Format-Table Name, Length
+
       - name: Check and build
         shell: pwsh
         env:
+          IPT_INSTALLERS: ${{ runner.temp }}\installers
           IPT_SCREENS: ${{ runner.temp }}\screens
         run: ./build/release.ps1 -Channel ${{ steps.info.outputs.channel }}
 

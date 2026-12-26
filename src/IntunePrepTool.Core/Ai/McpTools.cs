@@ -22,7 +22,7 @@ public static class McpTools
     public const string AllowUpload = "--allow-upload-requests";
 
     private static readonly string[] ReadTools = ["ipt_info", "ipt_inspect", "ipt_validate"];
-    private static readonly string[] BuildTools = ["ipt_create_msi", "ipt_update", "ipt_build", "ipt_test", "ipt_status"];
+    private static readonly string[] BuildTools = ["ipt_create", "ipt_update", "ipt_exe_uninstall", "ipt_build", "ipt_test", "ipt_status"];
     private static readonly string[] UploadTools = ["ipt_plan_upload", "ipt_publish"];
 
     public static IReadOnlyList<string> For(AiAccess access) => access switch

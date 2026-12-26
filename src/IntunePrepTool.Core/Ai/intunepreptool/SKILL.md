@@ -9,8 +9,10 @@ Paths are relative to the configured package folder. `ipt_info` lists the packag
 
 - Look: `ipt_inspect`. Action numbers start at 1 per app. Mention truncated results.
 - Check: `ipt_validate`. Report each issue with its fix.
-- New package from an MSI: `ipt_create_msi`. Say which app type was used.
-- New version: `ipt_update`, with `msi` for a new installer. The original stays. Report the notes.
+- New package: `ipt_create` with an MSI, EXE, MSIX or .ps1, or with PowerShell code. Say which app type was used and pass on the notes.
+  - EXE: common installers get their silent arguments by themselves. Otherwise look them up for that product; do not guess. Then `ipt_exe_uninstall`.
+  - PowerShell: show the code to the user before you make the package. Stop with an exit code other than 0 on an error, and write an uninstall script too.
+- New version: `ipt_update`, with `file` for a new installer or `code` for a new script. The original stays. Report the notes.
 - Then `ipt_build`, then `ipt_test`. While a job runs, call `ipt_status` with its number.
 - Upload, only when the user asks for it: `ipt_plan_upload`, show the tenant, the apps and new or update, then `ipt_publish`. IntunePrepTool opens its upload window and the user decides there. Never click in that window. If it was closed or the outcome is unknown, ask before you try again.
 

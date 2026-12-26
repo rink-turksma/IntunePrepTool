@@ -4,13 +4,13 @@ using IntunePrepTool.Core.Packaging.Components;
 
 namespace IntunePrepTool.Core.Persistence;
 
-/// <summary>A new MSI for one MSI action of the new version.</summary>
-public sealed record MsiReplacement(Guid ComponentId, string Path, MsiMetadata Data);
+/// <summary>A new installer or script for one action of the new version.</summary>
+public sealed record ActionReplacement(Guid ComponentId, Action<PackageComponent> Apply);
 
 public static class PackageUpdate
 {
     public static PackageProject Create(PackageProject original, string version, string parent,
-        CancellationToken token = default, IProgress<string>? progress = null, MsiReplacement? replace = null)
+        CancellationToken token = default, IProgress<string>? progress = null, ActionReplacement? replace = null)
     {
         token.ThrowIfCancellationRequested();
         version = version.Trim();
@@ -29,14 +29,12 @@ public static class PackageUpdate
         if (BlockingIo.Run(() => Directory.Exists(directory) || File.Exists(directory), token))
             throw new IOException($"The destination already exists. Choose a different version or parent folder.\n{directory}");
         string? replaced = null;
-        MsiComponent? renewed = null;
+        PackageComponent? renewed = null;
         if (replace is not null)
         {
-            renewed = copy.Components.OfType<MsiComponent>().Single(c => c.Id == replace.ComponentId);
-            replaced = renewed.MsiPath;
-            renewed.MsiPath = replace.Path;
-            renewed.ProductCode = replace.Data.Code;
-            renewed.ProductVersion = replace.Data.Version;
+            renewed = copy.Components.Single(c => c.Id == replace.ComponentId);
+            replaced = InstallerOf(renewed);
+            replace.Apply(renewed);
         }
         var oldFolders = copy.Targets.ToDictionary(t => t, original.SourceFolderFor);
         foreach (var source in oldFolders.Values.OfType<string>())
@@ -94,10 +92,10 @@ public static class PackageUpdate
                     var transfer = new SourceCopy(token, progress);
                     PackageSources.CopyExtras(oldFolder, staging, new(StringComparer.OrdinalIgnoreCase), copy: transfer);
                     transfer.Finish();
-                    // The old MSI would only make the new package larger. Another action can still need it.
+                    // The old installer would only make the new package larger. Another action can still need it.
                     if (renewed?.Target == appTarget && !string.IsNullOrWhiteSpace(replaced) &&
                         SamePath(replaced, Path.Combine(oldFolder, Path.GetFileName(replaced))) &&
-                        !copy.Components.OfType<MsiComponent>().Any(c => SamePath(c.MsiPath, replaced)))
+                        !copy.Components.Any(c => SamePath(InstallerOf(c), replaced)))
                         File.Delete(Path.Combine(staging, Path.GetFileName(replaced)));
                 }
                 var target = Path.Combine(directory, relative);
@@ -122,6 +120,11 @@ public static class PackageUpdate
             SourceCopy.RemoveStaging(temp, progress);
         }
     }
+
+    private static string? InstallerOf(PackageComponent component) => component switch
+    {
+        MsiComponent msi => msi.MsiPath, ExeComponent exe => exe.ExePath, MsixComponent msix => msix.PackagePath, _ => null
+    };
 
     private static bool SamePath(string? a, string? b) => !string.IsNullOrWhiteSpace(a) && !string.IsNullOrWhiteSpace(b) &&
         string.Equals(Path.GetFullPath(a), Path.GetFullPath(b), StringComparison.OrdinalIgnoreCase);

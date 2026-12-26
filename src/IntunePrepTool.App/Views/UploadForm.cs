@@ -107,6 +107,8 @@ internal sealed class UploadForm : DialogForm
         var intro = Ui.Stack();
         intro.Controls.Add(Ui.Text($"Upload {project.Name} to Intune", Theme.Title));
         intro.Controls.Add(Ui.Secondary(request != null ? $"An AI client asks for this upload of version {project.Version}. Check the tenant and the apps. Nothing is sent before you choose Upload." +
+                                        (project.GetWin32Apps().Any(a => request.Apps.Contains(a.Key) && a.Components.Any(c => c is Core.Packaging.Components.PowerShellScriptComponent or Core.Packaging.Components.ScheduledTaskComponent))
+                                            ? " It contains script code: read it in the package editor first." : "") +
                                         Environment.NewLine + project.FilePath :
                                         external != null ? $"Existing archive: {external.File}. Settings apply to this upload only." :
                                         "Each Win32 app is uploaded from its last Create .intunewin, in install order. Dependencies between the apps " +

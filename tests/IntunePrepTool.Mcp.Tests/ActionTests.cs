@@ -38,6 +38,8 @@ public sealed class ActionTests : IAsyncLifetime
     private Func<CancellationToken, Task<SandboxOutcome>> _test = _ => Task.FromResult(Outcome(0, 0));
     private readonly List<ApprovalRequest> _asked = [];
     private Func<ApprovalRequest, CancellationToken, Task<ApprovalOutcome>> _answer = (request, _) => Task.FromResult(new ApprovalOutcome(ApprovalOutcome.Uploaded, [new(request.Apps[0], "app-1", request.Update, true, null)]));
+    private readonly List<(SandboxApp App, bool Uninstall, string Script)> _installed = [];
+    private InstallOutcome _install = new(true, "Installed and detected.", []);
     private readonly PackageActions _actions;
     private readonly JsonCustomerRepository _customers;
 
@@ -54,7 +56,13 @@ public sealed class ActionTests : IAsyncLifetime
             _tested.Add(app);
             output.Report("installer output with SECRET");
             return await _test(ct);
-        }, tenants, (request, ct) => { _asked.Add(request); return _answer(request, ct); }));
+        }, async (app, output, ct) =>
+        {
+            await Task.Yield();
+            _installed.Add((app, File.Exists(Path.Combine(app.SourceFolder, "uninstall.ps1")), File.ReadAllText(Path.Combine(app.SourceFolder, "install.ps1"))));
+            output.Report("installer output with SECRET");
+            return _install;
+        }, ReadExe, ReadMsix, tenants, (request, ct) => { _asked.Add(request); return _answer(request, ct); }));
     }
 
     public Task InitializeAsync() => Task.CompletedTask;
@@ -71,6 +79,19 @@ public sealed class ActionTests : IAsyncLifetime
         var parts = File.ReadAllText(path).Split('|');
         return parts.Length == 4 ? new(parts[0], parts[1], parts[2], parts[3]) : throw new System.ComponentModel.Win32Exception(1620);
     }
+
+    // A test EXE: MZ|name|version|company|technology. A test MSIX: name|version|publisher|architectures.
+    private static ExeMetadata ReadExe(string path) =>
+        File.ReadAllText(path).Split('|') is ["MZ", var name, var version, var company, var type] ? new(name, version, company, type.Length == 0 ? null : type) : throw new InvalidDataException();
+    private static MsixMetadata ReadMsix(string path) =>
+        File.ReadAllText(path).Split('|') is [var name, var version, var publisher, var architectures] ? new(name, publisher, version, $"{name}_1234567890abc", architectures, false, version) : throw new InvalidDataException();
+    private void Put(string name, string text)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(Path.Combine(_root, name))!);
+        File.WriteAllText(Path.Combine(_root, name), text);
+    }
+    private static UninstallSuggestion Entry(string name, ExeUninstallMode mode = ExeUninstallMode.OtherExe, bool isNew = true, bool quiet = true, InstallContext context = InstallContext.System, string key = "Demo_is1") =>
+        new(new(context, "Registry32", key, name, "1.2", "Contoso", "SECRET command", ""), isNew, mode, mode == ExeUninstallMode.MsiExec ? Code1 : @"C:\Program Files\Demo\unins000.exe", quiet ? "/SILENT" : "", quiet);
 
     private const string Code1 = "{11111111-2222-3333-4444-555555555555}", Code2 = "{AAAAAAAA-2222-3333-4444-555555555555}";
     private void Msi(string name, string text) => File.WriteAllText(Path.Combine(_root, name), text);
@@ -99,7 +120,7 @@ public sealed class ActionTests : IAsyncLifetime
     private string Create()
     {
         Msi("demo.msi", $"Demo|1.0.0|{Code1}|Contoso Ltd");
-        return Ok(() => _actions.CreateMsi("demo.msi", "contoso", "System-x64", null, null)).GetProperty("path").GetString()!;
+        return Ok(() => _actions.Create(new("demo.msi"), "contoso", "System-x64", null, null, null)).GetProperty("path").GetString()!;
     }
 
     private PackageProject Open(string path) => PackageProjectSerializer.Load(Path.Combine(_root, path));
@@ -138,16 +159,16 @@ public sealed class ActionTests : IAsyncLifetime
         Msi("nocode.msi", "Demo|1.0||x");
         Msi("broken.msi", "broken");
         File.WriteAllText(Path.Combine(_base, "outside.msi"), $"Demo|1.0.0|{Code1}|x");
-        Error(() => _actions.CreateMsi("demo.msi", null, null, null, null), "customer");
-        Error(() => _actions.CreateMsi("demo.msi", "Fabrikam", null, null, null), "customer");
-        Error(() => _actions.CreateMsi("demo.msi", "Contoso", "System-x64-2", null, null), "app");
-        Error(() => _actions.CreateMsi("noname.msi", "Contoso", null, null, null), "name");
-        Error(() => _actions.CreateMsi("badname.msi", "Contoso", null, null, null), "name");
-        foreach (var msi in new[] { "nocode.msi", "broken.msi", "absent.msi", "../outside.msi", Path.Combine(_base, "outside.msi"), "demo.exe" })
-            Error(() => _actions.CreateMsi(msi, "Contoso", null, null, null), "msi");
+        Error(() => _actions.Create(new("demo.msi"), null, null, null, null, null), "customer");
+        Error(() => _actions.Create(new("demo.msi"), "Fabrikam", null, null, null, null), "customer");
+        Error(() => _actions.Create(new("demo.msi"), "Contoso", "System-x64-2", null, null, null), "app");
+        Error(() => _actions.Create(new("noname.msi"), "Contoso", null, null, null, null), "name");
+        Error(() => _actions.Create(new("badname.msi"), "Contoso", null, null, null, null), "name");
+        foreach (var msi in new[] { "nocode.msi", "broken.msi", "absent.msi", "../outside.msi", Path.Combine(_base, "outside.msi"), "demo.exe", "demo.txt", "demo" })
+            Error(() => _actions.Create(new(msi), "Contoso", null, null, null, null), "file");
         Assert.Empty(Directory.GetDirectories(_root));
-        Assert.Equal("System-x86", Ok(() => _actions.CreateMsi("demo.msi", "Contoso", null, "Other", "2")).GetProperty("app").GetString());
-        Error(() => _actions.CreateMsi("demo.msi", "Contoso", null, "Other", "2"), "version"); // never overwrites
+        Assert.Equal("System-x86", Ok(() => _actions.Create(new("demo.msi"), "Contoso", null, "Other", "2", null)).GetProperty("app").GetString());
+        Error(() => _actions.Create(new("demo.msi"), "Contoso", null, "Other", "2", null), "version"); // never overwrites
     }
 
     [Fact]
@@ -162,7 +183,7 @@ public sealed class ActionTests : IAsyncLifetime
         var before = File.ReadAllBytes(Path.Combine(_root, path));
         Msi("demo2.msi", $"Demo|2.0.0|{Code2}|Contoso Ltd");
 
-        var result = Ok(() => _actions.Update(path, null, "demo2.msi", null));
+        var result = Ok(() => _actions.Update(path, null, new("demo2.msi"), null));
         Assert.DoesNotContain("SECRET", result.GetRawText());
         Assert.Equal("Demo 2.0.0/Demo 2.0.0.iptpkg", result.GetProperty("path").GetString());
         Assert.False(result.TryGetProperty("notes", out _));
@@ -173,9 +194,9 @@ public sealed class ActionTests : IAsyncLifetime
         Assert.Equal(["demo2.msi"], Directory.GetFiles(Path.GetDirectoryName(msi.MsiPath)!).Select(Path.GetFileName)); // the old MSI does not come along
         Assert.Equal("id-1", next.Apps[0].IntuneAppIds["Tenant"]);
         Assert.Null(next.Apps[0].LastIntuneWin);
-        Error(() => _actions.Update(path, "2.0.0", null, null), "version");
-        Error(() => _actions.Update(path, "1.0.0", null, null), "version");
-        Error(() => _actions.Update(path, null, null, null), "version");
+        Error(() => _actions.Update(path, "2.0.0", new(), null), "version");
+        Error(() => _actions.Update(path, "1.0.0", new(), null), "version");
+        Error(() => _actions.Update(path, null, new(), null), "version");
     }
 
     [Fact]
@@ -184,7 +205,7 @@ public sealed class ActionTests : IAsyncLifetime
         var path = Create();
         Directory.CreateDirectory(Path.Combine(_root, "new"));
         Msi("new/demo.msi", $"Something else|3.0|{Code1}|x");
-        var notes = Ok(() => _actions.Update(path, "3.0", "new/demo.msi", null)).GetProperty("notes").EnumerateArray().Select(n => n.GetString()!).ToList();
+        var notes = Ok(() => _actions.Update(path, "3.0", new("new/demo.msi"), null)).GetProperty("notes").EnumerateArray().Select(n => n.GetString()!).ToList();
         Assert.Contains(notes, n => n.Contains("same ProductCode"));
         Assert.Contains(notes, n => n.Contains("right installer"));
         Assert.StartsWith("Something else", File.ReadAllText(((MsiComponent)Open("Demo 3.0/Demo 3.0.iptpkg").Components[0]).MsiPath));
@@ -201,9 +222,9 @@ public sealed class ActionTests : IAsyncLifetime
         PackageProjectSerializer.Save(project, project.FilePath!);
         Msi("other6.msi", $"Other|6|{Code2}|x");
         var path = "Demo 1.0.0/Demo 1.0.0.iptpkg";
-        Assert.Contains("System-x64.2.Msi", Error(() => _actions.Update(path, "2", "other6.msi", null), "action").GetRawText());
-        Error(() => _actions.Update(path, "2", "other6.msi", "System-x64.9.Msi"), "action");
-        Assert.Equal("6", Ok(() => _actions.Update(path, "2", "other6.msi", "system-x64.2.msi")).GetProperty("msi").GetProperty("to").GetString());
+        Assert.Contains("System-x64.2.Msi", Error(() => _actions.Update(path, "2", new("other6.msi"), null), "action").GetRawText());
+        Error(() => _actions.Update(path, "2", new("other6.msi"), "System-x64.9.Msi"), "action");
+        Assert.Equal("6", Ok(() => _actions.Update(path, "2", new("other6.msi"), "system-x64.2.msi")).GetProperty("replaced").GetProperty("to").GetString());
         var next = Open("Demo 2/Demo 2.iptpkg");
         Assert.Equal([Code1, Code2], next.Components.Cast<MsiComponent>().Select(m => m.ProductCode));
     }
@@ -242,7 +263,7 @@ public sealed class ActionTests : IAsyncLifetime
         PackageProjectSerializer.Save(project, project.FilePath!);
         Assert.Contains(Ok(() => _actions.Validate(path)).GetProperty("issues").EnumerateArray(), i => i.GetProperty("field").GetString() == "outsideFolder");
         Assert.True(PackageActions.Run(() => { _actions.Build(path, null); return []; }).Failed);
-        Assert.True(PackageActions.Run(() => _actions.Update(path, "9", null, null)).Failed);
+        Assert.True(PackageActions.Run(() => _actions.Update(path, "9", new(), null)).Failed);
         Assert.Single(Directory.GetDirectories(_root));
     }
 
@@ -377,6 +398,194 @@ public sealed class ActionTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task An_exe_gets_its_silent_arguments_and_its_uninstall_from_the_sandbox()
+    {
+        Put("setup.exe", "MZ|Demo|1.2.3|Contoso Ltd|inno");
+        var created = Ok(() => _actions.Create(new("setup.exe"), "Contoso", "System-x64", null, null, null));
+        Assert.Contains("ipt_exe_uninstall", created.GetProperty("next").GetString());
+        Assert.Contains("inno", created.GetProperty("notes")[0].GetString());
+        var path = created.GetProperty("path").GetString()!;
+        Assert.Equal("Demo 1.2.3/Demo 1.2.3.iptpkg", path);
+        var exe = (ExeComponent)Assert.Single(Open(path).Components);
+        Assert.Equal(("/SP- /VERYSILENT /SUPPRESSMSGBOXES /NORESTART", ExeUninstallMode.Unconfigured), (exe.InstallArguments, exe.UninstallMode));
+        Assert.StartsWith(Path.Combine(_root, "Demo 1.2.3"), exe.ExePath);
+        Assert.Contains("ipt_exe_uninstall", Ok(() => _actions.Validate(path)).GetRawText());
+        Assert.Contains("ipt_exe_uninstall", PackageActions.Run(() => { _actions.Build(path, null); return []; }).Data.GetRawText());
+
+        // Two new entries: the client chooses, without a second Sandbox.
+        _install = new(true, "Installed.", [Entry("Demo 1.2.3"), Entry("Demo runtime", ExeUninstallMode.MsiExec), Entry("Windows part", isNew: false), Entry("For users", context: InstallContext.User)]);
+        var found = await RunAsync(() => _actions.ExeUninstall(path, null, null), "exe_uninstall");
+        Assert.False(found.GetProperty("saved").GetBoolean());
+        Assert.Equal(["Demo 1.2.3", "Demo runtime"], found.GetProperty("found").EnumerateArray().Select(f => f.GetProperty("name").GetString()));
+        Assert.False(Assert.Single(_installed).Uninstall); // only the installation
+        Assert.Equal(ExeUninstallMode.Unconfigured, ((ExeComponent)Open(path).Components[0]).UninstallMode);
+        var saved = await RunAsync(() => _actions.ExeUninstall(path, null, "demo 1.2.3"), "exe_uninstall");
+        Assert.True(saved.GetProperty("saved").GetBoolean());
+        Assert.Single(_installed);
+        exe = (ExeComponent)Open(path).Components[0];
+        Assert.Equal((ExeUninstallMode.OtherExe, @"C:\Program Files\Demo\unins000.exe", "/SILENT", "Demo_is1", "Registry32"), (exe.UninstallMode, exe.UninstallExePath, exe.UninstallArguments, exe.DetectionKey, exe.DetectionView));
+        await RunAsync(() => _actions.Build(path, null));
+        Assert.Equal("passed", (await RunAsync(() => _actions.Test(path, null), "test")).GetProperty("passed").GetBoolean() ? "passed" : "failed");
+        Assert.True(Ok(() => _actions.PlanUpload(path, null, null, false)).GetProperty("ready").GetBoolean());
+    }
+
+    [Fact]
+    public async Task What_the_sandbox_finds_decides_the_next_step()
+    {
+        Put("setup.exe", "MZ|Demo|1|Contoso|nullsoft");
+        var path = Ok(() => _actions.Create(new("setup.exe"), "Contoso", null, null, null, null)).GetProperty("path").GetString()!;
+        Task<JsonElement> Look(string? uninstall = null) => RunAsync(() => _actions.ExeUninstall(path, null, uninstall), "exe_uninstall");
+        _install = new(false, "Installation: exit code 1", []);
+        Assert.Contains("silent arguments", (await Look()).GetProperty("next").GetString());
+        _install = new(true, "", []);
+        Assert.Contains("registered no uninstall", (await Look()).GetProperty("next").GetString());
+        _install = new(true, "", [Entry("Demo", context: InstallContext.User)]);
+        Assert.Contains("User app", (await Look()).GetProperty("next").GetString());
+        // NSIS registers no silent switch: it is always /S.
+        _install = new(true, "", [Entry("Demo", quiet: false)]);
+        Assert.True((await Look()).GetProperty("silent").GetBoolean());
+        Assert.Equal("/S", ((ExeComponent)Open(path).Components[0]).UninstallArguments);
+
+        // A command from the client needs no Sandbox.
+        var before = _installed.Count;
+        foreach (var (command, mode, target, arguments) in new[]
+        {
+            ("setup.exe /remove /S", ExeUninstallMode.SameExe, null, "/remove /S"),
+            ("\"%ProgramFiles%\\Demo\\un.exe\" --quiet", ExeUninstallMode.OtherExe, @"%ProgramFiles%\Demo\un.exe", "--quiet"),
+            ($"msiexec.exe /x {Code2} /qn /norestart", ExeUninstallMode.MsiExec, null, "/qn /norestart")
+        })
+        {
+            Assert.True((await Look(command)).GetProperty("saved").GetBoolean());
+            var exe = (ExeComponent)Open(path).Components[0];
+            Assert.Equal((mode, target, arguments, (string?)null), (exe.UninstallMode, exe.UninstallExePath, exe.UninstallArguments, exe.DetectionKey));
+            Assert.DoesNotContain(exe.Validate(), v => v.Severity == ValidationSeverity.Error);
+        }
+        foreach (var wrong in new[] { "other.exe /S", "cmd.exe /c del x", "powershell.exe -c x", "un.exe", "nothing" })
+            Error(() => { _actions.ExeUninstall(path, null, wrong); return []; }, "uninstall");
+        Assert.Equal(before, _installed.Count);
+        _sandbox = false;
+        Assert.Contains("Nothing was installed", PackageActions.Run(() => { _actions.ExeUninstall(path, null, null); return []; }).Data.GetRawText());
+    }
+
+    [Fact]
+    public void An_exe_without_known_arguments_asks_for_them_and_a_manifest_answers()
+    {
+        Put("setup.exe", "MZ|Demo|1.0|Contoso|");
+        Error(() => _actions.Create(new("setup.exe"), "Contoso", null, null, null, null), "arguments");
+        Put("noversion.exe", "MZ|Demo||Contoso|burn");
+        Error(() => _actions.Create(new("noversion.exe"), "Contoso", null, null, null, null), "version");
+        Put("text.exe", "text");
+        Error(() => _actions.Create(new("text.exe"), "Contoso", null, null, null, null), "file");
+        Assert.Empty(Directory.GetDirectories(_root));
+        Put("setup.yaml", "PackageName: Demo app\nPackageVersion: 4.5\nPublisher: Fabrikam\nInstallerType: exe\nInstallers:\n- InstallerSwitches:\n    Silent: --quiet\n");
+        var data = Ok(() => _actions.Create(new("setup.exe"), "Contoso", null, null, null, null));
+        Assert.Equal(("Demo app", "4.5"), (data.GetProperty("name").GetString(), data.GetProperty("version").GetString()));
+        Assert.Equal("--quiet", ((ExeComponent)Open(data.GetProperty("path").GetString()!).Components[0]).InstallArguments);
+    }
+
+    [Fact]
+    public void A_new_exe_keeps_what_still_fits()
+    {
+        Put("setup.exe", "MZ|Demo|1.0|Contoso|");
+        var path = Ok(() => _actions.Create(new("setup.exe", Arguments: "/quiet KEY=SECRET", Uninstall: "setup.exe /remove"), "Contoso", null, null, null, null)).GetProperty("path").GetString()!;
+        Put("new/setup.exe", "MZ|Demo|2.0|Contoso|");
+        var update = Ok(() => _actions.Update(path, null, new("new/setup.exe"), null));
+        Assert.DoesNotContain("SECRET", update.GetRawText());
+        Assert.StartsWith("Run ipt_build.", update.GetProperty("next").GetString());
+        var exe = (ExeComponent)Open("Demo 2.0/Demo 2.0.iptpkg").Components[0];
+        Assert.Equal(("/quiet KEY=SECRET", ExeUninstallMode.SameExe, "/remove"), (exe.InstallArguments, exe.UninstallMode, exe.UninstallArguments));
+        Assert.Contains("2.0", File.ReadAllText(exe.ExePath));
+
+        // A ProductCode belongs to one version.
+        var project = Open("Demo 2.0/Demo 2.0.iptpkg");
+        Entry("Demo", ExeUninstallMode.MsiExec).ApplyTo((ExeComponent)project.Components[0]);
+        PackageProjectSerializer.Save(project, project.FilePath!);
+        Put("three/setup.exe", "MZ|Demo|3.0|Contoso|");
+        Assert.Contains("ipt_exe_uninstall", Ok(() => _actions.Update("Demo 2.0/Demo 2.0.iptpkg", null, new("three/setup.exe"), null)).GetProperty("next").GetString());
+        Assert.Equal(ExeUninstallMode.Unconfigured, ((ExeComponent)Open("Demo 3.0/Demo 3.0.iptpkg").Components[0]).UninstallMode);
+        Msi("demo.msi", $"Demo|9|{Code1}|x");
+        Error(() => _actions.Update(path, null, new("demo.msi"), null), "file"); // another type
+    }
+
+    [Fact]
+    public async Task An_msix_becomes_a_64_bit_app_with_its_dependencies()
+    {
+        Put("app.msix", "Contoso.App|1.2.0.0|CN=\"Contoso, Ltd\", O=Contoso|x64");
+        Put("deps/framework.appx", "x");
+        Put("deps/settings.json", "{}");
+        Error(() => _actions.Create(new("app.msix"), "Contoso", "System-x86", null, null, null), "app");
+        Error(() => _actions.Create(new("app.msix", Arguments: "/q"), "Contoso", null, null, null, null), "arguments");
+        var data = Ok(() => _actions.Create(new("app.msix", Files: ["deps/framework.appx", "deps/settings.json"]), "Contoso", null, "App", null, null));
+        Assert.Equal("System-x64", data.GetProperty("app").GetString());
+        var path = data.GetProperty("path").GetString()!;
+        var project = Open(path);
+        Assert.Equal(("App", "1.2.0.0", "Contoso, Ltd"), (project.Name, project.Version, project.Publisher));
+        var msix = (MsixComponent)Assert.Single(project.Components);
+        Assert.Equal("Contoso.App_1234567890abc", msix.PackageFamilyName);
+        var folder = Path.GetDirectoryName(msix.PackagePath)!;
+        Assert.Equal(Path.Combine(folder, "framework.appx"), Assert.Single(msix.DependencyPaths));
+        Assert.Equal(["app.msix", "framework.appx", "settings.json"], Directory.GetFiles(folder).Select(Path.GetFileName).Order());
+        Assert.True(Ok(() => _actions.Validate(path)).GetProperty("ready").GetBoolean());
+
+        Put("new/app.msix", "Fabrikam.App|2.0.0.0|CN=Fabrikam|x64");
+        var update = Ok(() => _actions.Update(path, null, new("new/app.msix"), null));
+        Assert.Equal(("1.2.0.0", "2.0.0.0"), (update.GetProperty("replaced").GetProperty("from").GetString(), update.GetProperty("replaced").GetProperty("to").GetString()));
+        Assert.Contains("another product", update.GetProperty("notes").GetRawText());
+        msix = (MsixComponent)Open("App 2.0.0.0/App 2.0.0.0.iptpkg").Components[0];
+        Assert.Equal("2.0.0.0", msix.MinimumVersion);
+        await Assert.ThrowsAnyAsync<Exception>(() => RunAsync(() => _actions.ExeUninstall(path, null, null)));
+    }
+
+    [Fact]
+    public async Task PowerShell_comes_from_a_file_or_from_the_client()
+    {
+        const string code = "Write-Output 'SECRET é'\nexit 0";
+        Error(() => _actions.Create(new(Code: code), "Contoso", null, null, null, null), "name");
+        Error(() => _actions.Create(new(), "Contoso", null, "Settings", null, null), "code");
+        Error(() => _actions.Create(new("a.ps1", Code: code), "Contoso", null, "Settings", null, null), "code");
+        Put("data/config.json", "{}");
+        var data = Ok(() => _actions.Create(new(Code: code, UninstallCode: "exit 0", Files: ["data/config.json"]), "Contoso", "System-x64", "Settings", null, "IT"));
+        Assert.DoesNotContain("SECRET", data.GetRawText());
+        var path = data.GetProperty("path").GetString()!;
+        Assert.Equal("Settings 1.0.0/Settings 1.0.0.iptpkg", path);
+        var script = (PowerShellScriptComponent)Assert.Single(Open(path).Components);
+        Assert.Equal((code, "exit 0"), (script.InstallCode, script.UninstallCode));
+        Assert.DoesNotContain("SECRET", Ok(() => _actions.Validate(path)).GetRawText());
+        await RunAsync(() => _actions.Build(path, null));
+        await RunAsync(() => _actions.Test(path, null), "test");
+        Assert.True(File.Exists(Path.Combine(_tested[^1].SourceFolder, "config.json")));
+        Assert.Contains("script code", Ok(() => _actions.PlanUpload(path, null, null, false)).GetProperty("notes").GetRawText());
+
+        Put("install.ps1", "Write-Output 'two'");
+        Put("remove.ps1", "Write-Output 'gone'");
+        Error(() => _actions.Update(path, null, new("install.ps1"), null), "version");
+        Ok(() => _actions.Update(path, "2.0", new("install.ps1", Uninstall: "remove.ps1"), null));
+        var next = (PowerShellScriptComponent)Open("Settings 2.0/Settings 2.0.iptpkg").Components[0];
+        Assert.Equal(("Write-Output 'two'", "Write-Output 'gone'", "install.ps1"), (next.InstallCode, next.UninstallCode, next.InstallFileName));
+        Assert.NotEqual(script.Id, next.Id);
+        Ok(() => _actions.Update(path, "3.0", new(Code: "exit 0"), null)); // the uninstall script stays
+        Assert.Equal("exit 0", ((PowerShellScriptComponent)Open("Settings 3.0/Settings 3.0.iptpkg").Components[0]).UninstallCode);
+        File.WriteAllBytes(Path.Combine(_root, "bad.ps1"), [0xFF, 0xC3, 0x28]);
+        Error(() => _actions.Create(new("bad.ps1"), "Contoso", null, null, null, null), "file");
+    }
+
+    [Fact]
+    public void Files_that_go_along_stay_inside_the_folder_and_have_their_own_name()
+    {
+        Msi("demo.msi", $"Demo|1.0|{Code1}|x");
+        Put("a/x.txt", "1");
+        Put("b/x.txt", "2");
+        Put("t.mst", "x");
+        File.WriteAllText(Path.Combine(_base, "outside.txt"), "x");
+        Error(() => _actions.Create(new("demo.msi", Files: ["../outside.txt"]), "Contoso", null, null, null, null), "files");
+        Error(() => _actions.Create(new("demo.msi", Files: ["a/x.txt", "b/x.txt"]), "Contoso", null, null, null, null), "files");
+        var path = Ok(() => _actions.Create(new("demo.msi", Files: ["a/x.txt", "t.mst"]), "Contoso", null, null, null, null)).GetProperty("path").GetString()!;
+        var msi = (MsiComponent)Open(path).Components[0];
+        Assert.Equal("t.mst", Path.GetFileName(msi.MstPath));
+        Assert.Equal(["demo.msi", "t.mst", "x.txt"], Directory.GetFiles(Path.GetDirectoryName(msi.MsiPath)!).Select(Path.GetFileName).Order());
+    }
+
+    [Fact]
     public async Task Long_jobs_return_a_number_run_one_at_a_time_and_can_be_cancelled()
     {
         var path = Create();
@@ -418,7 +627,7 @@ public sealed partial class ServerTests
         Assert.Equal(McpTools.For(AiAccess.Build), tools.Select(t => t.Name));
         Assert.All(tools, t => Assert.Equal(McpTools.For(AiAccess.Read).Contains(t.Name), t.Annotations!.ReadOnlyHint));
         Assert.True(client.ServerInstructions!.Length <= 512, "Codex shows the first 512 characters.");
-        Assert.InRange(JsonSerializer.Serialize(tools).Length, 1, 5000);
+        Assert.InRange(JsonSerializer.Serialize(tools).Length, 1, 7500);
         Assert.DoesNotContain("ipt_publish", tools.Select(t => t.Name));
         await using (var upload = await ConnectAsync(_work.FullName, McpTools.AllowUpload))
         {
