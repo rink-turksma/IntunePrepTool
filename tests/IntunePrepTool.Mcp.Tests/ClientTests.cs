@@ -93,6 +93,8 @@ public sealed class ClientTests : IDisposable
                 package = "@openai/codex";
                 arguments = ["exec", "--skip-git-repo-check", "-c", "model_provider=stub", "-c", "model=stub", "-c", "model_providers.stub.name=stub",
                     "-c", $"model_providers.stub.base_url={url}/v1", "-c", "model_providers.stub.wire_api=responses", prompt];
+                // Codex asks Windows for the profile folder and ignores USERPROFILE.
+                environment["CODEX_HOME"] = Path.Combine(home, ".codex");
                 environment["RUST_LOG"] = "warn,codex_mcp=debug,codex_rmcp_client=debug,rmcp=info";
                 break;
             default:
