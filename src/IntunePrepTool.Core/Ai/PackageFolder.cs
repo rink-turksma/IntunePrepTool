@@ -21,6 +21,29 @@ public static class PackageFolder
         }
     }
 
+    /// <summary>
+    /// An existing file for a relative path below <paramref name="root"/>. Null for everything else: absolute paths,
+    /// parent folders, links and other file types. The path comes from an AI client.
+    /// </summary>
+    public static FileInfo? Find(string root, string relative, string extension)
+    {
+        var parts = relative.Split('/', '\\');
+        if (parts.Length > 32 || parts.Any(p => p.Length == 0 || p.EndsWith('.') || p.EndsWith(' ') ||
+            p.Contains(':') || p.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0) ||
+            !extension.Equals(Path.GetExtension(parts[^1]), StringComparison.OrdinalIgnoreCase))
+            return null;
+        var file = new FileInfo(Path.Combine(root, Path.Combine(parts)));
+        return Accessible(file.Directory!) && file.Exists &&
+               (file.Attributes & (FileAttributes.ReparsePoint | FileAttributes.Offline)) == 0 ? file : null;
+    }
+
+    /// <summary>The path is inside the folder, by name. Check links separately with <see cref="Accessible"/>.</summary>
+    public static bool Contains(string root, string path)
+    {
+        var relative = Path.GetRelativePath(root, Path.GetFullPath(path));
+        return relative != ".." && !Path.IsPathRooted(relative) && !relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal);
+    }
+
     public static bool Accessible(DirectoryInfo directory)
     {
         if (directory.Parent is { } parent && !Accessible(parent)) return false;

@@ -41,10 +41,12 @@ internal sealed class AiSkillsView : AppView
         var intro = _list.Add(new StackCard { Padding = new Padding(S(18), S(12), S(18), S(12)) });
         var mode = Ui.Row(S(5));
         mode.Controls.Add(new Pill("Simple mode", Icons.Check));
-        mode.Controls.Add(Ui.Text("Read-only access", Theme.BodyStrong).With(l => l.Margin = new Padding(S(4), S(3), 0, 0)));
+        mode.Controls.Add(Ui.Text("Read-only, unless you allow more per client", Theme.BodyStrong).With(l => l.Margin = new Padding(S(4), S(3), 0, 0)));
         intro.Add(mode, false);
         intro.Add(Ui.Secondary("Clients can request summaries of .iptpkg files in the chosen folder and its subfolders. " +
-            "Summaries include customer and package names. Scripts, arguments and registry values stay private."));
+            "Summaries include customer and package names. Scripts, arguments and registry values stay private. " +
+            "With Create, build and test, a client can also make packages and new versions in that folder, create .intunewin files and test them in Windows Sandbox. " +
+            "Existing packages are not overwritten, nothing is installed on this PC and nothing is uploaded."));
         intro.Add(_note);
         foreach (var client in Enum.GetValues<AiClient>())
         {
@@ -78,7 +80,7 @@ internal sealed class AiSkillsView : AppView
     {
         using var picker = new FolderBrowserDialog
         {
-            Description = "Allow read-only package summaries in this folder and its subfolders",
+            Description = "Package folder for this AI client, with its subfolders",
             UseDescriptionForTitle = true,
             InitialDirectory = current ?? ""
         };
@@ -141,6 +143,7 @@ internal sealed class AiSkillsView : AppView
         Busy(true);
         var root = card.Root;
         var skill = card.Skill.Checked;
+        var changes = card.Changes.Checked;
         try
         {
             await Task.Run(() =>
@@ -149,7 +152,7 @@ internal sealed class AiSkillsView : AppView
                 else
                 {
                     if (!AiServerProbe.Available(_appDirectory)) throw new FileNotFoundException();
-                    _manager.Install(card.Client, AiServerProbe.Executable(_appDirectory), root!, skill);
+                    _manager.Install(card.Client, AiServerProbe.Executable(_appDirectory), root!, skill, changes);
                 }
             });
             if (IsDisposed) return;

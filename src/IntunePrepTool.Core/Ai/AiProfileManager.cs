@@ -7,7 +7,7 @@ namespace IntunePrepTool.Core.Ai;
 public enum AiClient { ClaudeCode, Codex, CopilotCli }
 public enum AiFileStatus { Absent, Managed, External, Modified, Missing }
 public sealed record AiProfileStatus(AiFileStatus Server, AiFileStatus Skill, bool SkillRequested, bool Shared,
-    string? ServerPath = null, string? PackageRoot = null);
+    string? ServerPath = null, string? PackageRoot = null, bool AllowChanges = false);
 
 /// <summary>Manages user-scoped registrations in an explicitly selected profile. Does not launch any client.</summary>
 public sealed class AiProfileManager
@@ -79,7 +79,7 @@ public sealed class AiProfileManager
         var shared = state.Clients.Any(p => p.Key != client && Group(p.Key) == group && p.Value.SkillRequested);
         var server = Status(entry, registration?.ServerHash);
         var paths = server == AiFileStatus.Managed ? McpConfiguration.Paths(client, entry!) : default;
-        return new(server, skill, registration?.SkillRequested == true, shared, paths.Command, paths.Root);
+        return new(server, skill, registration?.SkillRequested == true, shared, paths.Command, paths.Root, paths.Changes);
     }
 
     public AiProfileStatus Inspect(AiClient client)
@@ -88,7 +88,7 @@ public sealed class AiProfileManager
         return Inspect(client, files, Load(files));
     }
 
-    public void Install(AiClient client, string serverPath, string packageRoot, bool includeSkill)
+    public void Install(AiClient client, string serverPath, string packageRoot, bool includeSkill, bool allowChanges = false)
     {
         if (!Path.IsPathFullyQualified(serverPath) || !File.Exists(serverPath) ||
             !Path.GetFileName(serverPath).Equals(OperatingSystem.IsWindows() ? "IntunePrepTool.Mcp.exe" : "IntunePrepTool.Mcp",
@@ -96,7 +96,7 @@ public sealed class AiProfileManager
             throw new ArgumentException("Select the IntunePrepTool MCP executable.", nameof(serverPath));
         var root = PackageFolder.Resolve(packageRoot) ??
             throw new ArgumentException("Select a local package folder.", nameof(packageRoot));
-        var entry = McpConfiguration.Entry(client, Path.GetFullPath(serverPath), root);
+        var entry = McpConfiguration.Entry(client, Path.GetFullPath(serverPath), root, allowChanges);
         Apply(client, entry, includeSkill);
     }
 

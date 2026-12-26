@@ -89,12 +89,16 @@ internal static partial class Program
             Layout(710, 510, "narrow");
             var claude = cards[AiClient.ClaudeCode];
             Check(claude.Skill.Enabled, "Installed skill checkbox is disabled.");
+            Check(!claude.Changes.Checked && !manager.Inspect(AiClient.ClaudeCode).AllowChanges, "Changes must be off by default.");
+            claude.Changes.Checked = true;
             claude.Skill.Checked = false;
             packages = temp.CreateSubdirectory("New package folder").FullName;
             Click(claude.Folder);
             Click(claude.Connect);
             Click(refresh);
             Check(claude.Root == packages && !claude.Skill.Checked, "Update or refresh failed.");
+            Check(claude.Changes.Checked && manager.Inspect(AiClient.ClaudeCode).AllowChanges, "Permission for changes was not saved.");
+            Check(!cards[AiClient.CopilotCli].Changes.Checked, "Permission leaked to another client.");
             custom = true;
             Click(refresh);
             var codex = cards[AiClient.Codex];

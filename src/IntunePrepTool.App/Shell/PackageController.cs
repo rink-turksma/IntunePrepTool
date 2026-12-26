@@ -111,7 +111,7 @@ internal sealed class PackageController(IShell shell)
             var root = BuildRoot(project);
             var generator = CreateGenerator(project);
             var builder = new IntuneWinBuilder(tool);
-            var results = new List<(Win32AppDefinition App, string File, string Fingerprint)>();
+            var results = new List<BuiltApp>();
             using var form = new ProgressForm("Create .intunewin",
                 apps.Count == 1 ? $"Creating the .intunewin for {apps[0].DisplayName}" : $"Creating {apps.Count} .intunewin files",
                 async (progress, ct) =>
@@ -120,34 +120,15 @@ internal sealed class PackageController(IShell shell)
                     {
                         ct.ThrowIfCancellationRequested();
                         progress.Report($"── {app.DisplayName} ({app.Target.DisplayName(true)})");
-                        var inputs = await Task.Run(() => BuildFingerprint.Inputs(project, app, ct), ct);
-                        var generated = await Task.Run(() => generator.Generate(project, app, root, false, ct, progress), ct);
-                        progress.Report($"Scripts generated in {generated.SourceFolder}");
-                        var output = Path.Combine(root, app.SourceFolderName, "output");
-                        var file = await builder.BuildAsync(generated.SourceFolder, "install.ps1", output, progress, ct);
-                        var fingerprint = await Task.Run(() =>
-                        {
-                            if (inputs != BuildFingerprint.Inputs(project, app, ct))
-                                throw new IOException("Sources changed during packaging. Build this app again.");
-                            return BuildFingerprint.Complete(inputs, file, generated.DetectionScript, ct);
-                        }, ct);
-                        results.Add((app, file, fingerprint));
+                        results.Add(await PackageBuild.BuildAsync(project, app, root, generator, builder, progress, ct));
                     }
                     return apps.Count == 1 ? $"Created {Path.GetFileName(results[0].File)} for {apps[0].DisplayName}." : $"Created {results.Count} .intunewin files.";
                 });
             await shell.RunBuildAsync(form);
 
-            foreach (var (app, file, fingerprint) in results)
-            {
-                var entry = project.FindApp(app.Target);
-                if (entry is null) continue;
-                entry.LastIntuneWin = file;
-                entry.LastBuildUtc = DateTime.UtcNow;
-                entry.LastBuildFingerprint = fingerprint;
-            }
             if (results.Count > 0)
             {
-                project.MarkDirty();
+                PackageBuild.Record(project, results);
                 Save();
             }
             shell.SetStatus($"{form.ResultText} {root}");
@@ -333,26 +314,11 @@ internal sealed class PackageController(IShell shell)
         return buttons.TryGetValue(answer, out var chosen) ? [chosen] : null;
     }
 
-    private static void Validate(PackageProject project, Win32AppDefinition app, bool installTest)
-    {
-        var error = project.Validate().FirstOrDefault(i => i.ComponentId is null && i.Severity == ValidationSeverity.Error);
-        if (error != null) throw new InvalidOperationException(error.Message);
-        foreach (var component in app.Components)
-        {
-            var problem = ScriptGenerator.Issues(component, installTest).FirstOrDefault(i => i.Severity == ValidationSeverity.Error);
-            if (problem != null) throw new InvalidOperationException($"{app.DisplayName} – {component.Title}: {problem.Message}");
-        }
-    }
+    private static void Validate(PackageProject project, Win32AppDefinition app, bool installTest) => PackageBuild.Validate(project, app, installTest);
 
-    private static string BuildRoot(PackageProject project) =>
-        Path.Combine(Path.GetDirectoryName(project.FilePath!)!, Path.GetFileNameWithoutExtension(project.FilePath) + ".build",
-            DateTime.Now.ToString("yyyyMMdd-HHmmss-fff", System.Globalization.CultureInfo.InvariantCulture));
+    private static string BuildRoot(PackageProject project) => PackageBuild.NewFolder(project);
 
-    private ScriptGenerator CreateGenerator(PackageProject project)
-    {
-        var customer = project.CustomerName is { } name ? shell.Services.Customers.Find(name) : null;
-        return new ScriptGenerator(customer?.SystemLogFolder) { UserLogFolder = customer?.UserLogFolder };
-    }
+    private ScriptGenerator CreateGenerator(PackageProject project) => PackageBuild.Generator(project, shell.Services.Customers);
 
     private bool _readingUninstall;
 
@@ -628,7 +594,7 @@ internal sealed class PackageController(IShell shell)
     {
         try
         {
-            var data = Views.Editors.MsiMetadata.Read(path);
+            var data = MsiMetadata.Read(path);
             return (data.Code, data.Version);
         }
         catch (System.ComponentModel.Win32Exception ex)

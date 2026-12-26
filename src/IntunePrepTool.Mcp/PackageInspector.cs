@@ -15,22 +15,17 @@ internal sealed class PackageInspector
 
     private PackageInspector(string root) => _root = root;
 
+    public string Root => _root;
+
+    /// <summary>A package that was read, with a digest to notice later changes. Error is set when it could not be read.</summary>
+    public sealed record Loaded(PackageProject? Project, bool HasVersion, string Digest, JsonElement? Error);
+
     public static PackageInspector? Create(string directory) =>
         PackageFolder.Resolve(directory) is { } root ? new PackageInspector(root) : null;
 
     private FileStream? Open(string relative)
     {
-        var parts = relative.Split('/', '\\');
-        if (parts.Length > 32 || parts.Any(p => p.Length == 0 || p.EndsWith('.') || p.EndsWith(' ') ||
-            p.Contains(':') || p.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0) ||
-            !PackageProject.FileExtension.Equals(Path.GetExtension(parts[^1]), StringComparison.OrdinalIgnoreCase))
-            return null;
-
-        var file = new FileInfo(Path.Combine(_root, Path.Combine(parts)));
-        if (!PackageFolder.Accessible(file.Directory!) || !file.Exists ||
-            (file.Attributes & (FileAttributes.ReparsePoint | FileAttributes.Offline)) != 0)
-            return null;
-
+        if (PackageFolder.Find(_root, relative, PackageProject.FileExtension) is not { } file) return null;
         var stream = file.OpenRead();
         // Recheck the opened handle before reading in case a parent was replaced by a junction.
         if (OperatingSystem.IsWindows() && !MatchesHandle(stream.SafeFileHandle, file.FullName))
@@ -54,13 +49,22 @@ internal sealed class PackageInspector
 
     public JsonElement Inspect(string relative, out bool failed)
     {
-        failed = true;
+        var loaded = Load(relative);
+        failed = loaded.Project is null;
+        // A missing version would otherwise look like Core's default for a new project.
+        return loaded.Project is { } project ? PackageSummary.Create(project, loaded.HasVersion ? project.Version : null) : loaded.Error!.Value;
+    }
+
+    public Loaded Load(string relative)
+    {
         byte[] bytes;
+        string path;
         try
         {
             using var file = Open(relative);
             if (file is null) return Error("Use an existing relative .iptpkg path inside the package folder.");
             var length = file.Length;
+            path = file.Name;
             if (length > MaxBytes) return Error("Package exceeds 8 MiB.");
             bytes = new byte[(int)length];
             file.ReadExactly(bytes);
@@ -85,10 +89,9 @@ internal sealed class PackageInspector
             if (components.GetArrayLength() > 1024 || (data.TryGetProperty("apps", out var apps) && apps.GetArrayLength() > 64))
                 return Error("Inspection supports up to 64 apps and 1024 actions.");
             var project = PackageProjectSerializer.Deserialize(json);
-            // A missing version would otherwise look like Core's default for a new project.
-            var result = PackageSummary.Create(project, data.TryGetProperty("version", out _) ? project.Version : null);
-            failed = false;
-            return result;
+            project.MarkSaved(path);
+            _ = PackageSummary.Create(project, null); // parts that cannot be summarized make the package unusable for every tool
+            return new(project, data.TryGetProperty("version", out _), Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes)), null);
         }
         catch (Exception ex) when (ex is not (OutOfMemoryException or OperationCanceledException))
         {
@@ -97,5 +100,5 @@ internal sealed class PackageInspector
         }
     }
 
-    private static JsonElement Error(string error) => JsonSerializer.SerializeToElement(new { error });
+    private static Loaded Error(string error) => new(null, false, "", JsonSerializer.SerializeToElement(new { error }));
 }

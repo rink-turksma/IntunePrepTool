@@ -7,9 +7,9 @@ namespace IntunePrepTool.Mcp;
 internal static class PackageSummary
 {
     // Never return the model, action titles, source paths or free-form validation messages.
-    public static JsonElement Create(PackageProject project, string? savedVersion)
+    public static JsonElement Create(PackageProject project, string? savedVersion, int maxIssues = 16)
     {
-        const int maxApps = 12, maxActions = 16, maxIssues = 16;
+        const int maxApps = 12, maxActions = 16;
         const int maxLabel = 96;
         var apps = project.GetWin32Apps();
         var issues = new List<string>();
@@ -63,7 +63,7 @@ internal static class PackageSummary
         });
     }
 
-    private static IEnumerable<string> IssueFields(PackageComponent action)
+    internal static IEnumerable<string> IssueFields(PackageComponent action)
     {
         switch (action)
         {

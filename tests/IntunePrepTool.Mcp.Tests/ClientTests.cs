@@ -41,7 +41,7 @@ public sealed class ClientTests : IDisposable
         var home = Directory.CreateDirectory(Path.Combine(_work, "home folder")).FullName;
         var packages = Directory.CreateDirectory(Path.Combine(_work, "my packages")).FullName;
         File.WriteAllText(Path.Combine(packages, "demo.iptpkg"),
-            """{"name":"Demo","version":"1.2.3","customerName":"Example","components":[{"$kind":"msi","context":"System","architecture":"X64","msiPath":"C:\\Demo\\demo.msi","installArguments":"/qn TOKEN=private-value"}]}""");
+            """{"name":"Demo","version":"1.2.3","customerName":"Example","components":[{"$kind":"powershell","context":"System","architecture":"X64","installCode":"$token = 'private-value'"}]}""");
         // A path with spaces, like Program Files.
         var server = Directory.CreateDirectory(Path.Combine(_work, "Program Files", "Mcp")).FullName;
         foreach (var file in Directory.GetFiles(AppContext.BaseDirectory)) File.Copy(file, Path.Combine(server, Path.GetFileName(file)));
@@ -64,13 +64,25 @@ public sealed class ClientTests : IDisposable
         Assert.All(model.Requests, r => Assert.DoesNotContain("private-value", r));
         Assert.Contains("intunepreptool", model.Requests[0]); // the skill or the tool is announced to the model
 
+        if (allowed)
+        {
+            // The same client with "Create, build and test": a new version, with files on disk as the result.
+            manager.Install(client, manager.Inspect(client).ServerPath!, packages, true, allowChanges: true);
+            using var second = new ScriptedModel("ipt_update", new JsonObject { ["path"] = "demo.iptpkg", ["version"] = "2.0" });
+            for (var session = 0; session < 3 && second.ToolResult is null; session++)
+                output = await RunAsync(client, home, packages, second.Url, allowed, "ipt_update");
+            // Codex exec cannot ask, so it refuses tools that write. That is the answer we want without a person.
+            if (client == AiClient.Codex) Assert.False(File.Exists(Path.Combine(packages, "Demo 2.0", "Demo 2.0.iptpkg")));
+            else Assert.True(File.Exists(Path.Combine(packages, "Demo 2.0", "Demo 2.0.iptpkg")), second.ToolResult + output);
+        }
+
         // The client may have rewritten its settings: our entry is still recognized and can be removed.
         Assert.Equal(AiFileStatus.Managed, manager.Inspect(client).Server);
         manager.Remove(client);
         Assert.Equal(AiFileStatus.Absent, manager.Inspect(client).Server);
     }
 
-    private async Task<string> RunAsync(AiClient client, string home, string folder, string url, bool allowed)
+    private async Task<string> RunAsync(AiClient client, string home, string folder, string url, bool allowed, string tool = "ipt_inspect")
     {
         const string prompt = "Summarize demo.iptpkg";
         var environment = new Dictionary<string, string>
@@ -84,7 +96,7 @@ public sealed class ClientTests : IDisposable
         {
             case AiClient.ClaudeCode:
                 package = "@anthropic-ai/claude-code";
-                arguments = ["-p", prompt, .. allowed ? new[] { "--allowedTools", "mcp__intunepreptool__ipt_inspect" } : []];
+                arguments = ["-p", prompt, .. allowed ? new[] { "--allowedTools", "mcp__intunepreptool__" + tool } : []];
                 environment["ANTHROPIC_BASE_URL"] = url;
                 environment["ANTHROPIC_API_KEY"] = "stub";
                 environment["DISABLE_AUTOUPDATER"] = environment["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] = "1";
@@ -99,7 +111,7 @@ public sealed class ClientTests : IDisposable
                 break;
             default:
                 package = "@github/copilot";
-                arguments = ["-p", prompt, .. allowed ? new[] { "--allow-tool", "intunepreptool(ipt_inspect)" } : []];
+                arguments = ["-p", prompt, .. allowed ? new[] { "--allow-tool", $"intunepreptool({tool})" } : []];
                 environment["COPILOT_PROVIDER_BASE_URL"] = url + "/v1";
                 environment["COPILOT_PROVIDER_API_KEY"] = "stub";
                 environment["COPILOT_MODEL"] = "stub";

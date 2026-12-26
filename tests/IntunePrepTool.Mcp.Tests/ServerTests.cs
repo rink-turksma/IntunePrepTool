@@ -20,7 +20,7 @@ public sealed partial class ServerTests : IDisposable
     private readonly CancellationTokenSource _timeout = new(TimeSpan.FromSeconds(30));
     private CancellationToken Token => _timeout.Token;
 
-    private Task<McpClient> ConnectAsync(string? packageRoot = null) =>
+    private Task<McpClient> ConnectAsync(string? packageRoot = null, params string[] options) =>
         McpClient.CreateAsync(new StdioClientTransport(new StdioClientTransportOptions
         {
             // A Windows shell can split the SDK command when both the executable and root
@@ -28,7 +28,7 @@ public sealed partial class ServerTests : IDisposable
             Command = "dotnet",
             Arguments = packageRoot is null
                 ? [ServerDll]
-                : [ServerDll, "--package-root", packageRoot],
+                : [ServerDll, "--package-root", packageRoot, .. options],
             WorkingDirectory = _work.FullName,
             EnvironmentVariables = new Dictionary<string, string?>
             {
@@ -136,7 +136,7 @@ public sealed partial class ServerTests : IDisposable
             {
                 var info = await Request("""{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"ipt_info","arguments":{}}}""", 3);
                 var tools = info.GetProperty("structuredContent").GetProperty("tools");
-                Assert.Equal(["ipt_info", "ipt_inspect"], tools.EnumerateArray().Select(t => t.GetString()));
+                Assert.Equal(McpTools.Read, tools.EnumerateArray().Select(t => t.GetString()));
             }
             var result = await Request(inspect
                 ? """{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"ipt_inspect","arguments":{"path":"demo.iptpkg"}}}"""

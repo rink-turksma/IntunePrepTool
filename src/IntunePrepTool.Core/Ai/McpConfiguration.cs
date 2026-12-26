@@ -9,39 +9,38 @@ namespace IntunePrepTool.Core.Ai;
 internal static class McpConfiguration
 {
     internal const string Name = "intunepreptool";
+    private const string Approval = "default_tools_approval_mode";
     private const string Begin = "# IntunePrepTool managed server";
     private const string End = "# End IntunePrepTool managed server";
 
-    public static string Entry(AiClient client, string command, string root)
+    public static string Entry(AiClient client, string command, string root, bool changes)
     {
-        string[] args = ["--package-root", root];
+        string[] args = changes ? ["--package-root", root, McpTools.AllowChanges] : ["--package-root", root];
         return client switch
         {
-            AiClient.Codex => $"""
-                {Begin}
-                [mcp_servers.{Name}]
-                command = {JsonSerializer.Serialize(command)}
-                args = {JsonSerializer.Serialize(args)}
-                {End}
-                """.ReplaceLineEndings("\n"),
+            // Codex runs these tools without a question by default. The other clients ask by themselves.
+            AiClient.Codex => string.Join('\n', [Begin, $"[mcp_servers.{Name}]", $"command = {JsonSerializer.Serialize(command)}",
+                $"args = {JsonSerializer.Serialize(args)}", .. changes ? new[] { $"{Approval} = \"writes\"" } : [], End]),
             AiClient.ClaudeCode => JsonSerializer.Serialize(new { type = "stdio", command, args }),
-            AiClient.CopilotCli => JsonSerializer.Serialize(new { type = "local", command, args, tools = new[] { "ipt_info", "ipt_inspect" } }),
+            AiClient.CopilotCli => JsonSerializer.Serialize(new { type = "local", command, args, tools = McpTools.For(changes) }),
             _ => throw new ArgumentOutOfRangeException(nameof(client))
         };
     }
 
     // Called only for an entry matching our registration hash. Never execute these values.
-    public static (string Command, string Root) Paths(AiClient client, string entry)
+    public static (string Command, string Root, bool Changes) Paths(AiClient client, string entry)
     {
         if (client == AiClient.Codex)
         {
             var table = TomlSerializer.Deserialize<TomlTable>(entry)!;
             var servers = (TomlTable)table["mcp_servers"]!;
             var server = (TomlTable)servers[Name]!;
-            return ((string)server["command"]!, (string)((TomlArray)server["args"]!)[1]!);
+            var values = (TomlArray)server["args"]!;
+            return ((string)server["command"]!, (string)values[1]!, values.Contains(McpTools.AllowChanges));
         }
         var json = JsonElement.Parse(entry);
-        return (json.GetProperty("command").GetString()!, json.GetProperty("args")[1].GetString()!);
+        var args = json.GetProperty("args").EnumerateArray().Select(a => a.GetString()).ToList();
+        return (json.GetProperty("command").GetString()!, args[1]!, args.Contains(McpTools.AllowChanges));
     }
 
     public static string? Read(AiClient client, string? content)
@@ -82,8 +81,9 @@ internal static class McpConfiguration
             if (servers.TryGetValue(Name, out var item))
             {
                 if (start < 0 && end < 0) return "external";
-                if (start < 0 || end <= start || item is not TomlTable server || server.Count != 2 ||
-                    !server.ContainsKey("command") || !server.ContainsKey("args")) throw Invalid();
+                if (start < 0 || end <= start || item is not TomlTable server ||
+                    !server.ContainsKey("command") || !server.ContainsKey("args") ||
+                    server.Keys.Any(k => k is not ("command" or "args" or Approval))) throw Invalid();
                 return content[start..(end + End.Length)].ReplaceLineEndings("\n");
             }
         }

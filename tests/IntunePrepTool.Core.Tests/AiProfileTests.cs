@@ -228,4 +228,28 @@ public sealed class AiProfileTests : IDisposable
     }
 
     public void Dispose() => _home.Delete(true);
+
+    [Theory]
+    [InlineData(AiClient.ClaudeCode)]
+    [InlineData(AiClient.Codex)]
+    [InlineData(AiClient.CopilotCli)]
+    public void Permission_for_changes_is_off_by_default_and_saved_per_client(AiClient client)
+    {
+        var home = Directory.CreateTempSubdirectory("ipt permission ").FullName;
+        try
+        {
+            var server = Path.Combine(home, OperatingSystem.IsWindows() ? "IntunePrepTool.Mcp.exe" : "IntunePrepTool.Mcp");
+            File.WriteAllText(server, "");
+            var manager = new AiProfileManager(home);
+            manager.Install(client, server, home, includeSkill: false);
+            Assert.False(manager.Inspect(client).AllowChanges);
+            manager.Install(client, server, home, includeSkill: false, allowChanges: true);
+            var status = manager.Inspect(client);
+            Assert.Equal((AiFileStatus.Managed, true, home), (status.Server, status.AllowChanges, status.PackageRoot));
+            Assert.All(Enum.GetValues<AiClient>().Where(c => c != client), c => Assert.False(manager.Inspect(c).AllowChanges));
+            manager.Install(client, server, home, includeSkill: false);
+            Assert.False(manager.Inspect(client).AllowChanges);
+        }
+        finally { Directory.Delete(home, true); }
+    }
 }

@@ -2,10 +2,10 @@ using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Text;
 
-namespace IntunePrepTool.App.Views.Editors;
+namespace IntunePrepTool.Core.Packaging;
 
-// Read the Property table without launching the installer or running custom actions.
-internal sealed record MsiMetadata(string Name, string Version, string Code, string Manufacturer)
+/// <summary>Reads the Property table with Windows Installer, without starting the installation or custom actions.</summary>
+public sealed record MsiMetadata(string Name, string Version, string Code, string Manufacturer)
 {
     public static MsiMetadata Read(string path)
     {

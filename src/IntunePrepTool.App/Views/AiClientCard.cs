@@ -13,6 +13,7 @@ internal sealed class AiClientCard : StackCard
     internal readonly ModernButton Test = new("Test server", ButtonVariant.Secondary, Icons.Check);
     internal readonly ModernButton Remove = new("Remove", ButtonVariant.Subtle, Icons.Delete);
     internal readonly ModernCheckBox Skill = new("Include skill");
+    internal readonly ModernCheckBox Changes = new("Create, build and test");
     private readonly Pill _server = new("Checking…");
     private readonly Pill _skill = new("Skill");
     private readonly Label _location = Ui.Caption("");
@@ -43,7 +44,8 @@ internal sealed class AiClientCard : StackCard
         Add(_path.With(l => l.Margin = new Padding(0, 0, 0, S(10))));
         var actions = Ui.Row();
         actions.WrapContents = true;
-        actions.Controls.AddRange([Folder, Skill, Connect, Test, Remove]);
+        actions.Controls.AddRange([Folder, Skill, Changes, Connect, Test, Remove]);
+        _tip.SetToolTip(Changes, "Lets this client make new packages and versions in the folder, build them and test them in Windows Sandbox. Without it, the client can only read.");
         Add(actions);
         Add(_feedback.With(l => { l.Margin = new Padding(0, S(7), 0, 0); l.Visible = false; }));
     }
@@ -61,7 +63,7 @@ internal sealed class AiClientCard : StackCard
         _server.Set("Unavailable", Theme.Warning, Theme.WarningSubtle);
         _skill.Visible = false;
         _path.Visible = false;
-        Connect.Enabled = Folder.Enabled = Test.Enabled = Skill.Enabled = false;
+        Connect.Enabled = Folder.Enabled = Test.Enabled = Skill.Enabled = Changes.Enabled = false;
         Remove.Visible = false;
         Message(message, Theme.Warning);
     }
@@ -98,7 +100,7 @@ internal sealed class AiClientCard : StackCard
         var label = status.Server switch
         {
             AiFileStatus.Managed when moved => "Update path",
-            AiFileStatus.Managed => "MCP registered",
+            AiFileStatus.Managed => status.AllowChanges ? "Read, build and test" : "Read-only",
             AiFileStatus.External => "External registration",
             AiFileStatus.Modified => "Registration edited",
             AiFileStatus.Missing => "Registration missing",
@@ -130,6 +132,8 @@ internal sealed class AiClientCard : StackCard
         }
         if (!preserve || ownSkill)
             Skill.Checked = !ownSkill && (status.Server == AiFileStatus.Absent || status.SkillRequested);
+        if (!preserve) Changes.Checked = status.AllowChanges;
+        Changes.Enabled = available && !Blocked;
         _path.Visible = !Blocked;
         Connect.Text = status.Server == AiFileStatus.Absent ? "Connect" : "Update";
         Folder.Enabled = Connect.Enabled = available && !Blocked;
