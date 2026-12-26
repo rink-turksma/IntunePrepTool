@@ -1,10 +1,12 @@
+using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 
 namespace IntunePrepTool.Core.Ai;
 
-public enum AiClient { ClaudeCode, Codex, CopilotCli }
+/// <summary>ClaudeDesktop is the Claude app for Windows with chat, Cowork and Code. Claude Code is its command line.</summary>
+public enum AiClient { ClaudeCode, Codex, CopilotCli, ClaudeDesktop }
 public enum AiFileStatus { Absent, Managed, External, Modified, Missing }
 public sealed record AiProfileStatus(AiFileStatus Server, AiFileStatus Skill, bool SkillRequested, bool Shared,
     string? ServerPath = null, string? PackageRoot = null, AiAccess Access = AiAccess.Read);
@@ -35,10 +37,44 @@ public sealed class AiProfileManager
         AiClient.ClaudeCode => Path.Combine(_home, ".claude.json"),
         AiClient.Codex => Path.Combine(_home, ".codex", "config.toml"),
         AiClient.CopilotCli => Path.Combine(_home, ".copilot", "mcp-config.json"),
+        AiClient.ClaudeDesktop => Path.Combine(ClaudeAppFolder(_home) ?? Path.Combine(_home, "AppData", "Local", "Claude-Data"), "claude_desktop_config.json"),
         _ => throw new ArgumentOutOfRangeException(nameof(client))
     };
 
+    /// <summary>
+    /// The data folder of the Claude app. It depends on how the app was installed, and an older installation leaves its
+    /// folder behind, so take the one that was used last. Null when the app is not installed.
+    /// </summary>
+    public static string? ClaudeAppFolder(string home)
+    {
+        var local = Path.Combine(home, "AppData", "Local");
+        var packages = new DirectoryInfo(Path.Combine(local, "Packages"));
+        var skipLinks = new EnumerationOptions { IgnoreInaccessible = true, AttributesToSkip = FileAttributes.ReparsePoint };
+        var folders = new List<string> { Path.Combine(local, "Claude-Data"), Path.Combine(home, "AppData", "Roaming", "Claude") };
+        if (packages.Exists)
+            folders.AddRange(packages.EnumerateDirectories("Claude_*", skipLinks).Select(p => Path.Combine(p.FullName, "LocalCache", "Roaming", "Claude")));
+        return folders.Select(f => new DirectoryInfo(f)).Where(d => d.Exists)
+            .Select(d => (d.FullName, Used: d.EnumerateFileSystemInfos("*", skipLinks).Select(f => f.LastWriteTimeUtc).DefaultIfEmpty().Max()))
+            .OrderByDescending(d => d.Used).FirstOrDefault().FullName;
+    }
+
+    /// <summary>The Claude app takes skills from the account of the user, not from a folder on this PC.</summary>
+    public static bool ReadsSkillFolder(AiClient client) => client != AiClient.ClaudeDesktop;
+
     private static string Group(AiClient client) => client == AiClient.ClaudeCode ? ".claude" : ".agents";
+
+    /// <summary>Saves the skill for a client that is not in the list or that needs an upload: a zip with its folder, or only SKILL.md.</summary>
+    public static void SaveSkill(string path)
+    {
+        if (!Path.GetExtension(path).Equals(".zip", StringComparison.OrdinalIgnoreCase))
+        {
+            File.WriteAllText(path, Template());
+            return;
+        }
+        using var zip = new ZipArchive(File.Create(path), ZipArchiveMode.Create);
+        using var writer = new StreamWriter(zip.CreateEntry($"{McpConfiguration.Name}/SKILL.md").Open());
+        writer.Write(Template());
+    }
 
     private string Skill(string group) => Path.Combine(_home, group, "skills", McpConfiguration.Name, "SKILL.md");
 
@@ -75,7 +111,7 @@ public sealed class AiProfileManager
         var registration = state.Clients.GetValueOrDefault(client);
         var group = Group(client);
         var entry = McpConfiguration.Read(client, files.Read(Config(client)));
-        var skill = Status(files.Read(Skill(group)), state.SkillHashes.GetValueOrDefault(group));
+        var skill = ReadsSkillFolder(client) ? Status(files.Read(Skill(group)), state.SkillHashes.GetValueOrDefault(group)) : AiFileStatus.Absent;
         var shared = state.Clients.Any(p => p.Key != client && Group(p.Key) == group && p.Value.SkillRequested);
         var server = Status(entry, registration?.ServerHash);
         var paths = server == AiFileStatus.Managed ? McpConfiguration.Paths(client, entry!) : default;
@@ -97,8 +133,9 @@ public sealed class AiProfileManager
             throw new ArgumentException("Select the IntunePrepTool program.", nameof(serverPath));
         var root = PackageFolder.Resolve(packageRoot) ??
             throw new ArgumentException("Select a local package folder.", nameof(packageRoot));
+        if (client == AiClient.ClaudeDesktop && ClaudeAppFolder(_home) is null) throw new DirectoryNotFoundException("The Claude app was not found.");
         var entry = McpConfiguration.Entry(client, Path.GetFullPath(serverPath), root, access);
-        Apply(client, entry, includeSkill);
+        Apply(client, entry, includeSkill && ReadsSkillFolder(client));
     }
 
     public void Remove(AiClient client) => Apply(client, null, false);

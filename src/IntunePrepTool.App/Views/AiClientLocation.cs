@@ -7,6 +7,7 @@ internal sealed record AiClientLocation(string? Path, string? Version, string? O
 {
     internal static AiClientLocation Find(AiClient client, string home)
     {
+        if (client == AiClient.ClaudeDesktop) return new(AiProfileManager.ClaudeAppFolder(home), null, null);
         var (command, variable, folder) = client switch
         {
             AiClient.ClaudeCode => ("claude", "CLAUDE_CONFIG_DIR", ".claude"),

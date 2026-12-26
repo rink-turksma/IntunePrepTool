@@ -26,6 +26,7 @@ internal static class McpConfiguration
             AiClient.Codex => string.Join('\n', [Begin, $"[mcp_servers.{Name}]", $"command = {JsonSerializer.Serialize(command)}",
                 $"args = {JsonSerializer.Serialize(args)}", .. access > AiAccess.Read ? new[] { $"{Approval} = \"writes\"" } : [], End]),
             AiClient.ClaudeCode => JsonSerializer.Serialize(new { type = "stdio", command, args }),
+            AiClient.ClaudeDesktop => JsonSerializer.Serialize(new { command, args }),
             AiClient.CopilotCli => JsonSerializer.Serialize(new { type = "local", command, args, tools = McpTools.For(access) }),
             _ => throw new ArgumentOutOfRangeException(nameof(client))
         };

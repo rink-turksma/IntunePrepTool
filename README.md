@@ -21,7 +21,7 @@ On first start IntunePrepTool opens **Prerequisites**: one click installs everyt
 
 ## Use IntunePrepTool from an AI client
 
-Claude Code, OpenAI Codex and GitHub Copilot CLI can work with your packages through a local [Model Context Protocol](https://modelcontextprotocol.io) server. The server is part of `IntunePrepTool.exe` (option `--mcp`): the client starts it in the background, it opens no window and listens on no port. What it answers is sent to the model of your client.
+The Claude app, Claude Code, OpenAI Codex and GitHub Copilot can work with your packages through a local [Model Context Protocol](https://modelcontextprotocol.io) server. The server is part of `IntunePrepTool.exe` (option `--mcp`): the client starts it in the background, it opens no window and listens on no port. What it answers is sent to the model of your client.
 
 ### Settings → AI skills
 
@@ -31,11 +31,19 @@ Claude Code, OpenAI Codex and GitHub Copilot CLI can work with your packages thr
 4. **Test server** starts the server and checks its answer. It opens no package and does not start the AI client.
 5. Restart the client and use **Copy prompt**. Codex starts a conversation after one second: if the tools are missing the first time, start a new conversation. Claude Code first asks whether you trust the folder.
 
+**Claude app or Claude Code?** They keep separate settings. Choose **Claude app** for the Windows app (chat, Cowork and local Code sessions) and **Claude Code** for the command line. For the app:
+
+1. Choose **Connect** on the card **Claude app**.
+2. Quit Claude with its icon near the clock and start it again. Closing the window is not enough. The server is then listed under **Settings → Desktop app → Extensions → Manage → Local MCP servers**.
+3. Choose **Save skill…** and add the file in Claude: **Plugins → Add → Upload plugin**. The app takes skills from your account, not from a folder on your PC.
+
+**Save skill…** at the bottom of the page also works for another AI tool: a zip with the skill folder, or only `SKILL.md`.
+
 An example with **Create, build and test**: *Update Demo with Demo-2.msi and test it in Windows Sandbox.*
 
 | Tool | What it does | Needs permission |
 |---|---|---|
-| `ipt_info` | Version and available tools | |
+| `ipt_info` | Version, available tools and the names of the packages in the folder | |
 | `ipt_inspect` | Summary of a package: name, version, customer, apps, action types and what is missing | |
 | `ipt_validate` | Whether it can be built, with a fix per issue, and whether the last build is current | |
 | `ipt_create_msi` | New package from an MSI, with the defaults of the wizard | yes |
@@ -58,9 +66,10 @@ CLI detection checks local executable paths and can miss desktop installations. 
 
 | Client | Configuration relative to the user profile | Optional skill |
 |---|---|---|
+| [Claude app](https://support.claude.com/en/articles/10949351) | `claude_desktop_config.json` in the data folder that the app used last: `AppData/Local/Claude-Data`, `AppData/Local/Packages/Claude_*/LocalCache/Roaming/Claude` or `AppData/Roaming/Claude` | From your account, see above |
 | [Claude Code](https://code.claude.com/docs/en/mcp) | `.claude.json` | [`.claude/skills/intunepreptool/SKILL.md`](https://code.claude.com/docs/en/skills) |
 | [OpenAI Codex](https://developers.openai.com/codex/mcp/) | `.codex/config.toml` | [`.agents/skills/intunepreptool/SKILL.md`](https://developers.openai.com/codex/skills/) |
-| [GitHub Copilot CLI](https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/add-mcp-servers) | `.copilot/mcp-config.json` | [`.agents/skills/intunepreptool/SKILL.md`](https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/add-skills) |
+| [GitHub Copilot](https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/add-mcp-servers) | `.copilot/mcp-config.json` | [`.agents/skills/intunepreptool/SKILL.md`](https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/add-skills) |
 
 Codex and Copilot CLI can both discover the shared skill, even if only one requested it. Their MCP server settings remain independent. The last removal retains any edited skill. Existing third-party registrations and manually edited server entries block replacement. Local ownership records in `.IntunePrepTool/2.0/ai-registrations.json` contain hashes and installation flags. The manager keeps rollback data in memory during each change.
 

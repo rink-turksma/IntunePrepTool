@@ -14,6 +14,8 @@ internal sealed class AiSkillsView : AppView
     private readonly CancellationTokenSource _stop = new();
     private ModernButton? _refresh;
     private readonly Label _note = Ui.Secondary("");
+    private readonly Label _prompt = Ui.Text(NoPackage, Theme.Mono, Theme.Text);
+    private const string NoPackage = "Use IntunePrepTool to list the packages in its folder.";
     private readonly ScrollStack _list = new();
     private bool _busy;
 
@@ -49,7 +51,7 @@ internal sealed class AiSkillsView : AppView
             "Existing packages are not overwritten and nothing is installed on this PC. With Also ask for uploads, a client can open the upload window with a tested build. " +
             "Only you can start the upload there."));
         intro.Add(_note);
-        foreach (var client in Enum.GetValues<AiClient>())
+        foreach (var client in new[] { AiClient.ClaudeDesktop, AiClient.ClaudeCode, AiClient.Codex, AiClient.CopilotCli })
         {
             var card = _list.Add(new AiClientCard(client));
             _cards.Add(card);
@@ -57,21 +59,25 @@ internal sealed class AiSkillsView : AppView
             card.Connect.Click += async (_, _) => await ApplyAsync(card, false);
             card.Remove.Click += async (_, _) => await ApplyAsync(card, true);
             card.Test.Click += async (_, _) => await ProbeAsync(card);
+            card.SaveSkill.Click += (_, _) => SaveSkill();
         }
 
         var help = _list.Add(new StackCard { Padding = new Padding(S(18), S(12), S(18), S(12)) });
         help.Add(Ui.Section("Verify access in your client"));
-        help.Add(Ui.Secondary("Restart the client after connecting. Replace Demo.iptpkg with a relative path to a saved package. " +
-            "If the CLI is missing, install the client or check its PATH. Connect writes to its default user profile."));
-        const string prompt = "Use IntunePrepTool to summarize Demo.iptpkg and list missing settings.";
-        help.Add(Ui.Text(prompt, Theme.Mono, Theme.Text));
+        help.Add(Ui.Secondary("Restart the client after connecting, then try this prompt. Claude Code and Copilot also need the CLI or app itself. " +
+            "Another AI tool can use the skill too: save it here and add it to that tool."));
+        help.Add(_prompt);
         var copy = new ModernButton("Copy prompt", ButtonVariant.Secondary, Icons.Copy);
         copy.Click += (_, _) =>
         {
-            try { Clipboard.SetText(prompt); copy.Text = "Copied"; }
+            try { Clipboard.SetText(_prompt.Text); copy.Text = "Copied"; }
             catch (System.Runtime.InteropServices.ExternalException) { copy.Text = "Clipboard busy · Retry"; }
         };
-        help.Add(copy, false);
+        var save = new ModernButton("Save skill…", ButtonVariant.Secondary, Icons.Save);
+        save.Click += (_, _) => SaveSkill();
+        var buttons = Ui.Row();
+        buttons.Controls.AddRange([copy, save]);
+        help.Add(buttons, false);
         _list.Enabled = false;
     }
 
@@ -86,6 +92,25 @@ internal sealed class AiSkillsView : AppView
             InitialDirectory = current ?? ""
         };
         return picker.ShowDialog(FindForm()) == DialogResult.OK ? picker.SelectedPath : null;
+    }
+
+    private void SaveSkill()
+    {
+        using var dialog = new SaveFileDialog
+        {
+            Title = "Save the IntunePrepTool skill", FileName = "intunepreptool.zip",
+            Filter = "Skill to upload (*.zip)|*.zip|Only the instructions (*.md)|*.md"
+        };
+        if (dialog.ShowDialog(FindForm()) != DialogResult.OK) return;
+        try
+        {
+            AiProfileManager.SaveSkill(dialog.FileName);
+            _cards[0].Message("Skill saved. In Claude, open Plugins, choose Add, Upload plugin and select " + Path.GetFileName(dialog.FileName) + ".", Theme.Success);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _cards[0].Message("The skill could not be saved: " + ex.Message, Theme.Danger);
+        }
     }
 
     private bool Pick(AiClientCard card)
@@ -115,7 +140,7 @@ internal sealed class AiSkillsView : AppView
         var available = await Task.Run(() => AiServerProbe.Available(_server));
         if (IsDisposed) return;
         _note.Text = available
-            ? "Codex and Copilot CLI share one optional skill. Their MCP connections are separate."
+            ? "Claude has two entries: the Windows app and the command line keep their own settings. Codex and Copilot share one optional skill."
             : "IntunePrepTool cannot be started from this location. Move it to a normal folder on a local drive.";
         _note.ForeColor = available ? Theme.TextSecondary : Theme.Warning;
         foreach (var card in _cards)
@@ -136,6 +161,11 @@ internal sealed class AiSkillsView : AppView
                 card.Block("Cannot read this profile. Check file permissions and configuration syntax, then refresh.");
             }
         }
+        // An example that works: a package that is really in the folder of a connected client.
+        var roots = _cards.Select(c => c.Root).OfType<string>().Distinct().ToArray();
+        var package = await Task.Run(() => roots.SelectMany(r => PackageFolder.Packages(r, 1)).FirstOrDefault());
+        if (IsDisposed) return;
+        _prompt.Text = package is null ? NoPackage : $"Use IntunePrepTool to summarize \"{package}\" and list missing settings.";
     }
 
     private async Task ApplyAsync(AiClientCard card, bool remove)
@@ -160,6 +190,7 @@ internal sealed class AiSkillsView : AppView
             await ReadProfilesAsync(card);
             if (!IsDisposed && !card.Blocked)
                 card.Message(remove ? "Registration removed. Restart the client to apply the change."
+                    : card.Client == AiClient.ClaudeDesktop ? "Registration saved. Quit Claude with its icon near the clock (closing the window is not enough) and start it again. Then use Save skill."
                     : "Registration saved. Restart the client and try the example prompt to verify access.", Theme.Success);
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
@@ -169,6 +200,7 @@ internal sealed class AiSkillsView : AppView
             {
                 ArgumentException => "Select an existing folder on a local drive. Drive roots and links are not supported.",
                 InvalidOperationException => "Registration or skill conflict. Refresh, or connect without installing the skill.",
+                DirectoryNotFoundException => "The Claude app was not found. Install it, start it once and refresh.",
                 AggregateException => "Could not restore every change. Check the client settings before retrying.",
                 _ => "Could not save this profile. Check permissions, close the client and refresh."
             }, Theme.Danger);

@@ -13,6 +13,7 @@ internal sealed class AiClientCard : StackCard
     internal readonly ModernButton Test = new("Test server", ButtonVariant.Secondary, Icons.Check);
     internal readonly ModernButton Remove = new("Remove", ButtonVariant.Subtle, Icons.Delete);
     internal readonly ModernCheckBox Skill = new("Include skill");
+    internal readonly ModernButton SaveSkill = new("Save skill…", ButtonVariant.Secondary, Icons.Save);
     internal readonly ModernComboBox Access = new() { Width = S(200), AccessibleName = "What this client may do" };
     private readonly Pill _server = new("Checking…");
     private readonly Pill _skill = new("Skill");
@@ -33,7 +34,8 @@ internal sealed class AiClientCard : StackCard
         {
             AiClient.ClaudeCode => "Claude Code",
             AiClient.Codex => "OpenAI Codex",
-            AiClient.CopilotCli => "GitHub Copilot CLI",
+            AiClient.CopilotCli => "GitHub Copilot",
+            AiClient.ClaudeDesktop => "Claude app",
             _ => throw new ArgumentOutOfRangeException(nameof(client))
         };
         var heading = Ui.Row(S(4));
@@ -44,7 +46,7 @@ internal sealed class AiClientCard : StackCard
         Add(_path.With(l => l.Margin = new Padding(0, 0, 0, S(10))));
         var actions = Ui.Row();
         actions.WrapContents = true;
-        actions.Controls.AddRange([Folder, Access.With(a => a.Margin = new Padding(0, S(2), S(12), 0)), Skill, Connect, Test, Remove]);
+        actions.Controls.AddRange([Folder, Access.With(a => a.Margin = new Padding(0, S(2), S(12), 0)), AiProfileManager.ReadsSkillFolder(client) ? Skill : SaveSkill, Connect, Test, Remove]);
         Access.Items.AddRange(["Read only", "Create, build and test", "Also ask for uploads"]);
         Access.SelectedIndex = 0;
         _tip.SetToolTip(Access, "Create, build and test: new packages and versions in the folder, tests in Windows Sandbox. Also ask for uploads: IntunePrepTool opens its upload window and you decide there.");
@@ -87,9 +89,12 @@ internal sealed class AiClientCard : StackCard
     internal void ShowProfile(AiClientLocation location, AiProfileStatus? status, bool available, bool preserve,
         string serverPath)
     {
-        _location.Text = location.Path is null ? "CLI not found on PATH"
+        var app = Client == AiClient.ClaudeDesktop;
+        _location.Text = app ? location.Path is null ? "App not found on this PC" : "Chat, Cowork and Code in the Windows app"
+            : location.Path is null ? "CLI not found on PATH"
             : string.IsNullOrWhiteSpace(location.Version) ? "CLI detected" : "CLI " + location.Version;
-        _tip.SetToolTip(_location, location.Path ?? "Install the client or check PATH, then refresh.");
+        _tip.SetToolTip(_location, location.Path ?? (app ? "Install the Claude app and start it once, then refresh." : "Install the client or check PATH, then refresh."));
+        available &= !app || location.Path is not null;
         if (status is null)
         {
             Block($"{location.Override} selects a custom profile. Only the default location is supported.");
@@ -113,7 +118,7 @@ internal sealed class AiClientCard : StackCard
         var (_, fore, back) = StatusIcon.Style(kind);
         _server.Set(label, fore, back);
         _tip.SetToolTip(_server, status.ServerPath ?? serverPath);
-        _skill.Visible = true;
+        _skill.Visible = !app;
         var ownSkill = status.Skill is AiFileStatus.Modified or AiFileStatus.External;
         var skillLabel = status.Skill switch
         {

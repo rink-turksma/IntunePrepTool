@@ -37,6 +37,21 @@ public static class PackageFolder
                (file.Attributes & (FileAttributes.ReparsePoint | FileAttributes.Offline)) == 0 ? file : null;
     }
 
+    /// <summary>Relative paths of the packages in the folder, the last changed one first. Names only, no package is opened.</summary>
+    public static IReadOnlyList<string> Packages(string root, int max)
+    {
+        try
+        {
+            return [.. new DirectoryInfo(root).EnumerateFiles("*.iptpkg", new EnumerationOptions
+                {
+                    RecurseSubdirectories = true, MaxRecursionDepth = 8, IgnoreInaccessible = true,
+                    AttributesToSkip = FileAttributes.ReparsePoint | FileAttributes.Offline | FileAttributes.Hidden | FileAttributes.System
+                })
+                .Take(2000).OrderByDescending(f => f.LastWriteTimeUtc).Take(max).Select(f => Path.GetRelativePath(root, f.FullName))];
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return []; }
+    }
+
     /// <summary>The path is inside the folder, by name. Check links separately with <see cref="Accessible"/>.</summary>
     public static bool Contains(string root, string path)
     {

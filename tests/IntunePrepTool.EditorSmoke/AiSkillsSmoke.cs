@@ -55,7 +55,7 @@ internal static partial class Program
                     $"Unexpected horizontal scrolling at {width}, viewport {stack.ClientSize}, content {stack.Controls[0].Size}");
                 foreach (var card in Descendants(view).OfType<AiClientCard>())
                 {
-                    var row = card.Skill.Parent!.Controls.Cast<Control>().Where(c => c.Visible).ToArray();
+                    var row = card.Connect.Parent!.Controls.Cast<Control>().Where(c => c.Visible).ToArray();
                     Check(!row.Any(a => row.Any(b => a != b && a.Bounds.IntersectsWith(b.Bounds))), $"Controls overlap at {width}.");
                     foreach (string item in card.Access.Items)
                         Check(TextRenderer.MeasureText(item, card.Access.Font).Width < card.Access.Width - 30, $"No room for '{item}' in {card.Access.Width}");
@@ -77,10 +77,13 @@ internal static partial class Program
             view.OnActivated();
             Ready();
             var cards = Descendants(view).OfType<AiClientCard>().ToDictionary(c => c.Client);
-            Check(cards.Count == 3 && cards.Values.All(c => c.Root is null), "Expected three new profiles.");
+            Check(cards.Count == 4 && cards.Values.All(c => c.Root is null), "Expected four new profiles.");
             Check(cards.Values.All(c => c.Skill.Enabled), "Optional skill cannot be changed.");
             Check(!Directory.EnumerateFileSystemEntries(profile).Any(), "Viewing settings wrote to disk.");
             Layout(960, 820, "initial");
+            var desktopApp = Directory.CreateDirectory(Path.Combine(profile, "AppData", "Local", "Claude-Data")).FullName;
+            Check(Descendants(view).OfType<Label>().Any(l => l.Text == "Use IntunePrepTool to list the packages in its folder."), "Example without a package is missing.");
+            File.WriteAllText(Path.Combine(packages, "Real 1.0.iptpkg"), "{}");
             foreach (var (client, card) in cards)
             {
                 Click(card.Connect);
@@ -92,6 +95,8 @@ internal static partial class Program
             }
             Layout(960, 860, "connected");
             Layout(710, 510, "narrow");
+            Check(File.Exists(Path.Combine(desktopApp, "claude_desktop_config.json")), "The Claude app was not connected.");
+            Check(Descendants(view).OfType<Label>().Any(l => l.Text.Contains("\"Real 1.0.iptpkg\"")), "The example must use a real package.");
             var claude = cards[AiClient.ClaudeCode];
             Check(claude.Skill.Enabled, "Installed skill checkbox is disabled.");
             Check(claude.Access.SelectedIndex == 0 && manager.Inspect(AiClient.ClaudeCode).Access == AiAccess.Read, "Changes must be off by default.");
@@ -114,6 +119,7 @@ internal static partial class Program
             Check(manager.Inspect(AiClient.CopilotCli).Skill == AiFileStatus.Managed, "Shared skill lost.");
             Click(cards[AiClient.CopilotCli].Remove);
             Click(claude.Remove);
+            Click(cards[AiClient.ClaudeDesktop].Remove);
             Check(cards.Keys.All(c => manager.Inspect(c).Server == AiFileStatus.Absent), "Remove failed.");
             File.WriteAllText(Path.Combine(profile, ".claude.json"), """{"mcpServers":{"intunepreptool":{"command":"external"}}}""");
             Click(refresh);
@@ -132,7 +138,7 @@ internal static partial class Program
             }
             Check(missingRefresh.Enabled && Descendants(missing).OfType<AiClientCard>().All(c => !c.Test.Enabled && !c.Connect.Enabled),
                 "Missing server must block connection.");
-            Console.WriteLine("AI settings passed: 3 temporary profiles, 3 real MCP probes, update, reload, removal, custom and external profile, missing server, 2 widths.");
+            Console.WriteLine("AI settings passed: 4 temporary profiles, 4 real MCP probes, update, reload, removal, custom and external profile, missing server, 2 widths.");
         }
         finally { temp.Delete(true); }
     }

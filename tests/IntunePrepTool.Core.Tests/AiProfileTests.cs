@@ -227,6 +227,54 @@ public sealed class AiProfileTests : IDisposable
         Assert.Equal("model = 'test'\n[mcp_servers.other]\ncommand = 'personal'", File.ReadAllText(path));
     }
 
+    [Fact]
+    public void Claude_app_uses_the_folder_that_was_used_last_and_keeps_its_settings()
+    {
+        Assert.Null(AiProfileManager.ClaudeAppFolder(_home.FullName));
+        Assert.Throws<DirectoryNotFoundException>(() => Manager.Install(AiClient.ClaudeDesktop, Exe(), Packages, true));
+        Assert.Equal(AiFileStatus.Absent, Manager.Inspect(AiClient.ClaudeDesktop).Server);
+        var older = Seed("AppData/Roaming/Claude/config.json", "{}");
+        File.SetLastWriteTimeUtc(older, DateTime.UtcNow.AddDays(-30));
+        var store = Seed("AppData/Local/Packages/Claude_abc/LocalCache/Roaming/Claude/config.json", "{}");
+        File.SetLastWriteTimeUtc(store, DateTime.UtcNow.AddDays(-20));
+        Assert.Equal(Path.GetDirectoryName(store), AiProfileManager.ClaudeAppFolder(_home.FullName));
+        const string settings = """{ "preferences": { "sidebar": true } }""";
+        var config = Seed("AppData/Local/Claude-Data/claude_desktop_config.json", settings);
+        Assert.Equal(Path.GetDirectoryName(config), AiProfileManager.ClaudeAppFolder(_home.FullName));
+
+        Manager.Install(AiClient.ClaudeDesktop, Exe(), Packages, true, AiAccess.Build);
+        var server = JsonElement.Parse(File.ReadAllText(config).TrimStart('\uFEFF')).GetProperty("mcpServers").GetProperty("intunepreptool");
+        Assert.Equal(["command", "args"], server.EnumerateObject().Select(p => p.Name));
+        var status = Manager.Inspect(AiClient.ClaudeDesktop);
+        Assert.Equal((AiFileStatus.Managed, AiFileStatus.Absent, AiAccess.Build), (status.Server, status.Skill, status.Access));
+        Assert.False(File.Exists(Shared)); // skills of the app are in the account
+        Assert.Equal("{}", File.ReadAllText(older).TrimStart('\uFEFF'));
+        Manager.Remove(AiClient.ClaudeDesktop);
+        Assert.Equal(settings, File.ReadAllText(config).TrimStart('\uFEFF'));
+    }
+
+    [Fact]
+    public void Skill_is_saved_as_an_uploadable_folder_or_as_text()
+    {
+        var zip = PathOf("intunepreptool.zip");
+        AiProfileManager.SaveSkill(zip);
+        using (var archive = System.IO.Compression.ZipFile.OpenRead(zip))
+            Assert.Equal("intunepreptool/SKILL.md", Assert.Single(archive.Entries).FullName);
+        AiProfileManager.SaveSkill(PathOf("SKILL.md"));
+        Assert.StartsWith("---\nname: intunepreptool\n", File.ReadAllText(PathOf("SKILL.md")));
+    }
+
+    [Fact]
+    public void Packages_are_listed_by_name_with_the_last_changed_first()
+    {
+        File.SetLastWriteTimeUtc(Seed("list/Old.iptpkg", "x"), DateTime.UtcNow.AddDays(-2));
+        Seed("list/Demo 2.0/Demo 2.0.iptpkg", "x");
+        Seed("list/readme.txt", "x");
+        Assert.Equal([Path.Combine("Demo 2.0", "Demo 2.0.iptpkg"), "Old.iptpkg"], PackageFolder.Packages(PathOf("list"), 20));
+        Assert.Single(PackageFolder.Packages(PathOf("list"), 1));
+        Assert.Empty(PackageFolder.Packages(PathOf("missing"), 1));
+    }
+
     public void Dispose() => _home.Delete(true);
 
     [Theory]

@@ -64,7 +64,8 @@ public sealed partial class ServerTests : IDisposable
             Assert.Equal(typeof(ServerTests).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion,
                 data.GetProperty("version").GetString());
             Assert.Equal(client.ServerInfo.Version, data.GetProperty("version").GetString());
-            Assert.Equal(4, data.EnumerateObject().Count());
+            Assert.Equal(5, data.EnumerateObject().Count());
+            Assert.Empty(data.GetProperty("packages").EnumerateArray());
         }
         Assert.Empty(_work.EnumerateFileSystemInfos());
     }
@@ -93,6 +94,7 @@ public sealed partial class ServerTests : IDisposable
     [InlineData(true, AiClient.ClaudeCode)]
     [InlineData(true, AiClient.Codex)]
     [InlineData(true, AiClient.CopilotCli)]
+    [InlineData(true, AiClient.ClaudeDesktop)]
     public async Task Stdio_only_emits_compact_protocol_messages_and_stops_on_eof(bool inspect, AiClient? profile = null)
     {
         var start = new ProcessStartInfo(ServerPath)
@@ -157,6 +159,7 @@ public sealed partial class ServerTests : IDisposable
     private void ApplyTestRegistration(ProcessStartInfo start, AiClient client)
     {
         var home = _work.CreateSubdirectory("temporary profile").FullName;
+        if (client == AiClient.ClaudeDesktop) Directory.CreateDirectory(Path.Combine(home, "AppData", "Local", "Claude-Data"));
         var manager = new AiProfileManager(home);
         manager.Install(client, ServerPath, _work.FullName, true);
         if (client == AiClient.Codex)
@@ -171,10 +174,15 @@ public sealed partial class ServerTests : IDisposable
         }
         else
         {
-            var file = client == AiClient.ClaudeCode ? ".claude.json" : ".copilot/mcp-config.json";
+            var file = client switch
+            {
+                AiClient.ClaudeCode => ".claude.json",
+                AiClient.ClaudeDesktop => "AppData/Local/Claude-Data/claude_desktop_config.json",
+                _ => ".copilot/mcp-config.json"
+            };
             var config = JsonElement.Parse(File.ReadAllText(Path.Combine(home, file)));
             var server = config.GetProperty("mcpServers").GetProperty("intunepreptool");
-            Assert.Equal(client == AiClient.ClaudeCode ? "stdio" : "local", server.GetProperty("type").GetString());
+            if (client != AiClient.ClaudeDesktop) Assert.Equal(client == AiClient.ClaudeCode ? "stdio" : "local", server.GetProperty("type").GetString());
             start.FileName = server.GetProperty("command").GetString()!;
             foreach (var arg in server.GetProperty("args").EnumerateArray()) start.ArgumentList.Add(arg.GetString()!);
         }
