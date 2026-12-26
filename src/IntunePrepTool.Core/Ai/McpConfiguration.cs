@@ -15,7 +15,11 @@ internal static class McpConfiguration
 
     public static string Entry(AiClient client, string command, string root, bool changes)
     {
-        string[] args = changes ? ["--package-root", root, McpTools.AllowChanges] : ["--package-root", root];
+        string[] args =
+        [
+            .. Path.GetFileNameWithoutExtension(command).Equals("IntunePrepTool.Mcp", StringComparison.OrdinalIgnoreCase) || command.EndsWith(".Mcp", StringComparison.Ordinal) ? [] : new[] { McpTools.ServerOption },
+            "--package-root", root, .. changes ? new[] { McpTools.AllowChanges } : []
+        ];
         return client switch
         {
             // Codex runs these tools without a question by default. The other clients ask by themselves.
@@ -36,11 +40,14 @@ internal static class McpConfiguration
             var servers = (TomlTable)table["mcp_servers"]!;
             var server = (TomlTable)servers[Name]!;
             var values = (TomlArray)server["args"]!;
-            return ((string)server["command"]!, (string)values[1]!, values.Contains(McpTools.AllowChanges));
+            return Read((string)server["command"]!, values.Select(v => (string)v!).ToList());
         }
         var json = JsonElement.Parse(entry);
         var args = json.GetProperty("args").EnumerateArray().Select(a => a.GetString()).ToList();
-        return (json.GetProperty("command").GetString()!, args[1]!, args.Contains(McpTools.AllowChanges));
+        return Read(json.GetProperty("command").GetString()!, args!);
+
+        static (string, string, bool) Read(string command, List<string> args) =>
+            (command, args[args.IndexOf("--package-root") + 1], args.Contains(McpTools.AllowChanges));
     }
 
     public static string? Read(AiClient client, string? content)

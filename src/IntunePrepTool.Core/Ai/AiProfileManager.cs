@@ -90,10 +90,11 @@ public sealed class AiProfileManager
 
     public void Install(AiClient client, string serverPath, string packageRoot, bool includeSkill, bool allowChanges = false)
     {
+        // A portable copy can have another name, such as IntunePrepTool-v49.exe.
         if (!Path.IsPathFullyQualified(serverPath) || !File.Exists(serverPath) ||
-            !Path.GetFileName(serverPath).Equals(OperatingSystem.IsWindows() ? "IntunePrepTool.Mcp.exe" : "IntunePrepTool.Mcp",
-                StringComparison.OrdinalIgnoreCase))
-            throw new ArgumentException("Select the IntunePrepTool MCP executable.", nameof(serverPath));
+            !Path.GetFileName(serverPath).StartsWith("IntunePrepTool", StringComparison.OrdinalIgnoreCase) ||
+            OperatingSystem.IsWindows() && !Path.GetExtension(serverPath).Equals(".exe", StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException("Select the IntunePrepTool program.", nameof(serverPath));
         var root = PackageFolder.Resolve(packageRoot) ??
             throw new ArgumentException("Select a local package folder.", nameof(packageRoot));
         var entry = McpConfiguration.Entry(client, Path.GetFullPath(serverPath), root, allowChanges);

@@ -8,6 +8,13 @@ internal static class Program
     [STAThread]
     private static void Main(string[] args)
     {
+        // Started by an AI client: no window, no settings and no error dialogs. The client reads stdout.
+        if (args is [Core.Ai.McpTools.ServerOption, .. var server])
+        {
+            Mcp.McpHost.RunAsync(server).GetAwaiter().GetResult();
+            return;
+        }
+
         // Catch everything, also errors before the first window, and log them with the full stack trace.
         Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
         Application.ThreadException += (_, e) => CrashReporter.Report(e.Exception, "UI thread");

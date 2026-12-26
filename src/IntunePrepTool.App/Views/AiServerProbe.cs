@@ -5,15 +5,11 @@ using IntunePrepTool.Core.Ai;
 
 namespace IntunePrepTool.App.Views;
 
-/// <summary>Probe the app's local sidecar. Never start a command taken from a client profile.</summary>
+/// <summary>Checks the MCP server in this program. Never starts a command taken from a client profile.</summary>
 internal static class AiServerProbe
 {
-    internal static string Executable(string appDirectory) =>
-        Path.Combine(appDirectory, "Mcp", "IntunePrepTool.Mcp.exe");
-
-    internal static bool Available(string appDirectory)
+    internal static bool Available(string path)
     {
-        var path = Executable(appDirectory);
         try
         {
             return File.Exists(path) && !new FileInfo(path).Attributes.HasFlag(FileAttributes.ReparsePoint)
@@ -22,22 +18,22 @@ internal static class AiServerProbe
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
     }
 
-    internal static async Task<string> CheckAsync(string appDirectory, string packageRoot, CancellationToken stop)
+    internal static async Task<string> CheckAsync(string server, string packageRoot, CancellationToken stop)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(stop);
         deadline.CancelAfter(TimeSpan.FromSeconds(12));
         var token = deadline.Token;
         token.ThrowIfCancellationRequested();
-        if (!Available(appDirectory) || PackageFolder.Resolve(packageRoot) is not { } root)
+        if (!Available(server) || PackageFolder.Resolve(packageRoot) is not { } root)
             throw new InvalidOperationException("Check the MCP server and package folder.");
 
-        var start = new ProcessStartInfo(Executable(appDirectory))
+        var start = new ProcessStartInfo(server)
         {
             UseShellExecute = false, CreateNoWindow = true,
-            WorkingDirectory = Path.Combine(appDirectory, "Mcp"),
+            WorkingDirectory = Path.GetDirectoryName(server),
             RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
             StandardInputEncoding = new UTF8Encoding(false), StandardOutputEncoding = Encoding.UTF8,
-            ArgumentList = { "--package-root", root }
+            ArgumentList = { McpTools.ServerOption, "--package-root", root }
         };
         using var process = Process.Start(start) ?? throw new IOException("Unable to start the local server.");
         try

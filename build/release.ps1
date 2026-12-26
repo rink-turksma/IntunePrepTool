@@ -142,6 +142,13 @@ Invoke-Checked 'MSI build' {
 Add-Signature (Join-Path $files "$name.msi")
 Copy-Item -LiteralPath $exe -Destination $files
 
+Step 'Local MCP server in the exe'
+# The finished exe and a real MSI: without .NET, without a window, with an answer on stdout.
+$env:IPT_PUBLISHED_EXE = $exe
+$env:IPT_PUBLISHED_MSI = Join-Path $files "$name.msi"
+try { Invoke-Checked 'MCP check of the exe' { dotnet test tests\IntunePrepTool.Mcp.Tests --no-build --filter 'FullyQualifiedName~PublishedTests' @common } }
+finally { $env:IPT_PUBLISHED_EXE = $env:IPT_PUBLISHED_MSI = $null }
+
 Step 'Portable zip'
 $exe = Join-Path $files 'IntunePrepTool.exe'
 $built = Join-Path $work 'out'

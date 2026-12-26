@@ -7,7 +7,7 @@ namespace IntunePrepTool.App.Views;
 internal sealed class AiSkillsView : AppView
 {
     private readonly AiProfileManager _manager;
-    private readonly string _appDirectory;
+    private readonly string _server;
     private readonly Func<AiClient, AiClientLocation> _locate;
     private readonly Func<string?, string?> _choose;
     private readonly List<AiClientCard> _cards = [];
@@ -27,13 +27,13 @@ internal sealed class AiSkillsView : AppView
         return [_refresh];
     }
 
-    public AiSkillsView() : this(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), AppContext.BaseDirectory) { }
+    public AiSkillsView() : this(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), Environment.ProcessPath ?? "") { }
 
-    internal AiSkillsView(string home, string appDirectory, Func<AiClient, AiClientLocation>? locate = null,
+    internal AiSkillsView(string home, string server, Func<AiClient, AiClientLocation>? locate = null,
         Func<string?, string?>? choose = null)
     {
         _manager = new AiProfileManager(home);
-        _appDirectory = appDirectory;
+        _server = server;
         _locate = locate ?? (client => AiClientLocation.Find(client, home));
         _choose = choose ?? ChooseFolder;
         Controls.Add(_list);
@@ -111,11 +111,11 @@ internal sealed class AiSkillsView : AppView
 
     private async Task ReadProfilesAsync(AiClientCard? changed = null)
     {
-        var available = await Task.Run(() => AiServerProbe.Available(_appDirectory));
+        var available = await Task.Run(() => AiServerProbe.Available(_server));
         if (IsDisposed) return;
         _note.Text = available
             ? "Codex and Copilot CLI share one optional skill. Their MCP connections are separate."
-            : "Local server missing. Use a build with Mcp\\IntunePrepTool.Mcp.exe beside the app.";
+            : "IntunePrepTool cannot be started from this location. Move it to a normal folder on a local drive.";
         _note.ForeColor = available ? Theme.TextSecondary : Theme.Warning;
         foreach (var card in _cards)
         {
@@ -127,7 +127,7 @@ internal sealed class AiSkillsView : AppView
                     return (location, location.Override is null ? _manager.Inspect(card.Client) : null);
                 });
                 if (IsDisposed) return;
-                card.ShowProfile(location, status, available, changed is not null && card != changed, AiServerProbe.Executable(_appDirectory));
+                card.ShowProfile(location, status, available, changed is not null && card != changed, _server);
             }
             catch (Exception ex) when (ex is not OutOfMemoryException)
             {
@@ -151,8 +151,8 @@ internal sealed class AiSkillsView : AppView
                 if (remove) _manager.Remove(card.Client);
                 else
                 {
-                    if (!AiServerProbe.Available(_appDirectory)) throw new FileNotFoundException();
-                    _manager.Install(card.Client, AiServerProbe.Executable(_appDirectory), root!, skill, changes);
+                    if (!AiServerProbe.Available(_server)) throw new FileNotFoundException();
+                    _manager.Install(card.Client, _server, root!, skill, changes);
                 }
             });
             if (IsDisposed) return;
@@ -183,7 +183,7 @@ internal sealed class AiSkillsView : AppView
         try
         {
             var token = _stop.Token;
-            var version = await Task.Run(() => AiServerProbe.CheckAsync(_appDirectory, root, token), token);
+            var version = await Task.Run(() => AiServerProbe.CheckAsync(_server, root, token), token);
             if (!IsDisposed) card.Message($"Local server {version} responded. Verify client access with the example prompt below.", Theme.Success);
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)

@@ -9,7 +9,8 @@ internal static partial class Program
 {
     private static void CheckAiSkills(string appDirectory)
     {
-        if (!AiServerProbe.Available(appDirectory)) throw new FileNotFoundException("Build the desktop app with its MCP server first.");
+        var server = Path.Combine(appDirectory, "IntunePrepTool.exe");
+        if (!AiServerProbe.Available(server)) throw new FileNotFoundException("Build the desktop app with its MCP server first.");
         var temp = Directory.CreateTempSubdirectory("ipt AI test ");
         try
         {
@@ -18,7 +19,7 @@ internal static partial class Program
             var manager = new AiProfileManager(profile);
             var custom = false;
             using var form = new Form { ShowInTaskbar = false, Opacity = 0, ClientSize = new Size(960, 820) };
-            using var view = new AiSkillsView(profile, appDirectory,
+            using var view = new AiSkillsView(profile, server,
                 c => new(c == AiClient.CopilotCli ? null : "demo.exe", "1.0", custom && c == AiClient.Codex ? "CODEX_HOME" : null),
                 _ => packages);
             form.Controls.Add(view);
@@ -115,7 +116,7 @@ internal static partial class Program
             Check(claude.Blocked && !claude.Connect.Enabled && !claude.Test.Enabled && !claude.Remove.Visible,
                 "External configuration not protected.");
             form.Controls.Remove(view);
-            using var missing = new AiSkillsView(profile, temp.FullName, _ => new(null, null, null));
+            using var missing = new AiSkillsView(profile, Path.Combine(temp.FullName, "IntunePrepTool.exe"), _ => new(null, null, null));
             form.Controls.Add(missing);
             using var missingRefresh = (ModernButton)missing.CreateHeaderActions().Single();
             missing.OnActivated();

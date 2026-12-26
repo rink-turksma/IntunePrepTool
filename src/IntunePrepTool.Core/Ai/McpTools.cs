@@ -3,6 +3,9 @@ namespace IntunePrepTool.Core.Ai;
 /// <summary>The tools of the local MCP server, per permission that the user gives a client.</summary>
 public static class McpTools
 {
+    /// <summary>Starts IntunePrepTool.exe as the MCP server.</summary>
+    public const string ServerOption = "--mcp";
+
     public const string AllowChanges = "--allow-changes";
 
     public static IReadOnlyList<string> Read { get; } = ["ipt_info", "ipt_inspect", "ipt_validate"];

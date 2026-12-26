@@ -298,8 +298,9 @@ public sealed class ActionTests : IAsyncLifetime
         var (data, failed) = await jobs.StartAsync("test", _actions.Test(path, null), CancellationToken.None);
         Assert.False(failed);
         Assert.Equal("running", data.GetProperty("state").GetString());
-        Assert.Contains("System-x64", data.GetProperty("stage").GetString());
         var id = data.GetProperty("job").GetInt32();
+        for (var i = 0; i < 100 && data.GetProperty("stage").GetString() == "starting"; i++) data = (await jobs.StatusAsync(id, false, CancellationToken.None)).Data;
+        Assert.Contains("System-x64", data.GetProperty("stage").GetString());
         Assert.True((await jobs.StartAsync("build", _actions.Build(path, null), CancellationToken.None)).Failed);
         Assert.True((await jobs.StatusAsync(99, false, CancellationToken.None)).Failed);
         await jobs.StatusAsync(id, true, CancellationToken.None);
