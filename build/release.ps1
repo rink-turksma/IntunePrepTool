@@ -112,7 +112,11 @@ Invoke-Checked 'MCP tests' { dotnet test tests\IntunePrepTool.Mcp.Tests --no-bui
 
 Step 'Screen checks (EditorSmoke)'
 if ($SkipEditorSmoke) { $notes.Add('EditorSmoke was skipped.'); Write-Warning $notes[$notes.Count - 1] }
-else { Invoke-Checked 'EditorSmoke' { dotnet run --project tests\IntunePrepTool.EditorSmoke --no-build @common } }
+else {
+    Invoke-Checked 'EditorSmoke' { dotnet run --project tests\IntunePrepTool.EditorSmoke --no-build @common }
+    $desktop = Join-Path $root "src\IntunePrepTool.App\bin\Release-$Channel\Release\net10.0-windows"
+    Invoke-Checked 'AI skills page' { dotnet run --project tests\IntunePrepTool.EditorSmoke --no-build @common -- --ai-skills $desktop }
+}
 
 Step 'Publish'
 $payload = Join-Path $work 'payload'

@@ -50,6 +50,6 @@ public sealed class PublishedTests : IDisposable
         var update = await Call("ipt_update", false, ("path", path), ("version", "99.0"), ("msi", "app.msi"));
         Assert.Contains("same ProductCode", update.GetProperty("notes")[0].GetString());
         var check = await Call("ipt_validate", false, ("path", update.GetProperty("path").GetString()));
-        Assert.All(check.GetProperty("issues").EnumerateArray(), i => Assert.Equal("pc", i.GetProperty("at").GetString())); // only tools of this PC
+        Assert.All(check.GetProperty("issues").EnumerateArray(), i => Assert.Contains(i.GetProperty("field").GetString(), new[] { "customer", "contentPrepTool", "windowsSandbox" })); // nothing about the package itself
     }
 }
