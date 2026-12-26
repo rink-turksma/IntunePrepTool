@@ -23,11 +23,13 @@ jobs:
       - name: Install the clients in a separate folder
         shell: pwsh
         run: |
-          New-Item -ItemType Directory "$env:RUNNER_TEMP\ai clients" | Set-Location
+          $folder = Join-Path $env:RUNNER_TEMP "ai clients"
+          New-Item -ItemType Directory $folder | Out-Null
+          Set-Location $folder
           npm init -y | Out-Null
           npm install --no-fund --no-audit '@anthropic-ai/claude-code@2.1.358' '@openai/codex@0.180.0' '@github/copilot@1.0.129'
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          "IPT_AI_CLIENTS=$PWD" >> $env:GITHUB_ENV
+          "IPT_AI_CLIENTS=$folder" >> $env:GITHUB_ENV
       - name: Test
         shell: pwsh
         run: dotnet test tests/IntunePrepTool.Mcp.Tests -c Release --logger "console;verbosity=normal"
