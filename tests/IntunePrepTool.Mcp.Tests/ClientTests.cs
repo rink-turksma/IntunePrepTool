@@ -49,7 +49,11 @@ public sealed class ClientTests : IDisposable
         manager.Install(client, Path.Combine(server, OperatingSystem.IsWindows() ? "IntunePrepTool.Mcp.exe" : "IntunePrepTool.Mcp"), packages, true);
 
         using var model = new ScriptedModel("ipt_inspect", new JsonObject { ["path"] = "demo.iptpkg" });
-        var output = await RunAsync(client, home, packages, model.Url, allowed);
+        var output = "";
+        // Codex starts a conversation after one second, also when a server is still starting. It remembers the tools
+        // once the server has answered, so a cold start is only visible in the first session.
+        for (var session = 0; session < (client == AiClient.Codex ? 3 : 1) && model.ToolResult is null; session++)
+            output = await RunAsync(client, home, packages, model.Url, allowed);
         Assert.True(model.ToolResult is not null, "The tool was not called. " + output);
         if (allowed)
         {

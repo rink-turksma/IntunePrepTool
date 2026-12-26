@@ -38,6 +38,8 @@ internal static class Program
         var options = new McpServerOptions
         {
             ServerInfo = new Implementation { Name = "intunepreptool", Version = Version },
+            // Codex and Claude Code show this before they load the tools. Keep it short: it is sent with every session.
+            ServerInstructions = "Local IntunePrepTool packages (.iptpkg) for Microsoft Intune. Use these tools to summarize a package and find missing settings. Paths are relative to the configured package folder.",
             Handlers = new McpServerHandlers
             {
                 ListToolsHandler = (_, _) => ValueTask.FromResult(new ListToolsResult { Tools = tools }),
