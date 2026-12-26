@@ -115,7 +115,9 @@ if ($SkipEditorSmoke) { $notes.Add('EditorSmoke was skipped.'); Write-Warning $n
 else {
     Invoke-Checked 'EditorSmoke' { dotnet run --project tests\IntunePrepTool.EditorSmoke --no-build @common }
     $desktop = Join-Path $root "src\IntunePrepTool.App\bin\Release-$Channel\Release\net10.0-windows"
-    Invoke-Checked 'AI skills page' { dotnet run --project tests\IntunePrepTool.EditorSmoke --no-build @common -- --ai-skills $desktop }
+    $env:IPT_RENDER_DIR = $env:IPT_SCREENS # pictures of the page, only when asked for
+    try { Invoke-Checked 'AI skills page' { dotnet run --project tests\IntunePrepTool.EditorSmoke --no-build @common -- --ai-skills $desktop } }
+    finally { $env:IPT_RENDER_DIR = $null }
 }
 
 Step 'Publish'

@@ -53,7 +53,7 @@ jobs:
       - name: Check and build
         shell: pwsh
         env:
-          IPT_RENDER_DIR: ${{ runner.temp }}\screens
+          IPT_SCREENS: ${{ runner.temp }}\screens
         run: ./build/release.ps1 -Channel ${{ steps.info.outputs.channel }}
 
       - name: Install, start and uninstall
