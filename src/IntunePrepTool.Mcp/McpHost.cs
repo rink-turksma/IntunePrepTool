@@ -43,6 +43,9 @@ internal static class McpHost
             false, 1, Path, Tenant, App, Update),
         Define("ipt_publish", "Ask the user to approve that upload in a window of IntunePrepTool. Only a build that passed ipt_test. Returns a job number; the user can take a while.", true, 1, Path, Tenant, App, Update)
             .With(t => (t.Annotations!.OpenWorldHint, t.Annotations.DestructiveHint) = (true, true)),
+        Define("ipt_change_assignments", "Ask the user to approve other assignments for an app that this package uploaded to the tenant. A window of IntunePrepTool shows the differences with Intune; the user saves there. " +
+            "set adds a target or changes its intent and filter, remove takes a target away; what you do not mention stays. Give exact group and filter names. An empty filter removes it. Returns a job number.", true, 1,
+            Path, Tenant, App, ("set", "targets"), ("remove", "removals")).With(t => (t.Annotations!.OpenWorldHint, t.Annotations.DestructiveHint) = (true, true)),
         Define("ipt_status", "Wait up to 20 seconds for a job and get its stage or result. cancel stops it.", true, 1, ("job", "number"), ("cancel", "flag"))
     ];
 
@@ -67,8 +70,25 @@ internal static class McpHost
         "text" => new() { ["type"] = "string", ["minLength"] = 1, ["maxLength"] = 1024 },
         "path" or "command" => new() { ["type"] = "string", ["maxLength"] = 1024 },
         "code" => new() { ["type"] = "string", ["maxLength"] = 200_000 },
+        "targets" => Targets(new JsonObject
+        {
+            ["target"] = Choice("all_devices", "all_users", "device_group", "user_group", "exclude_group"), ["group"] = Property("label"),
+            ["intent"] = Choice("required", "available", "uninstall"), ["filter"] = Property("label"), ["filter_mode"] = Choice("include", "exclude")
+        }, "target", "intent"),
+        "removals" => Targets(new JsonObject { ["target"] = Choice("all_devices", "all_users", "device_group", "user_group", "exclude_group"), ["group"] = Property("label") }, "target"),
         "files" => new() { ["type"] = "array", ["items"] = new JsonObject { ["type"] = "string" }, ["maxItems"] = 50 },
         _ => new() { ["type"] = "string", ["maxLength"] = kind == "short" ? 60 : 200 }
+    };
+
+    private static JsonObject Choice(params string[] values) => new() { ["type"] = "string", ["enum"] = new JsonArray([.. values.Select(v => (JsonNode)v)]), ["maxLength"] = 200 };
+
+    private static JsonObject Targets(JsonObject properties, params string[] required) => new()
+    {
+        ["type"] = "array", ["maxItems"] = 20,
+        ["items"] = new JsonObject
+        {
+            ["type"] = "object", ["properties"] = properties, ["required"] = new JsonArray([.. required.Select(r => (JsonNode)r)]), ["additionalProperties"] = false
+        }
     };
 
     public static async Task RunAsync(string[] args)
@@ -124,6 +144,11 @@ internal static class McpHost
         string? Text(string name) => input.TryGetValue(name, out var value) ? value.GetString() : null;
         ActionInput Given() => new(Text("file"), Text("code"), Text("uninstall"), Text("uninstall_code"), Text("arguments"),
             input.TryGetValue("files", out var files) ? [.. files.EnumerateArray().Select(f => f.GetString()!)] : null);
+        IReadOnlyList<PackageActions.TargetInput> Targeted(string name) => !input.TryGetValue(name, out var list) ? [] : [.. list.EnumerateArray().Select(t =>
+        {
+            string? Part(string part) => t.TryGetProperty(part, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+            return new PackageActions.TargetInput(Part("target"), Part("group"), Part("intent"), Part("filter"), Part("filter_mode"));
+        })];
         var (data, failed) = tool.Name switch
         {
             "ipt_info" => (JsonSerializer.SerializeToElement(new { schema = 1, version = Version, mode = "simple", tools = tools.Select(t => t.Name),
@@ -138,6 +163,7 @@ internal static class McpHost
             {
                 "ipt_build" => actions!.Build(Text("path")!, Text("app")),
                 "ipt_test" => actions!.Test(Text("path")!, Text("app")),
+                "ipt_change_assignments" => actions!.ChangeAssignments(Text("path")!, Text("tenant"), Text("app"), Targeted("set"), Targeted("remove")),
                 "ipt_exe_uninstall" => actions!.ExeUninstall(Text("path")!, Text("app"), Text("uninstall")),
                 _ => actions!.Publish(Text("path")!, Text("tenant"), Text("app"), Flag("update"))
             }, ct).ConfigureAwait(false)
@@ -168,20 +194,26 @@ internal static class McpHost
         return tool;
     }
 
+    private static bool Fits(JsonElement value, JsonElement schema) => schema.GetProperty("type").GetString() switch
+    {
+        "string" => value.ValueKind == JsonValueKind.String && value.GetString() is { } text &&
+                    (!schema.TryGetProperty("maxLength", out var longest) ? text.Length is > 0 and <= 1024 : text.Length <= longest.GetInt32()) &&
+                    (!schema.TryGetProperty("minLength", out _) || text.Length > 0) &&
+                    (!schema.TryGetProperty("enum", out var choices) || choices.EnumerateArray().Any(c => c.GetString() == text)),
+        "array" => value.ValueKind == JsonValueKind.Array && value.GetArrayLength() <= schema.GetProperty("maxItems").GetInt32() &&
+                   value.EnumerateArray().All(i => Fits(i, schema.GetProperty("items"))),
+        "object" => value.ValueKind == JsonValueKind.Object && value.EnumerateObject().All(p => schema.GetProperty("properties").TryGetProperty(p.Name, out var part) && Fits(p.Value, part)) &&
+                    schema.GetProperty("required").EnumerateArray().All(r => value.TryGetProperty(r.GetString()!, out _)),
+        "integer" => value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out var number) && number > 0,
+        _ => value.ValueKind is JsonValueKind.True or JsonValueKind.False
+    };
+
     /// <summary>Checks the arguments against our own simple schemas. The message never repeats input.</summary>
     private static IReadOnlyDictionary<string, JsonElement> Arguments(Tool tool, IDictionary<string, JsonElement>? given)
     {
         var values = given?.Where(v => v.Value.ValueKind != JsonValueKind.Null).ToDictionary(v => v.Key, v => v.Value) ?? [];
         var properties = tool.InputSchema.GetProperty("properties");
-        var valid = values.All(v => properties.TryGetProperty(v.Key, out var schema) && schema.GetProperty("type").GetString() switch
-        {
-            "string" => v.Value.ValueKind == JsonValueKind.String && v.Value.GetString()!.Length <= schema.GetProperty("maxLength").GetInt32() &&
-                        (!schema.TryGetProperty("minLength", out _) || v.Value.GetString()!.Length > 0),
-            "array" => v.Value.ValueKind == JsonValueKind.Array && v.Value.GetArrayLength() <= schema.GetProperty("maxItems").GetInt32() &&
-                       v.Value.EnumerateArray().All(i => i.ValueKind == JsonValueKind.String && i.GetString()!.Length is > 0 and <= 1024),
-            "integer" => v.Value.ValueKind == JsonValueKind.Number && v.Value.TryGetInt32(out var number) && number > 0,
-            _ => v.Value.ValueKind is JsonValueKind.True or JsonValueKind.False
-        });
+        var valid = values.All(v => properties.TryGetProperty(v.Key, out var schema) && Fits(v.Value, schema));
         valid &= tool.InputSchema.GetProperty("required").EnumerateArray().All(r => values.ContainsKey(r.GetString()!));
         if (!valid)
         {

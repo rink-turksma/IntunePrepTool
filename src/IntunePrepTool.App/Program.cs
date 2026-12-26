@@ -44,6 +44,12 @@ internal static class Program
                 return;
             }
 
+            if (args is [Core.Upload.AssignmentRequest.Option, var changes])
+            {
+                RequestedUpload.RunAssignments(services, changes);
+                return;
+            }
+
             Application.Run(new MainForm(services));
         }
         catch (Exception ex)

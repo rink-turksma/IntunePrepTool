@@ -53,8 +53,8 @@ internal sealed class AiSkillsView : AppView
         intro.Add(Ui.Secondary("Clients can request summaries of .iptpkg files in the chosen folder and its subfolders. " +
             "Summaries include customer and package names. Scripts, arguments and registry values stay private. " +
             "With Create, build and test, a client can also make packages and new versions in that folder, create .intunewin files and test them in Windows Sandbox. " +
-            "Existing packages are not overwritten and nothing is installed on this PC. With Also ask for uploads, a client can open the upload window with a tested build. " +
-            "Only you can start the upload there."));
+            "Existing packages are not overwritten and nothing is installed on this PC. With Also ask for uploads, a client can open the upload window with a tested build, or a window with changed assignments. " +
+            "Only you can upload or save there."));
         intro.Add(_note);
         foreach (var client in new[] { AiClient.ClaudeDesktop, AiClient.ClaudeCode, AiClient.Codex, AiClient.CopilotCli })
         {

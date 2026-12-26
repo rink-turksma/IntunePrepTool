@@ -160,6 +160,61 @@ internal static partial class Program
                 var second = Task.Run(() => RequestedUpload.Open(Services(new FakeIntune()), Request(update: false), _ => throw new InvalidOperationException("No window expected.")));
                 Check(second.GetAwaiter().GetResult().State == ApprovalOutcome.AlreadyOpen, "Two windows for one package.");
             }));
+            // Changed assignments: look, save once, nothing to do, a group that does not exist.
+            WindowsFormsSynchronizationContext.AutoInstall = false;
+            SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());
+            FakeIntune Assigned() => new()
+            {
+                Assignments = { ["old-1"] = JsonNode.Parse("""[{"intent":"required","target":{"@odata.type":"#microsoft.graph.allDevicesAssignmentTarget"},"settings":null},{"intent":"available","target":{"@odata.type":"#microsoft.graph.groupAssignmentTarget","groupId":"g1"},"settings":null}]""")!.AsArray() }
+            };
+            AssignmentOutcome Propose(FakeIntune intune, Action<ProposedAssignmentsForm> use, params AssignmentChange[] changes) =>
+                RequestedUpload.OpenAssignments(Services(intune), new AssignmentRequest(tenant, "old-1", "Zoom", changes), window =>
+                {
+                    window.SignIn = (_, _) => Task.FromResult("token");
+                    window.Opacity = 0;
+                    window.Show();
+                    void Idle()
+                    {
+                        var timer = Stopwatch.StartNew();
+                        do
+                        {
+                            if (timer.Elapsed > TimeSpan.FromSeconds(30)) throw new TimeoutException("The assignments window did not finish.");
+                            Application.DoEvents();
+                            Thread.Sleep(10);
+                        }
+                        while (window.Busy || timer.ElapsedMilliseconds < 200);
+                    }
+                    Idle();
+                    use(window);
+                    Idle();
+                    window.Close();
+                });
+            AssignmentChange user = new(false, AssignmentTargetKind.UserGroup, false, "SG-Win-Users", AssignmentIntent.Available), gone1 = new(true, AssignmentTargetKind.AllDevices, false, null, AssignmentIntent.Required);
+            fake = Assigned();
+            var proposal = Propose(fake, form =>
+            {
+                Check(form.Lines.Count == 2 && form.SaveButton.Enabled, "Expected two changes: " + string.Join(" | ", form.Lines));
+                Draw(form, "assignments-request");
+            }, user, gone1);
+            Check(proposal.State == AssignmentOutcome.NotSaved && fake.Requests.All(r => r.Method == HttpMethod.Get), "Looking at the changes must not send anything.");
+            fake = Assigned();
+            proposal = Propose(fake, form =>
+            {
+                form.SaveButton.PerformClick();
+                while (form.Busy) { Application.DoEvents(); Thread.Sleep(10); }
+                Check(!form.SaveButton.Enabled, "One approval is one change.");
+            }, user, gone1);
+            Check(proposal is { State: AssignmentOutcome.Saved, Changes.Count: 2 } && fake.Assignments["old-1"].Count == 2 && fake.Requests.Count(r => r.Method == HttpMethod.Post) == 1, "Unexpected outcome: " + proposal);
+            proposal = Propose(Assigned(), form => Check(!form.SaveButton.Enabled, "Nothing to save."), new AssignmentChange(false, AssignmentTargetKind.AllDevices, false, null, AssignmentIntent.Required));
+            Check(proposal.State == AssignmentOutcome.Same, "Intune has it already.");
+            Propose(Assigned(), form =>
+            {
+                Check(!form.SaveButton.Enabled, "A change that cannot be made as asked must not be saved.");
+                Draw(form, "assignments-problem");
+            }, user, new AssignmentChange(false, AssignmentTargetKind.DeviceGroup, false, "No such group", AssignmentIntent.Required));
+            WindowsFormsSynchronizationContext.AutoInstall = true;
+            SynchronizationContext.SetSynchronizationContext(null);
+            Console.WriteLine("Assignments window passed: only looking, one change, nothing to do, unknown group.");
             Console.WriteLine("Upload request window passed: fixed tenant, no upload without the user, one upload, no assignments, update, missing app, changed package, one window.");
         }
         finally { temp.Delete(true); }

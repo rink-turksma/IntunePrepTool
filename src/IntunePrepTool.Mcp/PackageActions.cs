@@ -29,33 +29,36 @@ internal sealed record ActionServices(
     Func<string, ExeMetadata> ReadExe,
     Func<string, MsixMetadata> ReadMsix,
     ITenantRepository Tenants,
-    Func<ApprovalRequest, CancellationToken, Task<ApprovalOutcome>>? AskUser)
+    Func<ApprovalRequest, CancellationToken, Task<ApprovalOutcome>>? AskUser,
+    Func<AssignmentRequest, CancellationToken, Task<AssignmentOutcome>>? AskAssignments)
 {
     public static ActionServices ForThisPc() => new(new JsonCustomerRepository(), MsiMetadata.Read,
         () => IntuneWinBuilder.FindTool(AppPaths.ToolsFolder, Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "IntunePrepTool"))
             is { } tool ? new IntuneWinBuilder(tool) : null,
         () => WindowsSandboxPrerequisite.IsAvailable, TestInSandboxAsync, InstallInSandboxAsync, ExeMetadata.Read, MsixMetadata.Read, new JsonTenantRepository(),
         // The small server for tests has no windows.
-        System.Reflection.Assembly.GetEntryAssembly()?.GetName().Name == "IntunePrepTool" && Environment.ProcessPath is { } exe
-            ? (request, ct) => AskUserAsync(exe, request, ct) : null);
+        Program is { } exe ? (request, ct) => AskUserAsync<ApprovalRequest, ApprovalOutcome>(exe, ApprovalRequest.Option, request, ct) : null,
+        Program is { } same ? (request, ct) => AskUserAsync<AssignmentRequest, AssignmentOutcome>(same, AssignmentRequest.Option, request, ct) : null);
+
+    private static string? Program => System.Reflection.Assembly.GetEntryAssembly()?.GetName().Name == "IntunePrepTool" ? Environment.ProcessPath : null;
 
     /// <summary>
-    /// Opens the upload window in a process of its own, so it does not end with the AI client. The answer comes back in a file.
+    /// Opens the window of a request in a process of its own, so it does not end with the AI client. The answer comes back in a file.
     /// Nothing in the request can press the button.
     /// </summary>
-    private static async Task<ApprovalOutcome> AskUserAsync(string exe, ApprovalRequest request, CancellationToken ct)
+    private static async Task<TOutcome> AskUserAsync<TRequest, TOutcome>(string exe, string option, TRequest request, CancellationToken ct)
     {
-        var folder = Directory.CreateTempSubdirectory("IntunePrepTool-upload-").FullName;
+        var folder = Directory.CreateTempSubdirectory("IntunePrepTool-request-").FullName;
         var file = Path.Combine(folder, "request.json");
         await File.WriteAllTextAsync(file, JsonSerializer.Serialize(request), ct).ConfigureAwait(false);
         using var window = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(exe)
         {
-            UseShellExecute = true, ArgumentList = { ApprovalRequest.Option, file }
-        }) ?? throw new IOException("The upload window did not start.");
+            UseShellExecute = true, ArgumentList = { option, file }
+        }) ?? throw new IOException("The window did not start.");
         await window.WaitForExitAsync(ct).ConfigureAwait(false); // cancelled: the window stays, the user decides there
         try
         {
-            return JsonSerializer.Deserialize<ApprovalOutcome>(await File.ReadAllTextAsync(Path.Combine(folder, ApprovalRequest.ResultFile), ct).ConfigureAwait(false))!;
+            return JsonSerializer.Deserialize<TOutcome>(await File.ReadAllTextAsync(Path.Combine(folder, ApprovalRequest.ResultFile), ct).ConfigureAwait(false))!;
         }
         finally
         {
@@ -762,14 +765,18 @@ internal sealed class PackageActions(PackageInspector packages, ActionServices p
 
     private sealed record UploadPlan(PackageProject Project, string Digest, Tenant Tenant, bool Update, IReadOnlyList<Planned> Apps);
 
+    private Tenant TenantOf(PackageProject project, string? name)
+    {
+        if (string.IsNullOrWhiteSpace(name))
+            name = (project.CustomerName is { } customer ? pc.Customers.Find(customer)?.DefaultTenantName : null) ??
+                throw new ActionException("Choose the tenant.", "Ask the user for the tenant name.", "tenant");
+        return pc.Tenants.Find(name.Trim()) ?? throw new ActionException("Unknown tenant.", "Use the exact name from Settings, Tenants in IntunePrepTool.", "tenant");
+    }
+
     private UploadPlan Prepare(string path, string? tenantName, string? app, bool update)
     {
         var (project, digest) = Load(path);
-        if (string.IsNullOrWhiteSpace(tenantName))
-            tenantName = (project.CustomerName is { } customer ? pc.Customers.Find(customer)?.DefaultTenantName : null) ??
-                throw new ActionException("Choose the tenant.", "Ask the user for the tenant name.", "tenant");
-        var tenant = pc.Tenants.Find(tenantName.Trim()) ??
-            throw new ActionException("Unknown tenant.", "Use the exact name from Settings, Tenants in IntunePrepTool.", "tenant");
+        var tenant = TenantOf(project, tenantName);
         return new(project, digest, tenant, update, [.. Choose(project, app).Select(chosen =>
         {
             var entry = project.FindApp(chosen.Target)!;
@@ -788,6 +795,85 @@ internal sealed class PackageActions(PackageInspector packages, ActionServices p
             };
             return new Planned(chosen, existing, build == "none" || !File.Exists(entry.LastIntuneWin) ? 0 : new FileInfo(entry.LastIntuneWin!).Length, test, blocker, fix);
         })]);
+    }
+
+    /// <summary>What the client gives per target: names, never IDs.</summary>
+    internal sealed record TargetInput(string? Target, string? Group, string? Intent, string? Filter, string? FilterMode);
+
+    private static AssignmentChange Change(TargetInput input, bool remove)
+    {
+        var field = remove ? "remove" : "set";
+        var (kind, exclude) = input.Target?.Trim().ToLowerInvariant() switch
+        {
+            "all_devices" => (AssignmentTargetKind.AllDevices, false),
+            "all_users" => (AssignmentTargetKind.AllUsers, false),
+            "device_group" => (AssignmentTargetKind.DeviceGroup, false),
+            "user_group" => (AssignmentTargetKind.UserGroup, false),
+            "exclude_group" => (AssignmentTargetKind.DeviceGroup, true),
+            _ => throw new ActionException("Unknown target.", "Use all_devices, all_users, device_group, user_group or exclude_group.", field)
+        };
+        var grouped = kind is AssignmentTargetKind.DeviceGroup or AssignmentTargetKind.UserGroup;
+        if (grouped == string.IsNullOrWhiteSpace(input.Group)) throw new ActionException(grouped ? "Give the exact name of the group." : "Only a group target takes a group.", null, field);
+        if (remove)
+            return input.Intent is null && input.Filter is null && input.FilterMode is null ? new(true, kind, exclude, input.Group?.Trim(), AssignmentIntent.Required)
+                : throw new ActionException("To remove a target, give only target and group.", null, field);
+        var intent = input.Intent?.Trim().ToLowerInvariant() switch
+        {
+            "required" => AssignmentIntent.Required, "available" => AssignmentIntent.Available, "uninstall" => AssignmentIntent.Uninstall,
+            _ => throw new ActionException("Give the intent.", "Use required, available or uninstall.", field)
+        };
+        if (input.Filter is { Length: > 0 } && (exclude || kind is AssignmentTargetKind.AllUsers or AssignmentTargetKind.UserGroup))
+            throw new ActionException("A device filter fits only all_devices and device_group.", null, field);
+        var mode = input.FilterMode?.Trim().ToLowerInvariant() switch
+        {
+            null or "" or "include" => AssignmentFilterMode.Include, "exclude" => AssignmentFilterMode.Exclude,
+            _ => throw new ActionException("Unknown filter mode.", "Use include or exclude.", field)
+        };
+        return new(false, kind, exclude, input.Group?.Trim(), intent, input.Filter?.Trim(), mode);
+    }
+
+    /// <summary>Asks the user to approve other assignments for an app that this package uploaded before.</summary>
+    public Func<JobList.Job, Task<JsonObject>> ChangeAssignments(string path, string? tenantName, string? app, IReadOnlyList<TargetInput> set, IReadOnlyList<TargetInput> remove)
+    {
+        var (project, _) = Load(path);
+        var tenant = TenantOf(project, tenantName);
+        var apps = Choose(project, app);
+        if (apps.Count > 1) throw new ActionException("This package has several apps.", "Choose one with app: " + string.Join(", ", apps.Take(12).Select(a => a.Key)) + ".", "app");
+        var chosen = apps.Count == 1 ? apps[0] : throw new ActionException("This package has no app.", null, "path");
+        if (project.FindApp(chosen.Target)?.IntuneAppIds.GetValueOrDefault(tenant.Name) is not { Length: > 0 } id)
+            throw new ActionException("This package did not upload this app to this tenant.", "Upload it first, or change the assignments in IntunePrepTool under Upload.", "tenant");
+        var changes = set.Select(s => Change(s, false)).Concat(remove.Select(r => Change(r, true))).ToList();
+        if (changes.Count == 0) throw new ActionException("Nothing to change.", "Give set, remove or both.", "set", "remove");
+        if (changes.Select(c => (c.Target is AssignmentTargetKind.UserGroup ? AssignmentTargetKind.DeviceGroup : c.Target, c.Group?.ToUpperInvariant())).Distinct().Count() != changes.Count)
+            throw new ActionException("A target is given twice.", "Give each target once.", "set", "remove");
+        if (pc.AskAssignments is not { } ask) throw new ActionException("This server cannot open a window.", "Connect the client again under Settings, AI skills in IntunePrepTool.");
+        var request = new AssignmentRequest(tenant.Name, id, chosen.DisplayName, changes);
+        return async job =>
+        {
+            job.Stage = "waiting for the user in the assignments window of IntunePrepTool";
+            AssignmentOutcome outcome;
+            try { outcome = await ask(request, job.Stop.Token).ConfigureAwait(false); }
+            catch (OperationCanceledException)
+            {
+                return new JsonObject { ["state"] = "cancelled", ["next"] = "The window can still be open. Only the user decides there; do not ask again without checking." };
+            }
+            catch (Exception ex) when (ex is IOException or JsonException or Win32Exception)
+            {
+                return new JsonObject { ["state"] = "failed", ["error"] = "The outcome of the window is unknown.", ["next"] = "Ask the user, or check the assignments in Intune before you try again." };
+            }
+            var result = new JsonObject { ["state"] = "done", ["outcome"] = outcome.State, ["tenant"] = tenant.Name, ["app"] = chosen.Key };
+            if (outcome.Edited) result["editedByUser"] = true;
+            if (outcome.Changes is { } saved) result["changes"] = new JsonArray([.. saved.Take(40).Select(l => (JsonNode)l)]);
+            result["next"] = outcome.State switch
+            {
+                AssignmentOutcome.Saved => outcome.Edited ? "Saved, but the user changed the proposal first. Ask what it is now if you need it." : "Saved and confirmed in Intune.",
+                AssignmentOutcome.Unconfirmed => "Not everything is confirmed. The user should check the assignments in Intune.",
+                AssignmentOutcome.Same => "Intune has these assignments already.",
+                AssignmentOutcome.AlreadyOpen => "The user already has a window for this app. Wait for the user.",
+                _ => "The user did not save it. Ask before you try again."
+            };
+            return result;
+        };
     }
 
     /// <summary>What an upload would do, from the package alone. No sign-in, nothing is sent.</summary>

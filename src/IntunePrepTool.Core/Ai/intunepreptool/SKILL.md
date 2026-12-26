@@ -14,6 +14,7 @@ Paths are relative to the configured package folder. `ipt_info` lists the packag
   - PowerShell: show the code to the user before you make the package. Stop with an exit code other than 0 on an error, and write an uninstall script too.
 - New version: `ipt_update`, with `file` for a new installer or `code` for a new script. The original stays. Report the notes.
 - Then `ipt_build`, then `ipt_test`. While a job runs, call `ipt_status` with its number.
-- Upload, only when the user asks for it: `ipt_plan_upload`, show the tenant, the apps and new or update, then `ipt_publish`. IntunePrepTool opens its upload window and the user decides there. Never click in that window. If it was closed or the outcome is unknown, ask before you try again.
+- Upload, only when the user asks for it: `ipt_plan_upload`, show the tenant, the apps and new or update, then `ipt_publish`. IntunePrepTool opens its upload window and the user decides there. Never click in a window of IntunePrepTool. If it was closed or the outcome is unknown, ask before you try again.
+- Assignments of an uploaded app, only when the user asks for it: `ipt_change_assignments` with exact group names. Say first what you will ask for. The user saves in the window.
 
 A test runs in Windows Sandbox, never on the PC itself. Stop after a failed test: report the step and exit code, and read the log only if the user agrees. After any change, build and test again. If a tool is missing, the user can allow it under Settings, AI skills.

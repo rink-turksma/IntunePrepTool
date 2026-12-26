@@ -60,13 +60,14 @@ An example with **Create, build and test**: *Update Demo with Demo-2.msi and tes
 | `ipt_status` | Progress or result of a build or test, or cancel it | yes |
 | `ipt_plan_upload` | What an upload would do: tenant, new or update, and what blocks it. No sign-in | uploads |
 | `ipt_publish` | Opens the upload window of IntunePrepTool, filled in. You decide there | uploads |
+| `ipt_change_assignments` | Opens a window with the differences between the asked assignments and those in Intune, for an app that the package uploaded. You save there | uploads |
 
 - **EXE:** Inno Setup, NSIS and WiX Burn are recognized and get their usual silent arguments; a WinGet manifest next to the file is used when it is there. For other installers the client has to give the arguments. **MSIX** becomes a 64-bit System app unless you ask for a User app. **PowerShell** can be a `.ps1` or code from the client; the upload window tells you when a request contains script code.
 - Paths are relative to the chosen folder. Links, other drives and parent folders are refused. An MSI can also be in the Downloads folder of the customer.
 - Files outside those folders never go into a build that a client starts. Use **Create package directory** in the editor for such a package.
 - Answers hold names, versions, relative paths and short messages. Scripts, arguments, registry values, notes and output of installers stay on your PC. The full output of a test is in `test-log.txt` next to the build.
 - Existing packages and versions are never overwritten. Nothing is installed on your PC itself.
-- **Also ask for uploads** is a separate level. Only a build that passed in Windows Sandbox can be offered. The tenant and apps are fixed, assignments saved in the package are not used until you open them, and nothing is sent before you choose Upload in the window. The client gets the outcome and the app ID, never a token.
+- **Also ask for uploads** is a separate level. Only a build that passed in Windows Sandbox can be offered. The tenant and apps are fixed, assignments saved in the package are not used until you open them, and nothing is sent before you choose Upload in the window. The client gets the outcome and the app ID, never a token. For assignments the client gives group names; IntunePrepTool looks them up, and assignments that are not mentioned stay as they are, with all their settings.
 - Codex, Claude Code and Copilot CLI ask you before a tool that changes something, unless you turn that off in the client.
 - Limits: 8 MiB per package file, 64 apps and 1,024 actions. A summary shows up to 12 apps, 16 actions per app and 16 issues, and says when it is shortened.
 

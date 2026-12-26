@@ -202,10 +202,7 @@ internal sealed class IntuneAssignmentsForm : DialogForm
             if (editor.ShowDialog(this) != DialogResult.OK) return;
             wanted = editor.Result;
         }
-        var added = wanted.Where(a => a.Source is null).Select(a => "Add:  " + a.Description);
-        var edited = wanted.Where(a => a.Edited).Select(a => "Change to:  " + a.Description);
-        var removed = loaded.Where(a => !wanted.Any(w => ReferenceEquals(w.Source, a.Source))).Select(a => "Remove:  " + a.Description);
-        var changes = added.Concat(edited).Concat(removed).ToList();
+        var changes = AssignmentProposal.Differences(loaded, wanted);
         if (changes.Count == 0)
         {
             _message.Show(StatusKind.Info, "Nothing changed", $"The assignments of {app} are the same as in Intune.");

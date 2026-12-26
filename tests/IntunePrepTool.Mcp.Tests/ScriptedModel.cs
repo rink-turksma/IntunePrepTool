@@ -11,7 +11,7 @@ namespace IntunePrepTool.Mcp.Tests;
 /// </summary>
 internal sealed class ScriptedModel : IDisposable
 {
-    private readonly HttpListener _listener = new();
+    private readonly HttpListener _listener;
     private readonly string _tool;
     private readonly JsonObject _arguments;
 
@@ -30,7 +30,8 @@ internal sealed class ScriptedModel : IDisposable
         for (var attempt = 0; ; attempt++)
         {
             Url = $"http://localhost:{Random.Shared.Next(20000, 60000)}";
-            _listener.Prefixes.Clear();
+            // Windows disposes a listener that could not start.
+            _listener = new HttpListener();
             _listener.Prefixes.Add(Url + "/");
             try { _listener.Start(); break; }
             catch (HttpListenerException) when (attempt < 10) { }

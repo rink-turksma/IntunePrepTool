@@ -36,6 +36,8 @@ public sealed class ActionTests : IAsyncLifetime
     private readonly JobList _jobs = new(TimeSpan.FromSeconds(10));
     private bool _sandbox = true;
     private Func<CancellationToken, Task<SandboxOutcome>> _test = _ => Task.FromResult(Outcome(0, 0));
+    private readonly List<AssignmentRequest> _assigned = [];
+    private AssignmentOutcome _saved = new(AssignmentOutcome.Saved, ["Add:  Required · All devices"]);
     private readonly List<ApprovalRequest> _asked = [];
     private Func<ApprovalRequest, CancellationToken, Task<ApprovalOutcome>> _answer = (request, _) => Task.FromResult(new ApprovalOutcome(ApprovalOutcome.Uploaded, [new(request.Apps[0], "app-1", request.Update, true, null)]));
     private readonly List<(SandboxApp App, bool Uninstall, string Script)> _installed = [];
@@ -62,7 +64,7 @@ public sealed class ActionTests : IAsyncLifetime
             _installed.Add((app, File.Exists(Path.Combine(app.SourceFolder, "uninstall.ps1")), File.ReadAllText(Path.Combine(app.SourceFolder, "install.ps1"))));
             output.Report("installer output with SECRET");
             return _install;
-        }, ReadExe, ReadMsix, tenants, (request, ct) => { _asked.Add(request); return _answer(request, ct); }));
+        }, ReadExe, ReadMsix, tenants, (request, ct) => { _asked.Add(request); return _answer(request, ct); }, (request, ct) => { _assigned.Add(request); return Task.FromResult(_saved); }));
     }
 
     public Task InitializeAsync() => Task.CompletedTask;
@@ -586,6 +588,45 @@ public sealed class ActionTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Assignments_are_only_proposed_for_an_app_that_the_package_uploaded()
+    {
+        var path = Create();
+        PackageActions.TargetInput all = new("all_devices", null, "required", null, null), group = new("user_group", " SG Users ", "available", null, null);
+        void Wrong(string field, IReadOnlyList<PackageActions.TargetInput> set, IReadOnlyList<PackageActions.TargetInput>? remove = null) =>
+            Error(() => { _actions.ChangeAssignments(path, null, null, set, remove ?? []); return []; }, field);
+        Wrong("tenant", [all]); // not uploaded yet
+        var project = Open(path);
+        project.Apps[0].IntuneAppIds["Contoso tenant"] = "app-1";
+        PackageProjectSerializer.Save(project, project.FilePath!);
+        Wrong("set", []);
+        Wrong("set", [all, all]);
+        Wrong("set", [group], [new("device_group", "sg users", null, null, null)]);
+        Wrong("set", [new("everyone", null, "required", null, null)]);
+        Wrong("set", [new("all_devices", null, null, null, null)]);
+        Wrong("set", [new("device_group", null, "required", null, null)]);
+        Wrong("set", [new("all_devices", "SG", "required", null, null)]);
+        Wrong("set", [new("all_users", null, "required", "Win11", null)]);
+        Wrong("remove", [], [new("all_devices", null, "required", null, null)]);
+        Assert.Empty(_assigned);
+
+        var done = await RunAsync(() => _actions.ChangeAssignments(path, null, "System-x64", [all, group], [new("exclude_group", "Old", null, null, null)]), "change_assignments");
+        Assert.Equal(("saved", 1), (done.GetProperty("outcome").GetString(), done.GetProperty("changes").GetArrayLength()));
+        var request = Assert.Single(_assigned);
+        Assert.Equal(("Contoso tenant", "app-1", 3), (request.Tenant, request.AppId, request.Changes.Count));
+        Assert.Equal(new AssignmentChange(false, AssignmentTargetKind.UserGroup, false, "SG Users", AssignmentIntent.Available), request.Changes[1]);
+        Assert.True(request.Changes[2] is { Remove: true, Exclude: true, Group: "Old" });
+        // The request survives the trip to the other process.
+        Assert.Equal(request.Changes, JsonSerializer.Deserialize<AssignmentRequest>(JsonSerializer.Serialize(request))!.Changes);
+
+        _saved = new(AssignmentOutcome.Saved, null, Edited: true);
+        done = await RunAsync(() => _actions.ChangeAssignments(path, null, null, [all], []), "change_assignments");
+        Assert.True(done.GetProperty("editedByUser").GetBoolean());
+        Assert.False(done.TryGetProperty("changes", out _)); // other group names stay with the user
+        _saved = new(AssignmentOutcome.NotSaved);
+        Assert.Contains("did not save", (await RunAsync(() => _actions.ChangeAssignments(path, null, null, [all], []), "change_assignments")).GetProperty("next").GetString());
+    }
+
+    [Fact]
     public async Task Long_jobs_return_a_number_run_one_at_a_time_and_can_be_cancelled()
     {
         var path = Create();
@@ -637,6 +678,10 @@ public sealed partial class ServerTests
             var publish = all.Single(t => t.Name == "ipt_publish").Annotations!;
             Assert.Equal((false, true, true), (publish.ReadOnlyHint, publish.DestructiveHint, publish.OpenWorldHint));
             Assert.True(all.Single(t => t.Name == "ipt_plan_upload").Annotations!.ReadOnlyHint);
+            Assert.InRange(JsonSerializer.Serialize(all).Length, 1, 11000);
+            foreach (var set in new object[] { "all", new[] { "all" }, new object[] { new { target = "all_devices" } }, new object[] { new { target = "everyone", intent = "required" } }, new object[] { new { target = "all_devices", intent = "required", id = "x" } } })
+                await Assert.ThrowsAsync<ModelContextProtocol.McpProtocolException>(() => upload.CallToolAsync("ipt_change_assignments", new Dictionary<string, object?> { ["path"] = "a.iptpkg", ["set"] = set }, cancellationToken: Token).AsTask());
+            Assert.True((await upload.CallToolAsync("ipt_change_assignments", new Dictionary<string, object?> { ["path"] = "a.iptpkg", ["set"] = new object[] { new { target = "all_devices", intent = "required" } } }, cancellationToken: Token)).IsError);
         }
         foreach (var arguments in new[] { new Dictionary<string, object?>(), new() { ["path"] = 5 }, new() { ["path"] = "a.iptpkg", ["other"] = "private" } })
         {

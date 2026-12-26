@@ -22,6 +22,29 @@ internal static class RequestedUpload
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { } // the client stopped waiting
     }
 
+    /// <summary>The window for changed assignments, in the same way.</summary>
+    public static void RunAssignments(AppServices services, string file)
+    {
+        var request = JsonSerializer.Deserialize<AssignmentRequest>(File.ReadAllText(file)) ?? throw new InvalidDataException("The request is empty.");
+        var outcome = OpenAssignments(services, request, Application.Run);
+        try { File.WriteAllText(Path.Combine(Path.GetDirectoryName(Path.GetFullPath(file))!, ApprovalRequest.ResultFile), JsonSerializer.Serialize(outcome)); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { } // the client stopped waiting
+    }
+
+    internal static AssignmentOutcome OpenAssignments(AppServices services, AssignmentRequest request, Action<ProposedAssignmentsForm> show)
+    {
+        using var single = new Mutex(false, "IntunePrepTool-assign-" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(request.AppId.ToUpperInvariant()))));
+        try { if (!single.WaitOne(0)) return new(AssignmentOutcome.AlreadyOpen); }
+        catch (AbandonedMutexException) { }
+        try
+        {
+            using var form = new ProposedAssignmentsForm(services, request);
+            show(form);
+            return form.Outcome;
+        }
+        finally { single.ReleaseMutex(); }
+    }
+
     internal static ApprovalOutcome Open(AppServices services, ApprovalRequest request, Action<Form> show)
     {
         // Two windows for one package could upload it twice.
