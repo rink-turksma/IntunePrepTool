@@ -44,10 +44,7 @@ internal sealed class AiClientCard : StackCard
         Add(_path.With(l => l.Margin = new Padding(0, 0, 0, S(10))));
         var actions = Ui.Row();
         actions.WrapContents = true;
-        // A wrapping row makes a list as narrow as the card is before its first layout, and leaves it that way. A row around it does not.
-        var access = Ui.Row().With(r => r.Margin = new Padding(0, S(2), S(12), 0));
-        access.Controls.Add(Access.With(a => a.Margin = Padding.Empty));
-        actions.Controls.AddRange([Folder, access, Skill, Connect, Test, Remove]);
+        actions.Controls.AddRange([Folder, Access.With(a => a.Margin = new Padding(0, S(2), S(12), 0)), Skill, Connect, Test, Remove]);
         Access.Items.AddRange(["Read only", "Create, build and test", "Also ask for uploads"]);
         Access.SelectedIndex = 0;
         _tip.SetToolTip(Access, "Create, build and test: new packages and versions in the folder, tests in Windows Sandbox. Also ask for uploads: IntunePrepTool opens its upload window and you decide there.");

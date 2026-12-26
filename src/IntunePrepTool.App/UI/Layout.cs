@@ -116,8 +116,9 @@ internal class StackCard : Card
 
     public T Add<T>(T control, bool stretch = true) where T : Control
     {
-        Body.Controls.Add(control);
+        // First: adding runs a layout, which would narrow the fields in it to the card's first width for good.
         if (stretch) _stretch.Add(control);
+        Body.Controls.Add(control);
         control.SizeChanged += (_, _) => { if (!_inLayout) PerformLayout(); };
         control.VisibleChanged += (_, _) => PerformLayout();
         PerformLayout();
