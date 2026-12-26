@@ -18,12 +18,12 @@ internal sealed class AssignmentSettingsForm : DialogForm
     private static DateTimePicker Picker(string name) => new()
     {
         Format = DateTimePickerFormat.Custom, CustomFormat = "ddd d MMM yyyy  HH:mm", Width = S(220), Font = Theme.Body, AccessibleName = name,
-        MinDate = new DateTime(2000, 1, 1), Margin = new Padding(S(8), 0, 0, 0)
+        MinDate = new DateTime(2000, 1, 1)
     };
 
     private static NumericUpDown Minutes(string name, int value) => new()
     {
-        Minimum = 1, Maximum = AppAssignment.MaxRestartGrace, Value = value, Width = S(80), Font = Theme.Body, AccessibleName = name, Margin = new Padding(S(8), 0, S(6), 0)
+        Minimum = 1, Maximum = AppAssignment.MaxRestartGrace, Value = value, Width = S(80), Font = Theme.Body, AccessibleName = name
     };
 
     internal AssignmentSettingsForm(AppAssignment value)
@@ -97,13 +97,19 @@ internal sealed class AssignmentSettingsForm : DialogForm
         static void Set(NumericUpDown box, int? minutes) { if (minutes is { } m) box.Value = Math.Clamp(m, (int)box.Minimum, (int)box.Maximum); }
         static Control Line(params Control[] parts)
         {
-            var row = Ui.Row(S(6));
+            // The first part has a fixed width, so that the fields are below each other.
+            var row = new TableLayoutPanel { AutoSize = true, ColumnCount = 2, RowCount = 1, BackColor = Color.Transparent, Margin = new Padding(0, 0, 0, S(6)) };
+            row.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, S(210)));
+            row.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            var fields = Ui.Row();
             foreach (var part in parts)
             {
                 if (part is Label) part.Margin = new Padding(0, S(5), 0, 0);
-                if (part == parts[0]) part.MinimumSize = new Size(S(200), 0);
-                row.Controls.Add(part);
+                else if (part != parts[0]) part.Margin = new Padding(0, S(2), S(8), 0);
+                if (part != parts[0]) fields.Controls.Add(part);
             }
+            row.Controls.Add(parts[0], 0, 0);
+            row.Controls.Add(fields, 1, 0);
             return row;
         }
     }
