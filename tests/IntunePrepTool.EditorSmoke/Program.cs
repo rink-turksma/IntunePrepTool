@@ -187,6 +187,20 @@ internal static partial class Program
             }
             return;
         }
+        if (args is ["--upload-request"])
+        {
+            try
+            {
+                ApplicationConfiguration.Initialize();
+                CheckUploadRequest();
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine(ex);
+                Environment.ExitCode = 1;
+            }
+            return;
+        }
         if (args is ["--sandbox-exe"])
         {
             try

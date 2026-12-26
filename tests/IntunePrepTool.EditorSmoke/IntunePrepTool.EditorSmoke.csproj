@@ -6,5 +6,6 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/IntunePrepTool.App/IntunePrepTool.App.csproj" Aliases="desktop" />
+    <Compile Include="../IntunePrepTool.Core.Tests/FakeIntune.cs" Link="FakeIntune.cs" />
   </ItemGroup>
 </Project>

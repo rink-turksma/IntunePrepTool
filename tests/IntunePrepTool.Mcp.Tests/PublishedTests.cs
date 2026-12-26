@@ -31,7 +31,7 @@ public sealed class PublishedTests : IDisposable
             Arguments = [McpTools.ServerOption, "--package-root", _work.FullName, McpTools.AllowChanges]
         }), cancellationToken: limit.Token);
         Console.WriteLine($"MCP server in the exe answered after {watch.ElapsedMilliseconds} ms.");
-        Assert.Equal(McpTools.For(true), (await client.ListToolsAsync(cancellationToken: limit.Token)).Select(t => t.Name));
+        Assert.Equal(McpTools.For(AiAccess.Build), (await client.ListToolsAsync(cancellationToken: limit.Token)).Select(t => t.Name));
 
         async Task<JsonElement> Call(string tool, bool failed, params (string, object?)[] arguments)
         {

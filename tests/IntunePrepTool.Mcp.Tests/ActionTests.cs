@@ -8,6 +8,8 @@ using IntunePrepTool.Core.Packaging;
 using IntunePrepTool.Core.Packaging.Components;
 using IntunePrepTool.Core.Persistence;
 using IntunePrepTool.Core.Sandbox;
+using IntunePrepTool.Core.Tenants;
+using IntunePrepTool.Core.Upload;
 
 namespace IntunePrepTool.Mcp.Tests;
 
@@ -34,6 +36,8 @@ public sealed class ActionTests : IAsyncLifetime
     private readonly JobList _jobs = new(TimeSpan.FromSeconds(10));
     private bool _sandbox = true;
     private Func<CancellationToken, Task<SandboxOutcome>> _test = _ => Task.FromResult(Outcome(0, 0));
+    private readonly List<ApprovalRequest> _asked = [];
+    private Func<ApprovalRequest, CancellationToken, Task<ApprovalOutcome>> _answer = (request, _) => Task.FromResult(new ApprovalOutcome(ApprovalOutcome.Uploaded, [new(request.Apps[0], "app-1", request.Update, true, null)]));
     private readonly PackageActions _actions;
     private readonly JsonCustomerRepository _customers;
 
@@ -41,13 +45,16 @@ public sealed class ActionTests : IAsyncLifetime
     {
         _root = Directory.CreateDirectory(Path.Combine(_base, "packages")).FullName;
         _customers = new JsonCustomerRepository(Path.Combine(_base, "customers.json"));
-        _customers.Save(new Customer { Name = "Contoso", RootFolder = @"C:\Contoso" });
+        _customers.Save(new Customer { Name = "Contoso", RootFolder = @"C:\Contoso", DefaultTenantName = "Contoso tenant" });
+        var tenants = new JsonTenantRepository(Path.Combine(_base, "tenants.json"));
+        tenants.Save(new Tenant { Name = "Contoso tenant" });
+        tenants.Save(new Tenant { Name = "Fabrikam tenant" });
         _actions = new PackageActions(PackageInspector.Create(_root)!, new ActionServices(_customers, ReadMsi, () => _builder, () => _sandbox, async (app, output, ct) =>
         {
             _tested.Add(app);
             output.Report("installer output with SECRET");
             return await _test(ct);
-        }));
+        }, tenants, (request, ct) => { _asked.Add(request); return _answer(request, ct); }));
     }
 
     public Task InitializeAsync() => Task.CompletedTask;
@@ -289,6 +296,87 @@ public sealed class ActionTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task An_upload_is_planned_and_asked_only_for_a_build_that_passed()
+    {
+        var path = Create();
+        string Blocked()
+        {
+            var data = Ok(() => _actions.PlanUpload(path, null, null, false));
+            Assert.False(data.GetProperty("ready").GetBoolean());
+            Assert.True(PackageActions.Run(() => { _actions.Publish(path, null, null, false); return []; }).Failed);
+            return data.GetProperty("apps")[0].GetProperty("blocked").GetString()!;
+        }
+        Assert.Contains("no build", Blocked());
+        await RunAsync(() => _actions.Build(path, null));
+        Assert.Contains("not tested", Blocked());
+        _test = _ => Task.FromResult(Outcome(1603, 1));
+        await RunAsync(() => _actions.Test(path, null), "test");
+        Assert.Contains("failed", Blocked());
+        _test = _ => Task.FromResult(Outcome(0, 0));
+        await RunAsync(() => _actions.Test(path, null), "test");
+
+        var plan = Ok(() => _actions.PlanUpload(path, null, null, false));
+        Assert.True(plan.GetProperty("ready").GetBoolean());
+        Assert.Equal("Contoso tenant", plan.GetProperty("tenant").GetString()); // of the customer
+        var app = plan.GetProperty("apps")[0];
+        Assert.Equal(("System-x64", "new", "passed"), (app.GetProperty("app").GetString(), app.GetProperty("operation").GetString(), app.GetProperty("test").GetString()));
+        Assert.True(app.GetProperty("bytes").GetInt64() > 0);
+        Assert.Empty(_asked); // planning asks nothing
+        Error(() => _actions.PlanUpload(path, "Unknown", null, false), "tenant");
+
+        var done = await RunAsync(() => _actions.Publish(path, "fabrikam tenant", null, false), "publish");
+        Assert.Equal("uploaded", done.GetProperty("outcome").GetString());
+        Assert.Equal("app-1", done.GetProperty("apps")[0].GetProperty("id").GetString());
+        var request = Assert.Single(_asked);
+        Assert.Equal(("Fabrikam tenant", false, "System-x64"), (request.Tenant, request.Update, Assert.Single(request.Apps)));
+        Assert.Equal(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(request.Package))), request.Digest);
+
+        // A new build of the same package has to be tested again.
+        await RunAsync(() => _actions.Build(path, null));
+        Assert.Contains("not tested", Blocked());
+    }
+
+    [Fact]
+    public async Task An_update_needs_an_earlier_upload_and_the_same_build_is_not_offered_twice()
+    {
+        var path = Create();
+        await RunAsync(() => _actions.Build(path, null));
+        await RunAsync(() => _actions.Test(path, null), "test");
+        Assert.Contains("earlier version", Ok(() => _actions.PlanUpload(path, null, null, true)).GetRawText());
+        var project = Open(path);
+        project.Apps[0].IntuneAppIds["Contoso tenant"] = "old-1";
+        PackageProjectSerializer.Save(project, project.FilePath!);
+        var plan = Ok(() => _actions.PlanUpload(path, null, null, true));
+        Assert.True(plan.GetProperty("ready").GetBoolean());
+        Assert.Equal(("update", "old-1"), (plan.GetProperty("apps")[0].GetProperty("operation").GetString(), plan.GetProperty("apps")[0].GetProperty("existingId").GetString()));
+
+        project.Apps[0].LastUploadUtc = DateTime.UtcNow.AddMinutes(1);
+        project.Apps[0].LastUploadTenant = "Contoso tenant";
+        PackageProjectSerializer.Save(project, project.FilePath!);
+        Assert.Contains("in the tenant already", Ok(() => _actions.PlanUpload(path, null, null, true)).GetRawText());
+        Assert.True(Ok(() => _actions.PlanUpload(path, "Fabrikam tenant", null, false)).GetProperty("ready").GetBoolean());
+    }
+
+    [Theory]
+    [InlineData(ApprovalOutcome.NotUploaded, "did not upload")]
+    [InlineData(ApprovalOutcome.Incomplete, "what is missing")]
+    [InlineData(ApprovalOutcome.Changed, "again")]
+    [InlineData(ApprovalOutcome.AlreadyOpen, "Wait for the user")]
+    public async Task The_client_hears_what_the_user_decided(string state, string next)
+    {
+        var path = Create();
+        await RunAsync(() => _actions.Build(path, null));
+        await RunAsync(() => _actions.Test(path, null), "test");
+        _answer = (_, _) => Task.FromResult(new ApprovalOutcome(state));
+        var result = await RunAsync(() => _actions.Publish(path, null, null, false), "publish");
+        Assert.Equal(state, result.GetProperty("outcome").GetString());
+        Assert.Contains(next, result.GetProperty("next").GetString());
+
+        _answer = (_, _) => throw new IOException("private");
+        Assert.Contains("check the app in Intune", (await RunAsync(() => _actions.Publish(path, null, null, false), "publish", failed: true)).GetRawText());
+    }
+
+    [Fact]
     public async Task Long_jobs_return_a_number_run_one_at_a_time_and_can_be_cancelled()
     {
         var path = Create();
@@ -321,16 +409,26 @@ public sealed partial class ServerTests
     {
         await using (var read = await ConnectAsync(_work.FullName))
         {
-            Assert.Equal(McpTools.Read, (await read.ListToolsAsync(cancellationToken: Token)).Select(t => t.Name));
+            Assert.Equal(McpTools.For(AiAccess.Read), (await read.ListToolsAsync(cancellationToken: Token)).Select(t => t.Name));
             await Assert.ThrowsAsync<ModelContextProtocol.McpProtocolException>(() => read.CallToolAsync("ipt_build", new Dictionary<string, object?> { ["path"] = "a.iptpkg" }, cancellationToken: Token).AsTask());
             Assert.DoesNotContain("ipt_build", read.ServerInstructions);
         }
         await using var client = await ConnectAsync(_work.FullName, McpTools.AllowChanges);
         var tools = (await client.ListToolsAsync(cancellationToken: Token)).Select(t => t.ProtocolTool).ToList();
-        Assert.Equal(McpTools.For(true), tools.Select(t => t.Name));
-        Assert.All(tools, t => Assert.Equal(McpTools.Read.Contains(t.Name), t.Annotations!.ReadOnlyHint));
+        Assert.Equal(McpTools.For(AiAccess.Build), tools.Select(t => t.Name));
+        Assert.All(tools, t => Assert.Equal(McpTools.For(AiAccess.Read).Contains(t.Name), t.Annotations!.ReadOnlyHint));
         Assert.True(client.ServerInstructions!.Length <= 512, "Codex shows the first 512 characters.");
         Assert.InRange(JsonSerializer.Serialize(tools).Length, 1, 5000);
+        Assert.DoesNotContain("ipt_publish", tools.Select(t => t.Name));
+        await using (var upload = await ConnectAsync(_work.FullName, McpTools.AllowUpload))
+        {
+            var all = (await upload.ListToolsAsync(cancellationToken: Token)).Select(t => t.ProtocolTool).ToList();
+            Assert.Equal(McpTools.For(AiAccess.Upload).Order(), all.Select(t => t.Name).Order());
+            Assert.True(upload.ServerInstructions!.Length <= 512);
+            var publish = all.Single(t => t.Name == "ipt_publish").Annotations!;
+            Assert.Equal((false, true, true), (publish.ReadOnlyHint, publish.DestructiveHint, publish.OpenWorldHint));
+            Assert.True(all.Single(t => t.Name == "ipt_plan_upload").Annotations!.ReadOnlyHint);
+        }
         foreach (var arguments in new[] { new Dictionary<string, object?>(), new() { ["path"] = 5 }, new() { ["path"] = "a.iptpkg", ["other"] = "private" } })
         {
             var error = await Assert.ThrowsAsync<ModelContextProtocol.McpProtocolException>(() => client.CallToolAsync("ipt_build", arguments, cancellationToken: Token).AsTask());

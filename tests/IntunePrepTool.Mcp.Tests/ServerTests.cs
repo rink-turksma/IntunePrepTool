@@ -136,7 +136,7 @@ public sealed partial class ServerTests : IDisposable
             {
                 var info = await Request("""{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"ipt_info","arguments":{}}}""", 3);
                 var tools = info.GetProperty("structuredContent").GetProperty("tools");
-                Assert.Equal(McpTools.Read, tools.EnumerateArray().Select(t => t.GetString()));
+                Assert.Equal(McpTools.For(AiAccess.Read), tools.EnumerateArray().Select(t => t.GetString()));
             }
             var result = await Request(inspect
                 ? """{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"ipt_inspect","arguments":{"path":"demo.iptpkg"}}}"""

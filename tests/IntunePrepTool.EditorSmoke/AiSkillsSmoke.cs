@@ -55,7 +55,7 @@ internal static partial class Program
                     $"Unexpected horizontal scrolling at {width}, viewport {stack.ClientSize}, content {stack.Controls[0].Size}");
                 foreach (var card in Descendants(view).OfType<AiClientCard>())
                 {
-                    foreach (var control in Descendants(card).Where(c => c.Visible && c is ModernButton or ModernCheckBox or Pill))
+                    foreach (var control in Descendants(card).Where(c => c.Visible && c is ModernButton or ModernCheckBox or ModernComboBox or Pill))
                     {
                         var bounds = card.RectangleToClient(control.RectangleToScreen(control.ClientRectangle));
                         Check(card.ClientRectangle.Contains(bounds), control.Text + " clipped at " + width);
@@ -90,16 +90,16 @@ internal static partial class Program
             Layout(710, 510, "narrow");
             var claude = cards[AiClient.ClaudeCode];
             Check(claude.Skill.Enabled, "Installed skill checkbox is disabled.");
-            Check(!claude.Changes.Checked && !manager.Inspect(AiClient.ClaudeCode).AllowChanges, "Changes must be off by default.");
-            claude.Changes.Checked = true;
+            Check(claude.Access.SelectedIndex == 0 && manager.Inspect(AiClient.ClaudeCode).Access == AiAccess.Read, "Changes must be off by default.");
+            claude.Access.SelectedIndex = 2;
             claude.Skill.Checked = false;
             packages = temp.CreateSubdirectory("New package folder").FullName;
             Click(claude.Folder);
             Click(claude.Connect);
             Click(refresh);
             Check(claude.Root == packages && !claude.Skill.Checked, "Update or refresh failed.");
-            Check(claude.Changes.Checked && manager.Inspect(AiClient.ClaudeCode).AllowChanges, "Permission for changes was not saved.");
-            Check(!cards[AiClient.CopilotCli].Changes.Checked, "Permission leaked to another client.");
+            Check(claude.Access.SelectedIndex == 2 && manager.Inspect(AiClient.ClaudeCode).Access == AiAccess.Upload, "Permission for changes was not saved.");
+            Check(cards[AiClient.CopilotCli].Access.SelectedIndex == 0, "Permission leaked to another client.");
             custom = true;
             Click(refresh);
             var codex = cards[AiClient.Codex];

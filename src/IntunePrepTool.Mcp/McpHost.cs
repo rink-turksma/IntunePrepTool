@@ -17,7 +17,8 @@ internal static class McpHost
     private static readonly string Version = typeof(McpHost).Assembly
         .GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion;
 
-    private static readonly (string, string) Path = ("path", "text"), App = ("app", "short"), Msi = ("msi", "text");
+    private static readonly (string, string) Path = ("path", "text"), App = ("app", "short"), Msi = ("msi", "text"),
+        Tenant = ("tenant", "label"), Update = ("update", "flag");
 
     // Every description and schema costs tokens in each session that uses the tools: keep them short.
     private static readonly Tool[] AllTools =
@@ -31,6 +32,10 @@ internal static class McpHost
             Path, ("version", "label"), Msi, ("action", "short")),
         Define("ipt_build", "Create the scripts and the .intunewin of a package, for all apps or one app key. Returns the result or a job number.", true, 1, Path, App),
         Define("ipt_test", "Test the last build in a new Windows Sandbox on this PC: detection, install, detection, uninstall, detection. Opens a Sandbox window and takes minutes. Returns a job number.", true, 1, Path, App),
+        Define("ipt_plan_upload", "Show what an upload to Intune would do: tenant, operation, size, test result and what blocks it. Sends nothing. tenant defaults to the one of the customer. update replaces the content of the app that this package uploaded before; otherwise it becomes a new app.",
+            false, 1, Path, Tenant, App, Update),
+        Define("ipt_publish", "Ask the user to approve that upload in a window of IntunePrepTool. Only a build that passed ipt_test. Returns a job number; the user can take a while.", true, 1, Path, Tenant, App, Update)
+            .With(t => (t.Annotations!.OpenWorldHint, t.Annotations.DestructiveHint) = (true, true)),
         Define("ipt_status", "Wait up to 20 seconds for a job and get its stage or result. cancel stops it.", true, 1, ("job", "number"), ("cancel", "flag"))
     ];
 
@@ -59,31 +64,34 @@ internal static class McpHost
     public static async Task RunAsync(string[] args)
     {
         // The MCP transport owns stdout. Do not initialize the desktop app or its startup services.
-        var (inspector, changes) = args switch
+        var (inspector, access) = args switch
         {
-            ["--package-root", var root] => (PackageInspector.Create(root), false),
-            ["--package-root", var root, McpTools.AllowChanges] => (PackageInspector.Create(root), true),
-            _ => (null, false)
+            ["--package-root", var root] => (PackageInspector.Create(root), AiAccess.Read),
+            ["--package-root", var root, McpTools.AllowChanges or McpTools.AllowUpload] => (PackageInspector.Create(root), McpTools.Access(args)),
+            _ => (null, AiAccess.Read)
         };
         await using var jobs = new JobList(Wait);
-        await using var server = Create(new ServerOptions(inspector, changes, ActionServices.ForThisPc()), jobs, options => new StdioServerTransport(options));
+        await using var server = Create(new ServerOptions(inspector, access, ActionServices.ForThisPc()), jobs, options => new StdioServerTransport(options));
         await server.RunAsync();
     }
 
-    internal sealed record ServerOptions(PackageInspector? Packages, bool Changes, ActionServices Services);
+    internal sealed record ServerOptions(PackageInspector? Packages, AiAccess Access, ActionServices Services);
 
     internal static McpServer Create(ServerOptions settings, JobList jobs, Func<McpServerOptions, ITransport> transport)
     {
-        var names = settings.Packages is null ? ["ipt_info"] : McpTools.For(settings.Changes);
+        var names = settings.Packages is null ? ["ipt_info"] : McpTools.For(settings.Access);
         var tools = AllTools.Where(t => names.Contains(t.Name)).ToArray();
         var actions = settings.Packages is { } packages ? new PackageActions(packages, settings.Services) : null;
         var options = new McpServerOptions
         {
             ServerInfo = new Implementation { Name = "intunepreptool", Version = Version },
             // Codex and Claude Code show this before they load the tools. Keep it short: it is sent with every session.
-            ServerInstructions = "Local IntunePrepTool packages (.iptpkg) for Microsoft Intune. Paths are relative to the configured package folder. " + (settings.Changes
-                ? "Order: ipt_create_msi or ipt_update, ipt_build, ipt_test, ipt_status until the job is done. A changed package needs a new build and test. Uploading to Intune is not possible here."
-                : "Use these tools to summarize a package and find missing settings."),
+            ServerInstructions = "Local IntunePrepTool packages (.iptpkg) for Microsoft Intune. Paths are relative to the configured package folder. " + settings.Access switch
+            {
+                AiAccess.Read => "Use these tools to summarize a package and find missing settings.",
+                AiAccess.Build => "Order: ipt_create_msi or ipt_update, ipt_build, ipt_test, ipt_status until the job is done. A changed package needs a new build and test. Uploading to Intune is not possible here.",
+                _ => "Order: ipt_create_msi or ipt_update, ipt_build, ipt_test, ipt_plan_upload, ipt_publish; ipt_status until a job is done. A changed package needs a new build and test. The user approves an upload in IntunePrepTool."
+            },
             Handlers = new McpServerHandlers
             {
                 ListToolsHandler = (_, _) => ValueTask.FromResult(new ListToolsResult { Tools = tools }),
@@ -98,6 +106,7 @@ internal static class McpHost
         if (tools.FirstOrDefault(t => t.Name == call?.Name) is not { } tool)
             throw new McpProtocolException("Unknown tool. Use tools/list.", McpErrorCode.InvalidParams);
         var input = Arguments(tool, call!.Arguments);
+        bool Flag(string name) => input.TryGetValue(name, out var flag) && flag.GetBoolean();
         string? Text(string name) => input.TryGetValue(name, out var value) ? value.GetString() : null;
         var (data, failed) = tool.Name switch
         {
@@ -106,8 +115,14 @@ internal static class McpHost
             "ipt_validate" => PackageActions.Run(() => actions!.Validate(Text("path")!)),
             "ipt_create_msi" => PackageActions.Run(() => actions!.CreateMsi(Text("msi")!, Text("customer"), Text("app"), Text("name"), Text("version"))),
             "ipt_update" => PackageActions.Run(() => actions!.Update(Text("path")!, Text("version"), Text("msi"), Text("action"))),
-            "ipt_status" => await jobs.StatusAsync(input["job"].GetInt32(), input.TryGetValue("cancel", out var cancel) && cancel.GetBoolean(), ct).ConfigureAwait(false),
-            _ => await StartAsync(tool.Name, actions!, jobs, Text("path")!, Text("app"), ct).ConfigureAwait(false)
+            "ipt_status" => await jobs.StatusAsync(input["job"].GetInt32(), Flag("cancel"), ct).ConfigureAwait(false),
+            "ipt_plan_upload" => PackageActions.Run(() => actions!.PlanUpload(Text("path")!, Text("tenant"), Text("app"), Flag("update"))),
+            _ => await StartAsync(tool.Name, jobs, () => tool.Name switch
+            {
+                "ipt_build" => actions!.Build(Text("path")!, Text("app")),
+                "ipt_test" => actions!.Test(Text("path")!, Text("app")),
+                _ => actions!.Publish(Text("path")!, Text("tenant"), Text("app"), Flag("update"))
+            }, ct).ConfigureAwait(false)
         };
         return new CallToolResult
         {
@@ -117,15 +132,22 @@ internal static class McpHost
         };
     }
 
-    private static async Task<(JsonElement, bool)> StartAsync(string tool, PackageActions actions, JobList jobs, string path, string? app, CancellationToken ct)
+    /// <summary>Checks first, in the answer to this call. Only the work itself becomes a job.</summary>
+    private static async Task<(JsonElement, bool)> StartAsync(string tool, JobList jobs, Func<Func<JobList.Job, Task<JsonObject>>> prepare, CancellationToken ct)
     {
         Func<JobList.Job, Task<JsonObject>>? work = null;
         var (problem, failed) = PackageActions.Run(() =>
         {
-            work = tool == "ipt_build" ? actions.Build(path, app) : actions.Test(path, app);
+            work = prepare();
             return [];
         });
-        return failed ? (problem, true) : await jobs.StartAsync(tool == "ipt_build" ? "build" : "test", work!, ct).ConfigureAwait(false);
+        return failed ? (problem, true) : await jobs.StartAsync(tool["ipt_".Length..], work!, ct).ConfigureAwait(false);
+    }
+
+    private static Tool With(this Tool tool, Action<Tool> change)
+    {
+        change(tool);
+        return tool;
     }
 
     /// <summary>Checks the arguments against our own simple schemas. The message never repeats input.</summary>

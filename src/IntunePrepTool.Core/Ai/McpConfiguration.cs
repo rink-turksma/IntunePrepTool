@@ -13,26 +13,26 @@ internal static class McpConfiguration
     private const string Begin = "# IntunePrepTool managed server";
     private const string End = "# End IntunePrepTool managed server";
 
-    public static string Entry(AiClient client, string command, string root, bool changes)
+    public static string Entry(AiClient client, string command, string root, AiAccess access)
     {
         string[] args =
         [
             .. Path.GetFileNameWithoutExtension(command).Equals("IntunePrepTool.Mcp", StringComparison.OrdinalIgnoreCase) || command.EndsWith(".Mcp", StringComparison.Ordinal) ? [] : new[] { McpTools.ServerOption },
-            "--package-root", root, .. changes ? new[] { McpTools.AllowChanges } : []
+            "--package-root", root, .. McpTools.Options(access)
         ];
         return client switch
         {
             // Codex runs these tools without a question by default. The other clients ask by themselves.
             AiClient.Codex => string.Join('\n', [Begin, $"[mcp_servers.{Name}]", $"command = {JsonSerializer.Serialize(command)}",
-                $"args = {JsonSerializer.Serialize(args)}", .. changes ? new[] { $"{Approval} = \"writes\"" } : [], End]),
+                $"args = {JsonSerializer.Serialize(args)}", .. access > AiAccess.Read ? new[] { $"{Approval} = \"writes\"" } : [], End]),
             AiClient.ClaudeCode => JsonSerializer.Serialize(new { type = "stdio", command, args }),
-            AiClient.CopilotCli => JsonSerializer.Serialize(new { type = "local", command, args, tools = McpTools.For(changes) }),
+            AiClient.CopilotCli => JsonSerializer.Serialize(new { type = "local", command, args, tools = McpTools.For(access) }),
             _ => throw new ArgumentOutOfRangeException(nameof(client))
         };
     }
 
     // Called only for an entry matching our registration hash. Never execute these values.
-    public static (string Command, string Root, bool Changes) Paths(AiClient client, string entry)
+    public static (string Command, string Root, AiAccess Access) Paths(AiClient client, string entry)
     {
         if (client == AiClient.Codex)
         {
@@ -46,8 +46,8 @@ internal static class McpConfiguration
         var args = json.GetProperty("args").EnumerateArray().Select(a => a.GetString()).ToList();
         return Read(json.GetProperty("command").GetString()!, args!);
 
-        static (string, string, bool) Read(string command, List<string> args) =>
-            (command, args[args.IndexOf("--package-root") + 1], args.Contains(McpTools.AllowChanges));
+        static (string, string, AiAccess) Read(string command, List<string> args) =>
+            (command, args[args.IndexOf("--package-root") + 1], McpTools.Access(args));
     }
 
     public static string? Read(AiClient client, string? content)

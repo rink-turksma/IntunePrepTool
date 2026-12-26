@@ -116,7 +116,10 @@ else {
     Invoke-Checked 'EditorSmoke' { dotnet run --project tests\IntunePrepTool.EditorSmoke --no-build @common }
     $desktop = Join-Path $root "src\IntunePrepTool.App\bin\Release-$Channel\Release\net10.0-windows"
     $env:IPT_RENDER_DIR = $env:IPT_SCREENS # pictures of the page, only when asked for
-    try { Invoke-Checked 'AI skills page' { dotnet run --project tests\IntunePrepTool.EditorSmoke --no-build @common -- --ai-skills $desktop } }
+    try {
+        Invoke-Checked 'Upload request window' { dotnet run --project tests\IntunePrepTool.EditorSmoke --no-build @common -- --upload-request }
+        Invoke-Checked 'AI skills page' { dotnet run --project tests\IntunePrepTool.EditorSmoke --no-build @common -- --ai-skills $desktop }
+    }
     finally { $env:IPT_RENDER_DIR = $null }
 }
 

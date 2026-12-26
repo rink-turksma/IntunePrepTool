@@ -1,0 +1,167 @@
+extern alias desktop;
+
+using System.Diagnostics;
+using System.IO.Compression;
+using System.Reflection;
+using System.Security.Cryptography;
+using System.Text.Json.Nodes;
+using IntunePrepTool.Core.Building;
+using IntunePrepTool.Core.Configuration;
+using IntunePrepTool.Core.Customers;
+using IntunePrepTool.Core.Packaging;
+using IntunePrepTool.Core.Packaging.Components;
+using IntunePrepTool.Core.Persistence;
+using IntunePrepTool.Core.Prerequisites;
+using IntunePrepTool.Core.Tenants;
+using IntunePrepTool.Core.Tests;
+using IntunePrepTool.Core.Upload;
+using desktop::IntunePrepTool.App.Shell;
+using desktop::IntunePrepTool.App.UI;
+using desktop::IntunePrepTool.App.Views;
+
+internal static partial class Program
+{
+    /// <summary>The upload window for a request of an AI client, with a fake Intune: no tenant and no sign-in.</summary>
+    private static void CheckUploadRequest()
+    {
+        var temp = Directory.CreateTempSubdirectory("ipt upload request ");
+        try
+        {
+            void Check(bool success, string message) { if (!success) throw new InvalidOperationException(message); }
+            var file = Path.Combine(temp.FullName, "Demo 2.0.iptpkg");
+            var target = new AppTarget(InstallContext.System, PackageArchitecture.X64);
+            const string tenant = "Contoso";
+
+            void SavePackage()
+            {
+                var project = new PackageProject { Name = "Demo", Version = "2.0", Publisher = "Contoso Ltd" };
+                project.Apps.Add(new PackageApp { Key = target.Key });
+                ((PowerShellScriptComponent)project.AddComponent(ComponentKind.PowerShellScript, target)).InstallCode = "Write-Output 'demo'";
+                project.FilePath = file;
+                var app = project.Apps[0];
+                var folder = Directory.CreateDirectory(Path.Combine(temp.FullName, "build", Guid.NewGuid().ToString("N"))).FullName;
+                Directory.CreateDirectory(Path.Combine(folder, "source"));
+                Directory.CreateDirectory(Path.Combine(folder, "output"));
+                var detection = Path.Combine(folder, "source", "detection.ps1");
+                File.WriteAllText(detection, "Write-Output 'Installed'");
+                app.LastIntuneWin = Path.Combine(folder, "output", "install.intunewin");
+                using (var zip = ZipFile.Open(app.LastIntuneWin, ZipArchiveMode.Create))
+                {
+                    using (var writer = new StreamWriter(zip.CreateEntry(IntuneWinFile.DetectionEntry).Open()))
+                        writer.Write("""
+                            <ApplicationInfo ToolVersion="1.8.6"><Name>install.ps1</Name><UnencryptedContentSize>100</UnencryptedContentSize>
+                              <FileName>IntunePackage.intunewin</FileName><SetupFile>install.ps1</SetupFile>
+                              <EncryptionInfo><EncryptionKey>ek</EncryptionKey><MacKey>mk</MacKey><InitializationVector>iv</InitializationVector><Mac>mac</Mac>
+                              <ProfileIdentifier>ProfileVersion1</ProfileIdentifier><FileDigest>fd</FileDigest><FileDigestAlgorithm>SHA256</FileDigestAlgorithm></EncryptionInfo>
+                            </ApplicationInfo>
+                            """);
+                    using var content = zip.CreateEntry("IntuneWinPackage/Contents/IntunePackage.intunewin").Open();
+                    content.Write(new byte[100]);
+                }
+                app.LastBuildUtc = DateTime.UtcNow.AddMinutes(-1);
+                app.LastBuildFingerprint = BuildFingerprint.Complete(BuildFingerprint.Inputs(project, project.GetWin32Apps()[0]), app.LastIntuneWin, detection);
+                BuildTest.SaveAsync(app.LastIntuneWin, app.LastBuildFingerprint, true, DateTime.UtcNow, new JsonArray(), false).GetAwaiter().GetResult();
+                app.IntuneAppIds[tenant] = "old-1"; // Zoom 5.0 in the fake tenant
+                app.Assignments[tenant] = [new AppAssignment { Target = AssignmentTargetKind.AllDevices }];
+                PackageProjectSerializer.Save(project, file);
+            }
+            ApprovalRequest Request(bool update) => new(file, Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(file))), tenant, [target.Key], update);
+
+            var tenants = new JsonTenantRepository(Path.Combine(temp.FullName, "tenants.json"));
+            tenants.Save(new Tenant { Name = tenant, TenantId = "t", ClientId = "c" });
+            tenants.Save(new Tenant { Name = "Another" });
+            AppServices Services(FakeIntune fake) => new()
+            {
+                Settings = new AppSettings(), Customers = new JsonCustomerRepository(Path.Combine(temp.FullName, "customers.json")), Tenants = tenants,
+                Session = new AppSession(), Http = new HttpClient(fake), Modules = new PowerShellModuleScanner(), Prerequisites = null!
+            };
+            const BindingFlags hidden = BindingFlags.Instance | BindingFlags.NonPublic;
+            T Field<T>(UploadForm form, string name) => (T)typeof(UploadForm).GetField(name, hidden)!.GetValue(form)!;
+            void Show(Form window, Action<UploadForm> use)
+            {
+                var form = (UploadForm)window;
+                typeof(UploadForm).GetField("_token", hidden)!.SetValue(form, "token"); // instead of a certificate
+                typeof(UploadForm).GetField("_tokenTenant", hidden)!.SetValue(form, tenant);
+                form.Opacity = 0;
+                form.Show();
+                Wait(form);
+                use(form);
+                form.Close();
+            }
+            void Wait(UploadForm form)
+            {
+                var timer = Stopwatch.StartNew();
+                do
+                {
+                    if (timer.Elapsed > TimeSpan.FromSeconds(60)) throw new TimeoutException("The upload window did not finish: " + Field<TextBox>(form, "_log").Text);
+                    Application.DoEvents();
+                    Thread.Sleep(10);
+                }
+                while (Field<bool>(form, "_running") || timer.ElapsedMilliseconds < 300);
+            }
+            void Draw(Form form, string name)
+            {
+                if (Environment.GetEnvironmentVariable("IPT_RENDER_DIR") is not { Length: > 0 } output) return;
+                Directory.CreateDirectory(output);
+                using var image = new Bitmap(form.Width, form.Height);
+                form.DrawToBitmap(image, new Rectangle(Point.Empty, form.Size));
+                image.Save(Path.Combine(output, name + ".png"));
+            }
+
+            // Only looking: nothing is sent.
+            SavePackage();
+            var fake = new FakeIntune();
+            var before = File.ReadAllBytes(file);
+            var outcome = RequestedUpload.Open(Services(fake), Request(update: false), window => Show(window, form =>
+            {
+                Check(!Field<ModernComboBox>(form, "_tenant").Enabled && Field<ModernComboBox>(form, "_tenant").Text == tenant, "The tenant of the request must be fixed.");
+                Check(Field<ModernButton>(form, "_upload").Enabled, "The user must be able to upload.");
+                Check(Descendants(form).OfType<Label>().Any(l => l.Text.Contains("1 saved in the package, not used")), "Saved assignments must not be used without the user.");
+                Check(Descendants(form).OfType<Label>().Any(l => l.Text.Contains("Passed in Windows Sandbox")), "The test result is missing.");
+                Draw(form, "upload-request-new");
+            }));
+            Check(outcome.State == ApprovalOutcome.NotUploaded && fake.Requests.All(r => r.Method == HttpMethod.Get), "Opening the window must not send anything.");
+            Check(File.ReadAllBytes(file).SequenceEqual(before), "Opening the window must not change the package.");
+
+            // The user chooses Upload: one new app without assignments, and no second upload.
+            fake = new FakeIntune();
+            outcome = RequestedUpload.Open(Services(fake), Request(update: false), window => Show(window, form =>
+            {
+                var upload = Field<ModernButton>(form, "_upload");
+                upload.PerformClick();
+                Wait(form);
+                Check(!upload.Enabled, "One approval is one upload.");
+                Draw(form, "upload-request-done");
+            }));
+            Check(outcome.State == ApprovalOutcome.Uploaded && outcome.Apps is [{ Id: "app-1", Updated: false, Assignments: null }], "Unexpected outcome: " + outcome);
+            Check(fake.Apps.Count == 1 && fake.Assignments.Count == 0, "Expected one app without assignments.");
+            var saved = PackageProjectSerializer.Load(file).Apps[0];
+            Check(saved.IntuneAppIds[tenant] == "app-1" && saved.IsUploaded(tenant) && saved.Assignments[tenant].Count == 1, "The package must know the app and keep its saved assignments.");
+
+            // An update is prepared as an update, or not at all.
+            SavePackage();
+            RequestedUpload.Open(Services(new FakeIntune()), Request(update: true), window => Show(window, form =>
+            {
+                Check(Descendants(form).OfType<ModernComboBox>().Any(c => c.Visible && c.SelectedIndex == 1 && c.Text == "Update the existing app"), "Update was not selected.");
+                Draw(form, "upload-request-update");
+            }));
+            var gone = PackageProjectSerializer.Load(file);
+            gone.Apps[0].IntuneAppIds[tenant] = "removed";
+            PackageProjectSerializer.Save(gone, file);
+            RequestedUpload.Open(Services(new FakeIntune()), Request(update: true), window => Show(window, form =>
+                Check(!Field<ModernButton>(form, "_upload").Enabled, "An update of a missing app must not become a new app.")));
+
+            // Another package file than the one that was planned, or a second window: no window at all.
+            var request = Request(update: false);
+            File.AppendAllText(file, " ");
+            Check(RequestedUpload.Open(Services(new FakeIntune()), request, _ => throw new InvalidOperationException("No window expected.")).State == ApprovalOutcome.Changed, "A changed package must stop.");
+            RequestedUpload.Open(Services(new FakeIntune()), Request(update: false), window => Show(window, _ =>
+            {
+                var second = Task.Run(() => RequestedUpload.Open(Services(new FakeIntune()), Request(update: false), _ => throw new InvalidOperationException("No window expected.")));
+                Check(second.GetAwaiter().GetResult().State == ApprovalOutcome.AlreadyOpen, "Two windows for one package.");
+            }));
+            Console.WriteLine("Upload request window passed: fixed tenant, no upload without the user, one upload, no assignments, update, missing app, changed package, one window.");
+        }
+        finally { temp.Delete(true); }
+    }
+}

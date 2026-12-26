@@ -26,7 +26,7 @@ Claude Code, OpenAI Codex and GitHub Copilot CLI can work with your packages thr
 ### Settings → AI skills
 
 1. Open **Settings → AI skills**. Choose a client and a dedicated folder with saved packages on a local drive. Each client can have its own folder.
-2. **Include skill** adds short instructions for the AI. **Create, build and test** lets this client also make packages, build them and test them in Windows Sandbox. Without it, the client can only read.
+2. **Include skill** adds short instructions for the AI. Choose what the client may do: **Create, build and test** lets this client also make packages, build them and test them in Windows Sandbox. **Also ask for uploads** adds a request for an upload, which you approve in IntunePrepTool. **Read only** is the default.
 3. **Connect** adds an entry named `intunepreptool` to your settings of that client. Use **Update** after a change or after moving the program. **Remove** disconnects the client.
 4. **Test server** starts the server and checks its answer. It opens no package and does not start the AI client.
 5. Restart the client and use **Copy prompt**. Codex starts a conversation after one second: if the tools are missing the first time, start a new conversation. Claude Code first asks whether you trust the folder.
@@ -43,11 +43,14 @@ An example with **Create, build and test**: *Update Demo with Demo-2.msi and tes
 | `ipt_build` | Scripts and .intunewin | yes |
 | `ipt_test` | Detection, install, detection, uninstall, detection in a new Windows Sandbox | yes |
 | `ipt_status` | Progress or result of a build or test, or cancel it | yes |
+| `ipt_plan_upload` | What an upload would do: tenant, new or update, and what blocks it. No sign-in | uploads |
+| `ipt_publish` | Opens the upload window of IntunePrepTool, filled in. You decide there | uploads |
 
 - Paths are relative to the chosen folder. Links, other drives and parent folders are refused. An MSI can also be in the Downloads folder of the customer.
 - Files outside those folders never go into a build that a client starts. Use **Create package directory** in the editor for such a package.
 - Answers hold names, versions, relative paths and short messages. Scripts, arguments, registry values, notes and output of installers stay on your PC. The full output of a test is in `test-log.txt` next to the build.
-- Existing packages and versions are never overwritten. Nothing is installed on your PC itself and nothing is uploaded to Intune.
+- Existing packages and versions are never overwritten. Nothing is installed on your PC itself.
+- **Also ask for uploads** is a separate level. Only a build that passed in Windows Sandbox can be offered. The tenant and apps are fixed, assignments saved in the package are not used until you open them, and nothing is sent before you choose Upload in the window. The client gets the outcome and the app ID, never a token.
 - Codex, Claude Code and Copilot CLI ask you before a tool that changes something, unless you turn that off in the client.
 - Limits: 8 MiB per package file, 64 apps and 1,024 actions. A summary shows up to 12 apps, 16 actions per app and 16 issues, and says when it is shortened.
 

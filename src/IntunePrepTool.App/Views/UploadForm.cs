@@ -1,5 +1,6 @@
 using IntunePrepTool.App.Shell;
 using IntunePrepTool.App.UI;
+using IntunePrepTool.Core.Building;
 using IntunePrepTool.Core.Packaging;
 using IntunePrepTool.Core.Tenants;
 using IntunePrepTool.Core.Upload;
@@ -33,12 +34,20 @@ internal sealed class UploadForm : DialogForm
         public TenantApp? Previous { get; set; }
 
         public bool Update => Previous is not null && Mode.SelectedIndex == 1;
+
+        /// <summary>Not part of the request of an AI client, or not possible as it was asked.</summary>
+        public bool Blocked { get; set; }
+
+        /// <summary>A request starts without the assignments that are saved in the package, until the user opens them here.</summary>
+        public bool IgnoreSaved { get; set; }
         public List<Supersedence> Supersedes { get; set; } = [];
     }
 
     private readonly AppServices _services;
     private readonly PackageProject _project;
     private readonly ExternalInstaller? _external;
+    private readonly ApprovalRequest? _request;
+    private bool _prefilled, _finished;
     private readonly ModernComboBox _tenant = new() { Width = S(360) };
     private readonly ModernButton _reload = new("Load apps from tenant", ButtonVariant.Secondary, Icons.Refresh);
     private readonly Label _tenantState = Ui.Caption(string.Empty, S(640));
@@ -63,11 +72,16 @@ internal sealed class UploadForm : DialogForm
     /// <summary>True when at least one app was uploaded (the package then has new app IDs to save).</summary>
     public bool Uploaded { get; private set; }
 
+    /// <summary>Everything that this window put in Intune, with the outcome per step.</summary>
+    public IReadOnlyCollection<UploadedApp> Results => _results.Values;
+    private readonly Dictionary<AppTarget, UploadedApp> _results = [];
+
     /// <summary>True when assignments were changed (saved in the package even without an upload).</summary>
     public bool Changed { get; private set; }
 
-    public UploadForm(AppServices services, PackageProject project, string? defaultTenant, ExternalInstaller? external = null)
+    public UploadForm(AppServices services, PackageProject project, string? defaultTenant, ExternalInstaller? external = null, ApprovalRequest? request = null)
     {
+        _request = request;
         _services = services;
         _project = project;
         _external = external;
@@ -92,7 +106,9 @@ internal sealed class UploadForm : DialogForm
 
         var intro = Ui.Stack();
         intro.Controls.Add(Ui.Text($"Upload {project.Name} to Intune", Theme.Title));
-        intro.Controls.Add(Ui.Secondary(external != null ? $"Existing archive: {external.File}. Settings apply to this upload only." :
+        intro.Controls.Add(Ui.Secondary(request != null ? $"An AI client asks for this upload of version {project.Version}. Check the tenant and the apps. Nothing is sent before you choose Upload." +
+                                        Environment.NewLine + project.FilePath :
+                                        external != null ? $"Existing archive: {external.File}. Settings apply to this upload only." :
                                         "Each Win32 app is uploaded from its last Create .intunewin, in install order. Dependencies between the apps " +
                                         "are set automatically. An app that you uploaded before can be updated in place, or superseded by a new app.", S(920))
             .With(l => l.Margin = new Padding(0, S(4), 0, S(12))));
@@ -128,6 +144,7 @@ internal sealed class UploadForm : DialogForm
             var info = Ui.Caption(built
                 ? $"Built {entry!.LastBuildUtc?.ToLocalTime():g}" +
                     (entry.LastBuildFingerprint == null && _external == null ? " · Legacy build, changes not checked" : "")
+                    + (request != null && BuildTest.Find(entry.LastIntuneWin, entry.LastBuildFingerprint) is { Passed: true } test ? $" · Passed in Windows Sandbox {test.TestedUtc.ToLocalTime():g}" : "")
                 : found == null ? "The location of the .intunewin does not respond. Check the network and open Upload again."
                 : "No .intunewin yet – use Create .intunewin first", S(380)).With(l => l.Margin = new Padding(S(26), 0, 0, S(8)));
             var cell = Ui.Stack();
@@ -147,7 +164,8 @@ internal sealed class UploadForm : DialogForm
             var assignCell = Ui.Stack();
             assignCell.Controls.Add(assignSummary);
             assignCell.Controls.Add(assign.With(b => b.Margin = new Padding(0, 0, 0, S(8))));
-            var appRow = new AppRow { App = app, Include = include, Summary = summary, Choose = choose, AssignSummary = assignSummary, Assign = assign, Built = built, Mode = mode };
+            var appRow = new AppRow { App = app, Include = include, Summary = summary, Choose = choose, AssignSummary = assignSummary, Assign = assign, Built = built, Mode = mode,
+                IgnoreSaved = request != null, Blocked = request != null && !request.Apps.Contains(app.Key) };
             mode.SelectedIndexChanged += (_, _) => { ShowSummary(appRow); ShowAssignments(appRow); UpdateButtons(); };
             choose.Click += (_, _) => ChooseSupersedence(appRow);
             assign.Click += (_, _) => EditAssignments(appRow);
@@ -176,7 +194,15 @@ internal sealed class UploadForm : DialogForm
         var preferred = _tenant.Items.Cast<TenantItem>()
             .FirstOrDefault(t => string.Equals(t.Tenant.Name, defaultTenant, StringComparison.OrdinalIgnoreCase));
         if (preferred is not null) _tenant.SelectedItem = preferred;
-        else if (_tenant.Items.Count > 0) _tenant.SelectedIndex = 0;
+        else if (_tenant.Items.Count > 0 && request is null) _tenant.SelectedIndex = 0;
+
+        if (request is not null)
+        {
+            // Opened by a program in the background: show it as a window of its own, in front.
+            StartPosition = FormStartPosition.CenterScreen;
+            ShowInTaskbar = MinimizeBox = true;
+            Shown += (_, _) => { TopMost = true; Activate(); TopMost = false; };
+        }
 
         _tenant.SelectedIndexChanged += async (_, _) =>
         {
@@ -206,7 +232,9 @@ internal sealed class UploadForm : DialogForm
                 UpdateButtons();
                 return;
             }
-            if (!_rows.Any(r => r.Built))
+            if (_request is not null && SelectedTenant is null)
+                _message.Show(StatusKind.Warning, "Unknown tenant", $"{_request.Tenant} is not on the Tenants page any more.");
+            else if (!_rows.Any(r => r.Built))
                 _message.Show(StatusKind.Warning, "Nothing to upload yet", "Use Build → Create .intunewin first.");
             SelectMissing();
             await LoadTenantAppsAsync();
@@ -225,6 +253,11 @@ internal sealed class UploadForm : DialogForm
     // After a partial upload the package can be closed and opened again: don't offer the finished apps a second time.
     private void SelectMissing()
     {
+        if (_request is not null)
+        {
+            foreach (var row in _rows) row.Include.Checked = row.Built && !row.Blocked;
+            return;
+        }
         var built = _rows.Where(r => r.Built).ToList();
         var done = _external is null && SelectedTenant is { } tenant
             ? built.Where(r => _project.FindApp(r.App.Target)?.IsUploaded(tenant.Name) == true).ToList() : [];
@@ -237,15 +270,15 @@ internal sealed class UploadForm : DialogForm
 
     private void UpdateButtons()
     {
-        _upload.Enabled = !_running && SelectedTenant is not null && _rows.Any(r => r.Include.Checked);
+        _upload.Enabled = !_running && !_finished && (_request is null || _directory is not null) && SelectedTenant is not null && _rows.Any(r => r.Include.Checked);
         _reload.Enabled = !_running && SelectedTenant is not null;
-        _tenant.Enabled = !_running;
+        _tenant.Enabled = !_running && _request is null;
         foreach (var row in _rows)
         {
-            row.Include.Enabled = !_running && row.Built;
-            row.Choose.Enabled = !_running && row.Built && _tenantApps.Count > 0 && !row.Update;
-            row.Mode.Enabled = !_running && row.Built;
-            row.Assign.Enabled = !_running && _directory is not null && SelectedTenant is not null && !row.Update;
+            row.Include.Enabled = !_running && row.Built && !row.Blocked;
+            row.Choose.Enabled = !_running && row.Built && !row.Blocked && _tenantApps.Count > 0 && !row.Update;
+            row.Mode.Enabled = !_running && row.Built && !row.Blocked;
+            row.Assign.Enabled = !_running && !row.Blocked && _directory is not null && SelectedTenant is not null && !row.Update;
         }
     }
 
@@ -292,9 +325,22 @@ internal sealed class UploadForm : DialogForm
                 SetPrevious(row, _external is null ? previous : null);
                 if (row.Supersedes.Count == 0 && previous is not null)
                     row.Supersedes.Add(new Supersedence(previous.Id, previous.ToString(), Replace: true));
+                if (_request is not null && !_prefilled && !row.Blocked && _request.Update)
+                {
+                    if (previous is not null) row.Mode.SelectedIndex = 1;
+                    else
+                    {
+                        // Asked for an update: never turn that into a new app without the user.
+                        row.Blocked = true;
+                        row.Include.Checked = false;
+                        _message.Show(StatusKind.Warning, "The app to update is not in this tenant",
+                            $"{row.App.DisplayName} was uploaded earlier, but that app is gone. Close this window, or upload it as a new app in IntunePrepTool.");
+                    }
+                }
                 ShowSummary(row);
                 ShowAssignments(row);
             }
+            _prefilled = true;
         }, "The apps could not be loaded");
         if (_tenantApps.Count == 0 && !_tenantState.Text.Contains("Win32 app(s)", StringComparison.Ordinal))
             _tenantState.Text = "The apps of the tenant are not loaded. Supersedence can be chosen after Load apps from tenant.";
@@ -317,6 +363,9 @@ internal sealed class UploadForm : DialogForm
     }
 
     private List<AppAssignment> AssignmentsOf(AppRow row) =>
+        row.IgnoreSaved ? [] : SavedAssignments(row);
+
+    private List<AppAssignment> SavedAssignments(AppRow row) =>
         SelectedTenant is { } tenant && _project.FindApp(row.App.Target)?.Assignments.GetValueOrDefault(tenant.Name) is { } list ? list : [];
 
     private void ShowAssignments(AppRow row)
@@ -328,7 +377,8 @@ internal sealed class UploadForm : DialogForm
             return;
         }
         var list = AssignmentsOf(row);
-        row.AssignSummary.Text = list.Count == 0 ? "None (assign later in Intune)" : string.Join(Environment.NewLine, list.Select(a => a.Description));
+        row.AssignSummary.Text = list.Count == 0 ? "None (assign later in Intune)" +
+            (row.IgnoreSaved && SavedAssignments(row).Count is > 0 and var saved ? $"{Environment.NewLine}{saved} saved in the package, not used. Open Assignments to use them." : "") : string.Join(Environment.NewLine, list.Select(a => a.Description));
         row.AssignSummary.ForeColor = list.Count == 0 ? Theme.TextTertiary : Theme.Text;
     }
 
@@ -337,10 +387,11 @@ internal sealed class UploadForm : DialogForm
         if (SelectedTenant is not { } tenant || _directory is null) return;
         var entry = _project.FindApp(row.App.Target);
         if (entry is null) return;
-        using var form = new AssignmentsForm(row.App.DisplayName, tenant.Name, AssignmentsOf(row), _directory, _filters, _filterProblem);
+        using var form = new AssignmentsForm(row.App.DisplayName, tenant.Name, SavedAssignments(row), _directory, _filters, _filterProblem);
         if (form.ShowDialog(this) != DialogResult.OK) return;
         if (form.Result.Count == 0) entry.Assignments.Remove(tenant.Name);
         else entry.Assignments[tenant.Name] = form.Result.ToList();
+        row.IgnoreSaved = false;
         _project.MarkDirty();
         Changed = true;
         ShowAssignments(row);
@@ -388,6 +439,8 @@ internal sealed class UploadForm : DialogForm
             Log("Checking selected build files and sources…");
             var targets = chosen.Select(r => r.App.Target).ToArray();
             var plan = await Task.Run(() => IntuneUploader.Plan(_project, targets, supersedes, tenant.Name, _external, ct, updates), ct);
+            var without = chosen.Where(r => r.IgnoreSaved).Select(r => r.App.Target).ToHashSet();
+            plan = [.. plan.Select(u => without.Contains(u.App.Target) ? u with { Assignments = [] } : u)];
             var existing = _project.Apps
                 .Where(a => a.IntuneAppIds.ContainsKey(tenant.Name) && AppTarget.TryParse(a.Key, out _))
                 .ToDictionary(a => { AppTarget.TryParse(a.Key, out var t); return t; }, a => a.IntuneAppIds[tenant.Name]);
@@ -396,6 +449,7 @@ internal sealed class UploadForm : DialogForm
             // Keep the ID as soon as an app is in Intune, also when a later app fails or you cancel.
             void Keep(UploadedApp result)
             {
+                _results[result.Target] = result; // the last one also has the relationships and assignments
                 if (done.Any(d => d.Target == result.Target)) return;
                 done.Add(result);
                 if (_project.FindApp(result.Target) is not { } entry) return;
@@ -409,6 +463,7 @@ internal sealed class UploadForm : DialogForm
             {
                 var results = await uploader.UploadAsync(_project, plan, tenant.CustomPrivacyUrl, existing, new Progress<string>(Log), ct, new Progress<UploadedApp>(Keep));
                 foreach (var result in results) Keep(result);
+                _finished = _request is not null; // one approval, one upload
                 ShowResult(tenant, results);
             }
             catch (PartialUploadException ex)
@@ -491,6 +546,7 @@ internal sealed class UploadForm : DialogForm
                 text + Environment.NewLine + "The app(s) are in Intune. Set what is missing in Intune → app → Properties, or upload again.");
             Log($"WARNING: {problems} step(s) not complete (relationships or assignments).");
         }
+        if (_request is not null) return;
         MessageBox.Show(this, text, problems == 0 ? "Upload succeeded" : "Upload done – not everything was set",
             MessageBoxButtons.OK, problems == 0 ? MessageBoxIcon.Information : MessageBoxIcon.Warning);
     }

@@ -11,6 +11,8 @@ using IntunePrepTool.Core.Packaging.Components;
 using IntunePrepTool.Core.Persistence;
 using IntunePrepTool.Core.Prerequisites;
 using IntunePrepTool.Core.Sandbox;
+using IntunePrepTool.Core.Tenants;
+using IntunePrepTool.Core.Upload;
 
 namespace IntunePrepTool.Mcp;
 
@@ -22,12 +24,41 @@ internal sealed record ActionServices(
     Func<string, MsiMetadata> ReadMsi,
     Func<IIntuneWinBuilder?> Builder,
     Func<bool> SandboxAvailable,
-    Func<SandboxApp, IProgress<string>, CancellationToken, Task<SandboxOutcome>> Test)
+    Func<SandboxApp, IProgress<string>, CancellationToken, Task<SandboxOutcome>> Test,
+    ITenantRepository Tenants,
+    Func<ApprovalRequest, CancellationToken, Task<ApprovalOutcome>>? AskUser)
 {
     public static ActionServices ForThisPc() => new(new JsonCustomerRepository(), MsiMetadata.Read,
         () => IntuneWinBuilder.FindTool(AppPaths.ToolsFolder, Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "IntunePrepTool"))
             is { } tool ? new IntuneWinBuilder(tool) : null,
-        () => WindowsSandboxPrerequisite.IsAvailable, TestInSandboxAsync);
+        () => WindowsSandboxPrerequisite.IsAvailable, TestInSandboxAsync, new JsonTenantRepository(),
+        // The small server for tests has no windows.
+        System.Reflection.Assembly.GetEntryAssembly()?.GetName().Name == "IntunePrepTool" && Environment.ProcessPath is { } exe
+            ? (request, ct) => AskUserAsync(exe, request, ct) : null);
+
+    /// <summary>
+    /// Opens the upload window in a process of its own, so it does not end with the AI client. The answer comes back in a file.
+    /// Nothing in the request can press the button.
+    /// </summary>
+    private static async Task<ApprovalOutcome> AskUserAsync(string exe, ApprovalRequest request, CancellationToken ct)
+    {
+        var folder = Directory.CreateTempSubdirectory("IntunePrepTool-upload-").FullName;
+        var file = Path.Combine(folder, "request.json");
+        await File.WriteAllTextAsync(file, JsonSerializer.Serialize(request), ct).ConfigureAwait(false);
+        using var window = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(exe)
+        {
+            UseShellExecute = true, ArgumentList = { ApprovalRequest.Option, file }
+        }) ?? throw new IOException("The upload window did not start.");
+        await window.WaitForExitAsync(ct).ConfigureAwait(false); // cancelled: the window stays, the user decides there
+        try
+        {
+            return JsonSerializer.Deserialize<ApprovalOutcome>(await File.ReadAllTextAsync(Path.Combine(folder, ApprovalRequest.ResultFile), ct).ConfigureAwait(false))!;
+        }
+        finally
+        {
+            try { Directory.Delete(folder, true); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        }
+    }
 
     private static async Task<SandboxOutcome> TestInSandboxAsync(SandboxApp app, IProgress<string> output, CancellationToken ct)
     {
@@ -359,7 +390,7 @@ internal sealed class PackageActions(PackageInspector packages, ActionServices p
             {
                 job.Stage = $"testing {chosen.Key} in Windows Sandbox";
                 var entry = project.FindApp(chosen.Target)!;
-                var folder = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(entry.LastIntuneWin!)!, ".."));
+                var folder = BuildTest.FolderOf(entry.LastIntuneWin!);
                 var log = Path.Combine(folder, "test-log.txt");
                 var started = DateTime.UtcNow;
                 SandboxOutcome outcome;
@@ -374,19 +405,124 @@ internal sealed class PackageActions(PackageInspector packages, ActionServices p
                 if (outcome.Restart) result["restart"] = true;
                 if (!outcome.Result.Success) result["log"] = Relative(log);
                 // The upload can check later that exactly this build passed.
-                await File.WriteAllTextAsync(Path.Combine(folder, "test-result.json"), new JsonObject
-                {
-                    ["schema"] = 1, ["build"] = entry.LastBuildFingerprint, ["passed"] = outcome.Result.Success, ["testedUtc"] = started,
-                    ["steps"] = result["steps"]!.DeepClone(), ["restart"] = outcome.Restart
-                }.ToJsonString(PackageProjectSerializer.Options), CancellationToken.None).ConfigureAwait(false);
+                await BuildTest.SaveAsync(entry.LastIntuneWin!, entry.LastBuildFingerprint, outcome.Result.Success, started, result["steps"]!.DeepClone(), outcome.Restart).ConfigureAwait(false);
                 results.Add(result);
                 if (!outcome.Result.Success) break;
             }
             return new JsonObject
             {
                 ["state"] = "done", ["passed"] = passed, ["version"] = project.Version, ["tests"] = results,
-                ["next"] = passed ? "The build is ready for the upload in IntunePrepTool." : "Fix the package and build it again before an upload. The log can contain output of the installer."
+                ["next"] = passed ? "The build is ready for an upload." : "Fix the package and build it again before an upload. The log can contain output of the installer."
             };
+        };
+    }
+
+    // ---- Upload -----------------------------------------------------------------------------------------------------
+
+    /// <summary>One app of the upload. Blocker is set when it cannot be uploaded now.</summary>
+    private sealed record Planned(Win32AppDefinition App, string? ExistingId, long Bytes, string Test, string? Blocker, string? Fix);
+
+    private sealed record UploadPlan(PackageProject Project, string Digest, Tenant Tenant, bool Update, IReadOnlyList<Planned> Apps);
+
+    private UploadPlan Prepare(string path, string? tenantName, string? app, bool update)
+    {
+        var (project, digest) = Load(path);
+        if (string.IsNullOrWhiteSpace(tenantName))
+            tenantName = (project.CustomerName is { } customer ? pc.Customers.Find(customer)?.DefaultTenantName : null) ??
+                throw new ActionException("Choose the tenant.", "Ask the user for the tenant name.", "tenant");
+        var tenant = pc.Tenants.Find(tenantName.Trim()) ??
+            throw new ActionException("Unknown tenant.", "Use the exact name from Settings, Tenants in IntunePrepTool.", "tenant");
+        return new(project, digest, tenant, update, [.. Choose(project, app).Select(chosen =>
+        {
+            var entry = project.FindApp(chosen.Target)!;
+            var existing = entry.IntuneAppIds.GetValueOrDefault(tenant.Name);
+            var build = BuildState(project, chosen);
+            var test = build != "current" ? "none" : BuildTest.Find(entry.LastIntuneWin, entry.LastBuildFingerprint) is { } result ? result.Passed ? "passed" : "failed" : "none";
+            var (blocker, fix) = (build, test) switch
+            {
+                ("none", _) => ("There is no build.", "Run ipt_build and ipt_test."),
+                ("outdated", _) => ("The package changed after the last build.", "Run ipt_build and ipt_test."),
+                (_, "failed") => ("The test of this build failed.", "Fix the package, then run ipt_build and ipt_test."),
+                (_, "none") => ("This build was not tested.", "Run ipt_test."),
+                _ when entry.IsUploaded(tenant.Name) => ("This build is in the tenant already.", "Nothing to upload."),
+                _ when update && existing is null => ("This package did not upload an earlier version to this tenant.", "Leave out update, or use IntunePrepTool."),
+                _ => ((string?)null, (string?)null)
+            };
+            return new Planned(chosen, existing, build == "none" || !File.Exists(entry.LastIntuneWin) ? 0 : new FileInfo(entry.LastIntuneWin!).Length, test, blocker, fix);
+        })]);
+    }
+
+    /// <summary>What an upload would do, from the package alone. No sign-in, nothing is sent.</summary>
+    public JsonObject PlanUpload(string path, string? tenant, string? app, bool update)
+    {
+        var plan = Prepare(path, tenant, app, update);
+        var ready = plan.Apps.All(a => a.Blocker is null);
+        var notes = new JsonArray();
+        if (update) notes.Add("The new content goes to everyone who has the app assigned. Name, texts, logo, assignments and supersedence stay.");
+        else
+        {
+            notes.Add("New apps start without assignments. The user can add them in the upload window.");
+            if (plan.Apps.Any(a => a.ExistingId is not null)) notes.Add("An earlier version is in this tenant. The window suggests to supersede it; use update to replace its content instead.");
+        }
+        return new JsonObject
+        {
+            ["schema"] = 1, ["ready"] = ready, ["tenant"] = plan.Tenant.Name, ["name"] = plan.Project.Name, ["version"] = plan.Project.Version,
+            ["apps"] = new JsonArray([.. plan.Apps.Take(12).Select(a =>
+            {
+                var data = new JsonObject
+                {
+                    ["app"] = a.App.Key, ["operation"] = update ? "update" : "new", ["bytes"] = a.Bytes, ["test"] = a.Test
+                };
+                if (a.ExistingId is not null) data["existingId"] = a.ExistingId;
+                if (a.Blocker is not null) (data["blocked"], data["fix"]) = (a.Blocker, a.Fix);
+                return (JsonNode)data;
+            })]),
+            ["notes"] = notes,
+            ["next"] = ready ? "Show this to the user. ipt_publish opens the upload window; the user approves there." : "Solve what is blocked first."
+        };
+    }
+
+    /// <summary>Asks the user to approve the upload in IntunePrepTool and waits for the outcome.</summary>
+    public Func<JobList.Job, Task<JsonObject>> Publish(string path, string? tenant, string? app, bool update)
+    {
+        var plan = Prepare(path, tenant, app, update);
+        if (plan.Apps.FirstOrDefault(a => a.Blocker is not null) is { } blocked)
+            throw new ActionException($"{blocked.App.Key}: {blocked.Blocker}", blocked.Fix);
+        if (pc.AskUser is not { } ask) throw new ActionException("This server cannot open the upload window.", "Connect the client again under Settings, AI skills in IntunePrepTool.");
+        var request = new ApprovalRequest(plan.Project.FilePath!, plan.Digest, plan.Tenant.Name, [.. plan.Apps.Select(a => a.App.Key)], update);
+        return async job =>
+        {
+            job.Stage = "waiting for the user in the upload window of IntunePrepTool";
+            ApprovalOutcome outcome;
+            try { outcome = await ask(request, job.Stop.Token).ConfigureAwait(false); }
+            catch (OperationCanceledException)
+            {
+                return new JsonObject { ["state"] = "cancelled", ["next"] = "The upload window can still be open. Only the user decides there; do not ask again without checking." };
+            }
+            catch (Exception ex) when (ex is IOException or JsonException or Win32Exception)
+            {
+                return new JsonObject { ["state"] = "failed", ["error"] = "The outcome of the upload window is unknown.", ["next"] = "Ask the user, or check the app in Intune before you try again." };
+            }
+            var result = new JsonObject
+            {
+                ["state"] = "done", ["outcome"] = outcome.State, ["tenant"] = plan.Tenant.Name, ["version"] = plan.Project.Version,
+                ["apps"] = new JsonArray([.. (outcome.Apps ?? []).Select(a =>
+                {
+                    var data = new JsonObject { ["app"] = a.Key, ["id"] = a.Id, ["operation"] = a.Updated ? "update" : "new" };
+                    if (a.Relationships is { } relationships) data["relationshipsConfirmed"] = relationships;
+                    if (a.Assignments is { } assignments) data["assignmentsConfirmed"] = assignments;
+                    return (JsonNode)data;
+                })])
+            };
+            result["next"] = outcome.State switch
+            {
+                ApprovalOutcome.Uploaded => "Done.",
+                ApprovalOutcome.Incomplete => "Tell the user what is missing. The details are in the upload window and in Intune.",
+                ApprovalOutcome.Changed => "The package changed. Run ipt_plan_upload again.",
+                ApprovalOutcome.AlreadyOpen => "The user already has an upload window for this package. Wait for the user.",
+                _ => "The user did not upload it. Ask before you try again."
+            };
+            return result;
         };
     }
 

@@ -38,6 +38,12 @@ internal static class Program
             Theme.Apply(services.Settings.ThemeName);
             ToolStripManager.Renderer = Theme.CreateMenuRenderer();
 
+            if (args is [Core.Upload.ApprovalRequest.Option, var request])
+            {
+                RequestedUpload.Run(services, request);
+                return;
+            }
+
             Application.Run(new MainForm(services));
         }
         catch (Exception ex)

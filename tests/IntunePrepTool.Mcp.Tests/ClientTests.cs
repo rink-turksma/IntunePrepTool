@@ -67,7 +67,7 @@ public sealed class ClientTests : IDisposable
         if (allowed)
         {
             // The same client with "Create, build and test": a new version, with files on disk as the result.
-            manager.Install(client, manager.Inspect(client).ServerPath!, packages, true, allowChanges: true);
+            manager.Install(client, manager.Inspect(client).ServerPath!, packages, true, access: AiAccess.Build);
             using var second = new ScriptedModel("ipt_update", new JsonObject { ["path"] = "demo.iptpkg", ["version"] = "2.0" });
             for (var session = 0; session < 3 && second.ToolResult is null; session++)
                 output = await RunAsync(client, home, packages, second.Url, allowed, "ipt_update");

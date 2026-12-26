@@ -242,13 +242,13 @@ public sealed class AiProfileTests : IDisposable
             File.WriteAllText(server, "");
             var manager = new AiProfileManager(home);
             manager.Install(client, server, home, includeSkill: false);
-            Assert.False(manager.Inspect(client).AllowChanges);
-            manager.Install(client, server, home, includeSkill: false, allowChanges: true);
+            Assert.Equal(AiAccess.Read, manager.Inspect(client).Access);
+            manager.Install(client, server, home, includeSkill: false, AiAccess.Upload);
             var status = manager.Inspect(client);
-            Assert.Equal((AiFileStatus.Managed, true, home), (status.Server, status.AllowChanges, status.PackageRoot));
-            Assert.All(Enum.GetValues<AiClient>().Where(c => c != client), c => Assert.False(manager.Inspect(c).AllowChanges));
+            Assert.Equal((AiFileStatus.Managed, AiAccess.Upload, home), (status.Server, status.Access, status.PackageRoot));
+            Assert.All(Enum.GetValues<AiClient>().Where(c => c != client), c => Assert.Equal(AiAccess.Read, manager.Inspect(c).Access));
             manager.Install(client, server, home, includeSkill: false);
-            Assert.False(manager.Inspect(client).AllowChanges);
+            Assert.Equal(AiAccess.Read, manager.Inspect(client).Access);
         }
         finally { Directory.Delete(home, true); }
     }

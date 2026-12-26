@@ -13,7 +13,7 @@ internal sealed class AiClientCard : StackCard
     internal readonly ModernButton Test = new("Test server", ButtonVariant.Secondary, Icons.Check);
     internal readonly ModernButton Remove = new("Remove", ButtonVariant.Subtle, Icons.Delete);
     internal readonly ModernCheckBox Skill = new("Include skill");
-    internal readonly ModernCheckBox Changes = new("Create, build and test");
+    internal readonly ModernComboBox Access = new() { Width = S(250), AccessibleName = "What this client may do" };
     private readonly Pill _server = new("Checking…");
     private readonly Pill _skill = new("Skill");
     private readonly Label _location = Ui.Caption("");
@@ -44,8 +44,10 @@ internal sealed class AiClientCard : StackCard
         Add(_path.With(l => l.Margin = new Padding(0, 0, 0, S(10))));
         var actions = Ui.Row();
         actions.WrapContents = true;
-        actions.Controls.AddRange([Folder, Skill, Changes, Connect, Test, Remove]);
-        _tip.SetToolTip(Changes, "Lets this client make new packages and versions in the folder, build them and test them in Windows Sandbox. Without it, the client can only read.");
+        actions.Controls.AddRange([Folder, Access.With(a => a.Margin = new Padding(0, S(4), S(12), 0)), Skill, Connect, Test, Remove]);
+        Access.Items.AddRange(["Read only", "Create, build and test", "Also ask for uploads"]);
+        Access.SelectedIndex = 0;
+        _tip.SetToolTip(Access, "Create, build and test: new packages and versions in the folder, tests in Windows Sandbox. Also ask for uploads: IntunePrepTool opens its upload window and you decide there.");
         Add(actions);
         Add(_feedback.With(l => { l.Margin = new Padding(0, S(7), 0, 0); l.Visible = false; }));
     }
@@ -63,7 +65,7 @@ internal sealed class AiClientCard : StackCard
         _server.Set("Unavailable", Theme.Warning, Theme.WarningSubtle);
         _skill.Visible = false;
         _path.Visible = false;
-        Connect.Enabled = Folder.Enabled = Test.Enabled = Skill.Enabled = Changes.Enabled = false;
+        Connect.Enabled = Folder.Enabled = Test.Enabled = Skill.Enabled = Access.Enabled = false;
         Remove.Visible = false;
         Message(message, Theme.Warning);
     }
@@ -100,7 +102,7 @@ internal sealed class AiClientCard : StackCard
         var label = status.Server switch
         {
             AiFileStatus.Managed when moved => "Update path",
-            AiFileStatus.Managed => status.AllowChanges ? "Read, build and test" : "Read-only",
+            AiFileStatus.Managed => status.Access switch { AiAccess.Upload => "Build and upload requests", AiAccess.Build => "Read, build and test", _ => "Read-only" },
             AiFileStatus.External => "External registration",
             AiFileStatus.Modified => "Registration edited",
             AiFileStatus.Missing => "Registration missing",
@@ -132,8 +134,8 @@ internal sealed class AiClientCard : StackCard
         }
         if (!preserve || ownSkill)
             Skill.Checked = !ownSkill && (status.Server == AiFileStatus.Absent || status.SkillRequested);
-        if (!preserve) Changes.Checked = status.AllowChanges;
-        Changes.Enabled = available && !Blocked;
+        if (!preserve) Access.SelectedIndex = (int)status.Access;
+        Access.Enabled = available && !Blocked;
         _path.Visible = !Blocked;
         Connect.Text = status.Server == AiFileStatus.Absent ? "Connect" : "Update";
         Folder.Enabled = Connect.Enabled = available && !Blocked;
