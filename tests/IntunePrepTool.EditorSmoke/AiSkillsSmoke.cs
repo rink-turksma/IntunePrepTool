@@ -55,6 +55,8 @@ internal static partial class Program
                     $"Unexpected horizontal scrolling at {width}, viewport {stack.ClientSize}, content {stack.Controls[0].Size}");
                 foreach (var card in Descendants(view).OfType<AiClientCard>())
                 {
+                    var row = card.Skill.Parent!.Controls.Cast<Control>().Where(c => c.Visible).ToArray();
+                    Check(!row.Any(a => row.Any(b => a != b && a.Bounds.IntersectsWith(b.Bounds))), $"Controls overlap at {width}.");
                     foreach (string item in card.Access.Items)
                         Check(TextRenderer.MeasureText(item, card.Access.Font).Width < card.Access.Width - 30, $"No room for '{item}' in {card.Access.Width}");
                     foreach (var control in Descendants(card).Where(c => c.Visible && c is ModernButton or ModernCheckBox or ModernComboBox or Pill))
