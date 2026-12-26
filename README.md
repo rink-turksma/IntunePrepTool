@@ -19,35 +19,39 @@ dotnet run --project tests\IntunePrepTool.EditorSmoke
 
 On first start IntunePrepTool opens **Prerequisites**: one click installs everything that is required.
 
-## Local MCP server (development build)
+## Use IntunePrepTool from an AI client
 
-The source tree includes a local Model Context Protocol server built with the [MCP C# SDK](https://github.com/modelcontextprotocol/csharp-sdk). It uses standard input and output. It runs without opening the desktop app or signing in to Intune.
+Claude Code, OpenAI Codex and GitHub Copilot CLI can work with your packages through a local [Model Context Protocol](https://modelcontextprotocol.io) server. The server is part of `IntunePrepTool.exe` (option `--mcp`): the client starts it in the background, it opens no window and listens on no port. What it answers is sent to the model of your client.
 
-Build and verify it with the .NET 10 SDK from the repository root.
+### Settings → AI skills
 
-```powershell
-dotnet build src\IntunePrepTool.Mcp -c Release
-dotnet test tests\IntunePrepTool.Mcp.Tests -c Release
-```
+1. Open **Settings → AI skills**. Choose a client and a dedicated folder with saved packages on a local drive. Each client can have its own folder.
+2. **Include skill** adds short instructions for the AI. **Create, build and test** lets this client also make packages, build them and test them in Windows Sandbox. Without it, the client can only read.
+3. **Connect** adds an entry named `intunepreptool` to your settings of that client. Use **Update** after a change or after moving the program. **Remove** disconnects the client.
+4. **Test server** starts the server and checks its answer. It opens no package and does not start the AI client.
+5. Restart the client and use **Copy prompt**. Codex starts a conversation after one second: if the tools are missing the first time, start a new conversation. Claude Code first asks whether you trust the folder.
 
-For manual development tests use the absolute path to `src\IntunePrepTool.Mcp\bin\Release\net10.0\IntunePrepTool.Mcp.exe` as the client's stdio command. The process waits for MCP messages. With no arguments or an invalid package folder, only `ipt_info` is available. It takes no arguments and returns the version, mode and available tools.
+An example with **Create, build and test**: *Update Demo with Demo-2.msi and test it in Windows Sandbox.*
 
-To enable `ipt_inspect`, pass `--package-root` and an existing absolute folder as **two separate arguments**, e.g. `["--package-root", "C:\\Demo Packages"]`. Choose a dedicated folder on a local fixed drive. A client can request any known relative package path within that folder and its subfolders, e.g. `{"path":"Examples/Demo.iptpkg"}`. Drive roots, network shares, parent traversal, junctions and symbolic links are rejected on Windows.
+| Tool | What it does | Needs permission |
+|---|---|---|
+| `ipt_info` | Version and available tools | |
+| `ipt_inspect` | Summary of a package: name, version, customer, apps, action types and what is missing | |
+| `ipt_validate` | Whether it can be built, with a fix per issue, and whether the last build is current | |
+| `ipt_create_msi` | New package from an MSI, with the defaults of the wizard | yes |
+| `ipt_update` | New version next to the old one, optionally with a new MSI. The original does not change | yes |
+| `ipt_build` | Scripts and .intunewin | yes |
+| `ipt_test` | Detection, install, detection, uninstall, detection in a new Windows Sandbox | yes |
+| `ipt_status` | Progress or result of a build or test, or cancel it | yes |
 
-Inspection returns package name, saved version, customer label, app keys (context, architecture and instance), ordered action types and short issue codes. For example, `System-x64.1.Msi.productCode` refers to action 1. Keep sensitive data out of the three shared labels. Scripts, arguments, registry values, notes and source paths are excluded. The server reads only the saved package and does not check source availability or tenant state.
+- Paths are relative to the chosen folder. Links, other drives and parent folders are refused. An MSI can also be in the Downloads folder of the customer.
+- Files outside those folders never go into a build that a client starts. Use **Create package directory** in the editor for such a package.
+- Answers hold names, versions, relative paths and short messages. Scripts, arguments, registry values, notes and output of installers stay on your PC. The full output of a test is in `test-log.txt` next to the build.
+- Existing packages and versions are never overwritten. Nothing is installed on your PC itself and nothing is uploaded to Intune.
+- Codex, Claude Code and Copilot CLI ask you before a tool that changes something, unless you turn that off in the client.
+- Limits: 8 MiB per package file, 64 apps and 1,024 actions. A summary shows up to 12 apps, 16 actions per app and 16 issues, and says when it is shortened.
 
-Inspection accepts up to 8 MiB, 64 apps and 1,024 actions. The summary shows up to 12 apps, 16 actions per app and 16 issues. Labels are shortened after 96 characters. Check `truncated` before relying on completeness. Full build validation is a separate step.
-
-### Settings → AI skills (development)
-
-Build the desktop project with `dotnet build src\IntunePrepTool.App -c Release` on Windows. The local build places the server in the `Mcp` subfolder beside the app. Keep the folder together. Packaging the server in the MSI and portable distribution is still pending.
-
-1. Open **Settings → AI skills** below Templates. Choose a client and a dedicated local folder containing saved packages. Each client can have its own folder.
-2. Select **Include skill** if you want short instructions for the AI. **Connect** writes a user-level MCP entry named `intunepreptool`. It opens the folder picker if needed. Use **Update** to save changes or repair a registration after moving the app. **Remove** disconnects that client.
-3. **Test server** starts the local server with the selected folder and checks `ipt_info` and the availability of `ipt_inspect` within 12 seconds. It does not open a package, sign in, or start the AI client.
-4. Restart the client and use **Copy prompt**. Replace `Demo.iptpkg` with a relative package path. A successful response inside the client confirms that it has access. Codex starts a conversation after one second: if the tools are missing the first time, start a new conversation. Claude Code first asks whether you trust the folder.
-
-CLI detection checks local executable paths and reads version metadata when available. It can miss desktop installations. The page supports default user profiles. It blocks changes for non-default [Claude Code](https://code.claude.com/docs/en/env-vars), [Codex](https://developers.openai.com/codex/config-advanced/) or [Copilot CLI](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-command-reference) configuration directories selected through `CLAUDE_CONFIG_DIR`, `CODEX_HOME` or `COPILOT_HOME`. Use **Refresh** to reload saved settings.
+CLI detection checks local executable paths and can miss desktop installations. Only the default user profile of a client is supported.
 
 | Client | Configuration relative to the user profile | Optional skill |
 |---|---|---|
@@ -58,8 +62,6 @@ CLI detection checks local executable paths and reads version metadata when avai
 Codex and Copilot CLI can both discover the shared skill, even if only one requested it. Their MCP server settings remain independent. The last removal retains any edited skill. Existing third-party registrations and manually edited server entries block replacement. Local ownership records in `.IntunePrepTool/2.0/ai-registrations.json` contain hashes and installation flags. The manager keeps rollback data in memory during each change.
 
 Run `dotnet test tests/IntunePrepTool.Core.Tests --filter FullyQualifiedName~AiProfileTests` for lifecycle tests. The MCP tests also start the server using the saved command and arguments from each generated profile. The **AI clients** workflow starts the real Claude Code, Codex and Copilot CLI on Windows with a temporary profile and a scripted model, without an account. To run it yourself, install the three npm packages in a folder and set `IPT_AI_CLIENTS` to that folder before `dotnet test tests\IntunePrepTool.Mcp.Tests`. VS Code integration is still pending.
-
-**Planned MCP workflow** starts with creating an MSI package or updating an existing package, then building and testing it automatically in Windows Sandbox. The test will check detection before installation, after installation and after removal. The tested build can then be proposed for a new Intune upload or an update to an existing app, subject to approval. The current server exposes only `ipt_info` and `ipt_inspect`.
 
 Run the Windows UI check with isolated profiles after building the desktop project.
 
@@ -109,7 +111,7 @@ src/IntunePrepTool.Core        No UI. Domain model and rules (testable).
   Building/                    MSI and PowerShell generation, editable sources and local test runner
   Sandbox/                     Windows Sandbox: session, agent script, test steps, capture and checked results
 
-src/IntunePrepTool.Mcp         Local stdio server with read-only ipt_info
+src/IntunePrepTool.Mcp         Local MCP server; compiled into IntunePrepTool.exe
 tests/IntunePrepTool.Mcp.Tests MCP client and protocol tests
 
 src/IntunePrepTool.App         Windows Forms UI

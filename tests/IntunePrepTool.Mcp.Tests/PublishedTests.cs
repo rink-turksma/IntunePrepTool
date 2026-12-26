@@ -51,5 +51,20 @@ public sealed class PublishedTests : IDisposable
         Assert.Contains("same ProductCode", update.GetProperty("notes")[0].GetString());
         var check = await Call("ipt_validate", false, ("path", update.GetProperty("path").GetString()));
         Assert.All(check.GetProperty("issues").EnumerateArray(), i => Assert.Contains(i.GetProperty("field").GetString(), new[] { "customer", "contentPrepTool", "windowsSandbox" })); // nothing about the package itself
+
+        var next = update.GetProperty("path").GetString();
+        if (check.GetProperty("ready").GetBoolean())
+        {
+            var build = await Call("ipt_build", false, ("path", next));
+            while (build.GetProperty("state").GetString() == "running") build = await Call("ipt_status", false, ("job", build.GetProperty("job").GetInt32()));
+            Assert.Equal("done", build.GetProperty("state").GetString());
+            var file = build.GetProperty("builds")[0].GetProperty("file").GetString()!;
+            Assert.Equal("install.ps1", Core.Upload.IntuneWinFile.Read(Path.Combine(_work.FullName, file)).SetupFile);
+            Assert.Equal("current", (await Call("ipt_validate", false, ("path", next))).GetProperty("builds")[0].GetProperty("state").GetString());
+        }
+        else await Call("ipt_build", true, ("path", next));
+        // A build server has no Windows Sandbox: nothing may run on the machine itself.
+        if (!Core.Prerequisites.WindowsSandboxPrerequisite.IsAvailable)
+            Assert.Contains("Nothing was tested", (await Call("ipt_test", true, ("path", next))).GetProperty("error").GetString());
     }
 }

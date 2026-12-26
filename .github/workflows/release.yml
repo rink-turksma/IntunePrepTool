@@ -41,8 +41,19 @@ jobs:
           if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne "v$version") { throw "Tag $env:GITHUB_REF_NAME does not match version $version." }
           "channel=$channel" >> $env:GITHUB_OUTPUT
 
+      - name: Win32 Content Prep Tool for the packaging test
+        shell: pwsh
+        run: |
+          $tools = New-Item -ItemType Directory -Force "$env:LOCALAPPDATA\IntunePrepTool\Tools"
+          $file = Join-Path $tools.FullName 'IntuneWinAppUtil.exe'
+          Invoke-WebRequest 'https://raw.githubusercontent.com/microsoft/Microsoft-Win32-Content-Prep-Tool/v1.8.6/IntuneWinAppUtil.exe' -OutFile $file
+          $signature = Get-AuthenticodeSignature $file
+          if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notlike '*O=Microsoft Corporation*') { throw "Unexpected signature: $($signature.Status)" }
+
       - name: Check and build
         shell: pwsh
+        env:
+          IPT_RENDER_DIR: ${{ runner.temp }}\screens
         run: ./build/release.ps1 -Channel ${{ steps.info.outputs.channel }}
 
       - name: Install, start and uninstall
@@ -55,6 +66,12 @@ jobs:
         with:
           name: install-logs
           path: ~/AppData/Local/Temp/IntunePrepTool-install-*
+          if-no-files-found: ignore
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: screens
+          path: ${{ runner.temp }}\screens
           if-no-files-found: ignore
 
       - uses: actions/upload-artifact@v7
