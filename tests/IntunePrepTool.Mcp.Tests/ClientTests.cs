@@ -93,6 +93,7 @@ public sealed class ClientTests : IDisposable
                 package = "@openai/codex";
                 arguments = ["exec", "--skip-git-repo-check", "-c", "model_provider=stub", "-c", "model=stub", "-c", "model_providers.stub.name=stub",
                     "-c", $"model_providers.stub.base_url={url}/v1", "-c", "model_providers.stub.wire_api=responses", prompt];
+                environment["RUST_LOG"] = "warn,codex_mcp=debug,codex_rmcp_client=debug,rmcp=info";
                 break;
             default:
                 package = "@github/copilot";
@@ -129,6 +130,6 @@ public sealed class ClientTests : IDisposable
         try { await process.WaitForExitAsync(limit.Token); }
         catch (OperationCanceledException) { process.Kill(entireProcessTree: true); return "The client did not stop within 120 seconds."; }
         var text = await output + await errors;
-        return $"Exit code {process.ExitCode}. {text[..Math.Min(text.Length, 3000)]}";
+        return $"Exit code {process.ExitCode}. {text[..Math.Min(text.Length, 12000)]}";
     }
 }
