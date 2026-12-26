@@ -5,6 +5,6 @@
     <UseWindowsForms>true</UseWindowsForms>
   </PropertyGroup>
   <ItemGroup>
-    <ProjectReference Include="../../src/IntunePrepTool.App/IntunePrepTool.App.csproj" />
+    <ProjectReference Include="../../src/IntunePrepTool.App/IntunePrepTool.App.csproj" Aliases="desktop" />
   </ItemGroup>
 </Project>

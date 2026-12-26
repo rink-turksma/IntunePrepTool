@@ -85,7 +85,11 @@ public sealed class SandboxTests : IDisposable
             var command = Path.Combine(commands, name + ".cmd");
             if (File.Exists(command))
             {
-                var (log, file, text) = answer(await File.ReadAllTextAsync(command, CancellationToken.None));
+                // Windows can expose the new name before File.Move releases its rename handle.
+                // The host closes the temporary file before publishing the command.
+                using var reader = new StreamReader(new FileStream(command, FileMode.Open, FileAccess.Read,
+                    FileShare.Read | FileShare.Delete));
+                var (log, file, text) = answer(await reader.ReadToEndAsync(CancellationToken.None));
                 await File.WriteAllTextAsync(Path.Combine(results, name + ".log"), log, CancellationToken.None);
                 await File.WriteAllTextAsync(Path.Combine(results, name + file), text, CancellationToken.None);
                 next++;

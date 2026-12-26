@@ -1,0 +1,33 @@
+# Starts the real AI clients on Windows with the local MCP server, a temporary profile and a scripted model.
+# No account, key or tokens needed. Raise the versions here to test a newer client.
+name: AI clients
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [v2]
+    paths: ['src/IntunePrepTool.Mcp/**', 'src/IntunePrepTool.Core/Ai/**', 'tests/IntunePrepTool.Mcp.Tests/**', '.github/workflows/ai-clients.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  clients:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+      - name: Install the clients in a separate folder
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory "$env:RUNNER_TEMP\ai clients" | Set-Location
+          npm init -y | Out-Null
+          npm install --no-fund --no-audit '@anthropic-ai/claude-code@2.1.358' '@openai/codex@0.180.0' '@github/copilot@1.0.129'
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          "IPT_AI_CLIENTS=$PWD" >> $env:GITHUB_ENV
+      - name: Test
+        shell: pwsh
+        run: dotnet test tests/IntunePrepTool.Mcp.Tests -c Release --logger "console;verbosity=normal"

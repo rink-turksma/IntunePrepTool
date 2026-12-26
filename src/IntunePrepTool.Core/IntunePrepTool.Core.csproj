@@ -12,10 +12,12 @@
   <ItemGroup>
     <EmbeddedResource Include="Documentation\DefaultTemplate.docx" LogicalName="IntunePrepTool.DefaultTemplate.docx" />
     <EmbeddedResource Include="Sandbox\agent.ps1" LogicalName="IntunePrepTool.Core.Sandbox.agent.ps1" />
+    <EmbeddedResource Include="Ai\intunepreptool\SKILL.md" LogicalName="IntunePrepTool.Ai.Skill" />
   </ItemGroup>
 
   <ItemGroup>
     <PackageReference Include="Microsoft.Identity.Client" Version="4.94.0" />
+    <PackageReference Include="Tomlyn" Version="2.10.1" />
   </ItemGroup>
 
 </Project>

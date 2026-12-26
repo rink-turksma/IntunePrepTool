@@ -1,0 +1,203 @@
+using IntunePrepTool.App.Shell;
+using IntunePrepTool.App.UI;
+using IntunePrepTool.Core.Ai;
+
+namespace IntunePrepTool.App.Views;
+
+internal sealed class AiSkillsView : AppView
+{
+    private readonly AiProfileManager _manager;
+    private readonly string _appDirectory;
+    private readonly Func<AiClient, AiClientLocation> _locate;
+    private readonly Func<string?, string?> _choose;
+    private readonly List<AiClientCard> _cards = [];
+    private readonly CancellationTokenSource _stop = new();
+    private ModernButton? _refresh;
+    private readonly Label _note = Ui.Secondary("");
+    private readonly ScrollStack _list = new();
+    private bool _busy;
+
+    public override string Title => "AI skills";
+    public override string Subtitle => "Connect a local AI client to IntunePrepTool. Each client gets its own package folder.";
+    public override string NavKey => "ai-skills";
+    public override IEnumerable<Control> CreateHeaderActions()
+    {
+        _refresh = new ModernButton("Refresh", ButtonVariant.Secondary, Icons.Refresh) { Enabled = !_busy };
+        _refresh.Click += async (_, _) => await ReloadAsync();
+        return [_refresh];
+    }
+
+    public AiSkillsView() : this(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), AppContext.BaseDirectory) { }
+
+    internal AiSkillsView(string home, string appDirectory, Func<AiClient, AiClientLocation>? locate = null,
+        Func<string?, string?>? choose = null)
+    {
+        _manager = new AiProfileManager(home);
+        _appDirectory = appDirectory;
+        _locate = locate ?? (client => AiClientLocation.Find(client, home));
+        _choose = choose ?? ChooseFolder;
+        Controls.Add(_list);
+
+        var intro = _list.Add(new StackCard { Padding = new Padding(S(18), S(12), S(18), S(12)) });
+        var mode = Ui.Row(S(5));
+        mode.Controls.Add(new Pill("Simple mode", Icons.Check));
+        mode.Controls.Add(Ui.Text("Read-only access", Theme.BodyStrong).With(l => l.Margin = new Padding(S(4), S(3), 0, 0)));
+        intro.Add(mode, false);
+        intro.Add(Ui.Secondary("Clients can request summaries of .iptpkg files in the chosen folder and its subfolders. " +
+            "Summaries include customer and package names. Scripts, arguments and registry values stay private."));
+        intro.Add(_note);
+        foreach (var client in Enum.GetValues<AiClient>())
+        {
+            var card = _list.Add(new AiClientCard(client));
+            _cards.Add(card);
+            card.Folder.Click += (_, _) => Pick(card);
+            card.Connect.Click += async (_, _) => await ApplyAsync(card, false);
+            card.Remove.Click += async (_, _) => await ApplyAsync(card, true);
+            card.Test.Click += async (_, _) => await ProbeAsync(card);
+        }
+
+        var help = _list.Add(new StackCard { Padding = new Padding(S(18), S(12), S(18), S(12)) });
+        help.Add(Ui.Section("Verify access in your client"));
+        help.Add(Ui.Secondary("Restart the client after connecting. Replace Demo.iptpkg with a relative path to a saved package. " +
+            "If the CLI is missing, install the client or check its PATH. Connect writes to its default user profile."));
+        const string prompt = "Use IntunePrepTool to summarize Demo.iptpkg and list missing settings.";
+        help.Add(Ui.Text(prompt, Theme.Mono, Theme.Text));
+        var copy = new ModernButton("Copy prompt", ButtonVariant.Secondary, Icons.Copy);
+        copy.Click += (_, _) =>
+        {
+            try { Clipboard.SetText(prompt); copy.Text = "Copied"; }
+            catch (System.Runtime.InteropServices.ExternalException) { copy.Text = "Clipboard busy · Retry"; }
+        };
+        help.Add(copy, false);
+        _list.Enabled = false;
+    }
+
+    public override async void OnActivated() => await ReloadAsync();
+
+    private string? ChooseFolder(string? current)
+    {
+        using var picker = new FolderBrowserDialog
+        {
+            Description = "Allow read-only package summaries in this folder and its subfolders",
+            UseDescriptionForTitle = true,
+            InitialDirectory = current ?? ""
+        };
+        return picker.ShowDialog(FindForm()) == DialogResult.OK ? picker.SelectedPath : null;
+    }
+
+    private bool Pick(AiClientCard card)
+    {
+        if (_choose(card.Root) is not { } path) return false;
+        card.SelectFolder(path);
+        return true;
+    }
+
+    private void Busy(bool busy)
+    {
+        _busy = busy;
+        if (_refresh is { IsDisposed: false }) _refresh.Enabled = !busy;
+        _list.Enabled = !busy;
+    }
+
+    private async Task ReloadAsync()
+    {
+        if (_busy) return;
+        Busy(true);
+        try { await ReadProfilesAsync(); }
+        finally { if (!IsDisposed) Busy(false); }
+    }
+
+    private async Task ReadProfilesAsync(AiClientCard? changed = null)
+    {
+        var available = await Task.Run(() => AiServerProbe.Available(_appDirectory));
+        if (IsDisposed) return;
+        _note.Text = available
+            ? "Codex and Copilot CLI share one optional skill. Their MCP connections are separate."
+            : "Local server missing. Use a build with Mcp\\IntunePrepTool.Mcp.exe beside the app.";
+        _note.ForeColor = available ? Theme.TextSecondary : Theme.Warning;
+        foreach (var card in _cards)
+        {
+            try
+            {
+                var (location, status) = await Task.Run(() =>
+                {
+                    var location = _locate(card.Client);
+                    return (location, location.Override is null ? _manager.Inspect(card.Client) : null);
+                });
+                if (IsDisposed) return;
+                card.ShowProfile(location, status, available, changed is not null && card != changed, AiServerProbe.Executable(_appDirectory));
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                if (IsDisposed) return;
+                card.Block("Cannot read this profile. Check file permissions and configuration syntax, then refresh.");
+            }
+        }
+    }
+
+    private async Task ApplyAsync(AiClientCard card, bool remove)
+    {
+        if (_busy || (!remove && card.Root is null && !Pick(card))) return;
+        Busy(true);
+        var root = card.Root;
+        var skill = card.Skill.Checked;
+        try
+        {
+            await Task.Run(() =>
+            {
+                if (remove) _manager.Remove(card.Client);
+                else
+                {
+                    if (!AiServerProbe.Available(_appDirectory)) throw new FileNotFoundException();
+                    _manager.Install(card.Client, AiServerProbe.Executable(_appDirectory), root!, skill);
+                }
+            });
+            if (IsDisposed) return;
+            await ReadProfilesAsync(card);
+            if (!IsDisposed && !card.Blocked)
+                card.Message(remove ? "Registration removed. Restart the client to apply the change."
+                    : "Registration saved. Restart the client and try the example prompt to verify access.", Theme.Success);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            if (IsDisposed) return;
+            card.Message(ex switch
+            {
+                ArgumentException => "Select an existing folder on a local drive. Drive roots and links are not supported.",
+                InvalidOperationException => "Registration or skill conflict. Refresh, or connect without installing the skill.",
+                AggregateException => "Could not restore every change. Check the client settings before retrying.",
+                _ => "Could not save this profile. Check permissions, close the client and refresh."
+            }, Theme.Danger);
+        }
+        finally { if (!IsDisposed) Busy(false); }
+    }
+
+    private async Task ProbeAsync(AiClientCard card)
+    {
+        if (_busy || card.Root is not { } root) return;
+        Busy(true);
+        card.Message("Contacting the local server…", Theme.TextSecondary);
+        try
+        {
+            var token = _stop.Token;
+            var version = await Task.Run(() => AiServerProbe.CheckAsync(_appDirectory, root, token), token);
+            if (!IsDisposed) card.Message($"Local server {version} responded. Verify client access with the example prompt below.", Theme.Success);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            if (!IsDisposed) card.Message(ex is OperationCanceledException
+                ? "Server did not respond within 12 seconds." : "Server test failed. Check the local server files and package folder.", Theme.Danger);
+        }
+        finally { if (!IsDisposed) Busy(false); }
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing && !IsDisposed)
+        {
+            _stop.Cancel();
+            _stop.Dispose();
+        }
+        base.Dispose(disposing);
+    }
+}

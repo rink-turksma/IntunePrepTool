@@ -50,6 +50,7 @@ internal enum AppCommandId
     Tenants,
     Prerequisites,
     Templates,
+    AiSkills,
     Appearance,
 
     // Help

@@ -23,6 +23,22 @@
 
   <ItemGroup>
     <ProjectReference Include="..\IntunePrepTool.Core\IntunePrepTool.Core.csproj" />
+    <InternalsVisibleTo Include="IntunePrepTool.EditorSmoke" />
+    <ProjectReference Include="..\IntunePrepTool.Mcp\IntunePrepTool.Mcp.csproj"
+                      ReferenceOutputAssembly="false" Private="false" OutputItemType="McpBuild"
+                      Condition="'$(RuntimeIdentifier)' == ''" />
   </ItemGroup>
+
+  <!-- Local builds can exercise the same sidecar layout without changing the release payload. -->
+  <Target Name="StageDevelopmentMcp" AfterTargets="Build" Condition="'@(McpBuild)' != ''">
+    <PropertyGroup>
+      <McpDirectory>%(McpBuild.RootDir)%(McpBuild.Directory)</McpDirectory>
+    </PropertyGroup>
+    <ItemGroup>
+      <McpRuntime Include="$(McpDirectory)IntunePrepTool.Mcp.exe" Condition="'$(OS)' == 'Windows_NT'" />
+      <McpRuntime Include="$(McpDirectory)*.dll;$(McpDirectory)IntunePrepTool.Mcp.*.json" />
+    </ItemGroup>
+    <Copy SourceFiles="@(McpRuntime)" DestinationFolder="$(TargetDir)Mcp" SkipUnchangedFiles="true" />
+  </Target>
 
 </Project>

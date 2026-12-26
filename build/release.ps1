@@ -108,6 +108,7 @@ Invoke-Checked 'Build' { dotnet build IntunePrepTool.slnx --no-restore -m:1 -war
 
 Step 'Tests'
 Invoke-Checked 'Tests' { dotnet test tests\IntunePrepTool.Core.Tests --no-build @common }
+Invoke-Checked 'MCP tests' { dotnet test tests\IntunePrepTool.Mcp.Tests --no-build @common }
 
 Step 'Screen checks (EditorSmoke)'
 if ($SkipEditorSmoke) { $notes.Add('EditorSmoke was skipped.'); Write-Warning $notes[$notes.Count - 1] }

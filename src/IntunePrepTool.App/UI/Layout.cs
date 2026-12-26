@@ -31,6 +31,7 @@ internal sealed class ScrollStack : Panel
     /// <summary>Sizes the content first: the scroll bars follow from it, and otherwise lag one pass behind.</summary>
     protected override void OnLayout(LayoutEventArgs levent)
     {
+        var width = ClientSize.Width;
         if (!_relayout && _content is not null)
         {
             _relayout = true;
@@ -38,6 +39,18 @@ internal sealed class ScrollStack : Panel
             finally { _relayout = false; }
         }
         base.OnLayout(levent);
+        // AutoScroll can add a vertical bar during the base pass. Fit the cards to the
+        // resulting viewport now, before a stale width creates a horizontal scrollbar.
+        if (!_relayout && _content is not null && ClientSize.Width != width)
+        {
+            _relayout = true;
+            try
+            {
+                Relayout();
+                base.OnLayout(levent);
+            }
+            finally { _relayout = false; }
+        }
     }
 
     public T Add<T>(T control) where T : Control
