@@ -12,6 +12,9 @@ internal static partial class Program
         var server = Path.Combine(appDirectory, "IntunePrepTool.exe");
         if (!AiServerProbe.Available(server)) throw new FileNotFoundException("Build the desktop app with its MCP server first.");
         var temp = Directory.CreateTempSubdirectory("ipt AI test ");
+        // As in the running app: DoEvents would take the context of the UI thread away after every round.
+        WindowsFormsSynchronizationContext.AutoInstall = false;
+        SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());
         try
         {
             var profile = temp.CreateSubdirectory("temporary profile").FullName;
@@ -177,6 +180,11 @@ internal static partial class Program
                 "Missing server must block connection.");
             Console.WriteLine("AI settings passed: 4 temporary profiles, 4 real MCP probes, another tool with a real local server, update, reload, removal, custom and external profile, missing server, 2 widths.");
         }
-        finally { temp.Delete(true); }
+        finally
+        {
+            WindowsFormsSynchronizationContext.AutoInstall = true;
+            SynchronizationContext.SetSynchronizationContext(null);
+            temp.Delete(true);
+        }
     }
 }
