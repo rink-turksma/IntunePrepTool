@@ -7,6 +7,7 @@ namespace IntunePrepTool.App.Views;
 internal sealed class AiSkillsView : AppView
 {
     private readonly AiProfileManager _manager;
+    private readonly string _home;
     private readonly string _server;
     private readonly Func<AiClient, AiClientLocation> _locate;
     private readonly Func<string?, string?> _choose;
@@ -34,6 +35,7 @@ internal sealed class AiSkillsView : AppView
     internal AiSkillsView(string home, string server, Func<AiClient, AiClientLocation>? locate = null,
         Func<string?, string?>? choose = null)
     {
+        _home = home;
         _manager = new AiProfileManager(home);
         _server = server;
         _locate = locate ?? (client => AiClientLocation.Find(client, home));
@@ -190,7 +192,8 @@ internal sealed class AiSkillsView : AppView
             await ReadProfilesAsync(card);
             if (!IsDisposed && !card.Blocked)
                 card.Message(remove ? "Registration removed. Restart the client to apply the change."
-                    : card.Client == AiClient.ClaudeDesktop ? "Registration saved. Quit Claude with its icon near the clock (closing the window is not enough) and start it again. Then use Save skill."
+                    : card.Client == AiClient.ClaudeDesktop ? "Registration saved. Quit Claude with its icon near the clock (closing the window is not enough) and start it again. Then use Save skill." +
+                        Environment.NewLine + "Saved in " + AiProfileManager.ClaudeAppFolder(_home)
                     : "Registration saved. Restart the client and try the example prompt to verify access.", Theme.Success);
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)

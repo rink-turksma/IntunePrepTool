@@ -66,7 +66,7 @@ CLI detection checks local executable paths and can miss desktop installations. 
 
 | Client | Configuration relative to the user profile | Optional skill |
 |---|---|---|
-| [Claude app](https://support.claude.com/en/articles/10949351) | `claude_desktop_config.json` in the data folder that the app used last: `AppData/Local/Claude-Data`, `AppData/Local/Packages/Claude_*/LocalCache/Roaming/Claude` or `AppData/Roaming/Claude` | From your account, see above |
+| [Claude app](https://support.claude.com/en/articles/10949351) | `claude_desktop_config.json` in `AppData/Local/Claude-Data/claude_*`. Older versions of the app: `AppData/Local/Packages/Claude_*/LocalCache/Roaming/Claude` or `AppData/Roaming/Claude` | From your account, see above |
 | [Claude Code](https://code.claude.com/docs/en/mcp) | `.claude.json` | [`.claude/skills/intunepreptool/SKILL.md`](https://code.claude.com/docs/en/skills) |
 | [OpenAI Codex](https://developers.openai.com/codex/mcp/) | `.codex/config.toml` | [`.agents/skills/intunepreptool/SKILL.md`](https://developers.openai.com/codex/skills/) |
 | [GitHub Copilot](https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/add-mcp-servers) | `.copilot/mcp-config.json` | [`.agents/skills/intunepreptool/SKILL.md`](https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/add-skills) |

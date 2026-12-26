@@ -81,7 +81,7 @@ internal static partial class Program
             Check(cards.Values.All(c => c.Skill.Enabled), "Optional skill cannot be changed.");
             Check(!Directory.EnumerateFileSystemEntries(profile).Any(), "Viewing settings wrote to disk.");
             Layout(960, 820, "initial");
-            var desktopApp = Directory.CreateDirectory(Path.Combine(profile, "AppData", "Local", "Claude-Data")).FullName;
+            var desktopApp = Directory.CreateDirectory(Path.Combine(profile, "AppData", "Local", "Claude-Data", "claude_pzs8sxrjxfjjc")).FullName;
             Check(Descendants(view).OfType<Label>().Any(l => l.Text == "Use IntunePrepTool to list the packages in its folder."), "Example without a package is missing.");
             File.WriteAllText(Path.Combine(packages, "Real 1.0.iptpkg"), "{}");
             foreach (var (client, card) in cards)

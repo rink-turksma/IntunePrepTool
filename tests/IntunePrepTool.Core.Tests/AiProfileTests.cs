@@ -228,7 +228,7 @@ public sealed class AiProfileTests : IDisposable
     }
 
     [Fact]
-    public void Claude_app_uses_the_folder_that_was_used_last_and_keeps_its_settings()
+    public void Claude_app_uses_its_package_folder_and_keeps_its_settings()
     {
         Assert.Null(AiProfileManager.ClaudeAppFolder(_home.FullName));
         Assert.Throws<DirectoryNotFoundException>(() => Manager.Install(AiClient.ClaudeDesktop, Exe(), Packages, true));
@@ -239,7 +239,9 @@ public sealed class AiProfileTests : IDisposable
         File.SetLastWriteTimeUtc(store, DateTime.UtcNow.AddDays(-20));
         Assert.Equal(Path.GetDirectoryName(store), AiProfileManager.ClaudeAppFolder(_home.FullName));
         const string settings = """{ "preferences": { "sidebar": true } }""";
-        var config = Seed("AppData/Local/Claude-Data/claude_desktop_config.json", settings);
+        var config = Seed("AppData/Local/Claude-Data/claude_pzs8sxrjxfjjc/claude_desktop_config.json", settings);
+        File.SetLastWriteTimeUtc(config, DateTime.UtcNow.AddDays(-40)); // the older places do not count any more, also when they are newer
+        Seed("AppData/Local/Claude-Data/readme.txt", "x");
         Assert.Equal(Path.GetDirectoryName(config), AiProfileManager.ClaudeAppFolder(_home.FullName));
 
         Manager.Install(AiClient.ClaudeDesktop, Exe(), Packages, true, AiAccess.Build);
@@ -251,6 +253,29 @@ public sealed class AiProfileTests : IDisposable
         Assert.Equal("{}", File.ReadAllText(older).TrimStart('\uFEFF'));
         Manager.Remove(AiClient.ClaudeDesktop);
         Assert.Equal(settings, File.ReadAllText(config).TrimStart('\uFEFF'));
+    }
+
+    [Theory]
+    [InlineData("AppData/Local/Claude-Data")]
+    [InlineData("AppData/Roaming/Claude")]
+    public void Claude_app_registration_in_the_wrong_folder_moves(string wrong)
+    {
+        // As Preview 51 left it: the entry in a folder that the app does not read, and the registration in our own list.
+        const string settings = """{"theme":"dark"}""";
+        Seed("AppData/Roaming/Claude/claude_desktop_config.json", settings);
+        Manager.Install(AiClient.ClaudeDesktop, Exe(), Packages, false, AiAccess.Upload);
+        var registered = File.ReadAllText(PathOf("AppData/Roaming/Claude/claude_desktop_config.json"));
+        var misplaced = Seed(wrong + "/claude_desktop_config.json", registered.TrimStart('\uFEFF'));
+        if (wrong != "AppData/Roaming/Claude") File.Delete(PathOf("AppData/Roaming/Claude/claude_desktop_config.json"));
+        var config = Seed("AppData/Local/Claude-Data/claude_pzs8sxrjxfjjc/claude_desktop_config.json", """{"mcpServers":{}}""");
+
+        Assert.Equal(AiFileStatus.Missing, Manager.Inspect(AiClient.ClaudeDesktop).Server);
+        Manager.Install(AiClient.ClaudeDesktop, Exe(), Packages, false, AiAccess.Upload);
+        Assert.Equal((AiFileStatus.Managed, AiAccess.Upload), (Manager.Inspect(AiClient.ClaudeDesktop).Server, Manager.Inspect(AiClient.ClaudeDesktop).Access));
+        Assert.Contains("intunepreptool", File.ReadAllText(config));
+        Assert.Equal(settings, File.ReadAllText(misplaced).TrimStart('\uFEFF'));
+        Manager.Remove(AiClient.ClaudeDesktop);
+        Assert.Equal("""{"mcpServers":{}}""", File.ReadAllText(config).TrimStart('\uFEFF'));
     }
 
     [Fact]

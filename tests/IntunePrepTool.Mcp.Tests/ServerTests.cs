@@ -159,7 +159,7 @@ public sealed partial class ServerTests : IDisposable
     private void ApplyTestRegistration(ProcessStartInfo start, AiClient client)
     {
         var home = _work.CreateSubdirectory("temporary profile").FullName;
-        if (client == AiClient.ClaudeDesktop) Directory.CreateDirectory(Path.Combine(home, "AppData", "Local", "Claude-Data"));
+        if (client == AiClient.ClaudeDesktop) Directory.CreateDirectory(Path.Combine(home, "AppData", "Local", "Claude-Data", "claude_pzs8sxrjxfjjc"));
         var manager = new AiProfileManager(home);
         manager.Install(client, ServerPath, _work.FullName, true);
         if (client == AiClient.Codex)
@@ -177,7 +177,7 @@ public sealed partial class ServerTests : IDisposable
             var file = client switch
             {
                 AiClient.ClaudeCode => ".claude.json",
-                AiClient.ClaudeDesktop => "AppData/Local/Claude-Data/claude_desktop_config.json",
+                AiClient.ClaudeDesktop => "AppData/Local/Claude-Data/claude_pzs8sxrjxfjjc/claude_desktop_config.json",
                 _ => ".copilot/mcp-config.json"
             };
             var config = JsonElement.Parse(File.ReadAllText(Path.Combine(home, file)));

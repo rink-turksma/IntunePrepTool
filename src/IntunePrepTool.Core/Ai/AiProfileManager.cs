@@ -37,25 +37,61 @@ public sealed class AiProfileManager
         AiClient.ClaudeCode => Path.Combine(_home, ".claude.json"),
         AiClient.Codex => Path.Combine(_home, ".codex", "config.toml"),
         AiClient.CopilotCli => Path.Combine(_home, ".copilot", "mcp-config.json"),
-        AiClient.ClaudeDesktop => Path.Combine(ClaudeAppFolder(_home) ?? Path.Combine(_home, "AppData", "Local", "Claude-Data"), "claude_desktop_config.json"),
+        AiClient.ClaudeDesktop => Path.Combine(ClaudeAppFolder(_home) ?? Path.Combine(_home, "AppData", "Roaming", "Claude"), ClaudeAppConfig),
         _ => throw new ArgumentOutOfRangeException(nameof(client))
     };
 
+    private const string ClaudeAppConfig = "claude_desktop_config.json";
+
     /// <summary>
-    /// The data folder of the Claude app. It depends on how the app was installed, and an older installation leaves its
-    /// folder behind, so take the one that was used last. Null when the app is not installed.
+    /// The data folder of the Claude app. Current versions use a folder with the name of the app package below Claude-Data and
+    /// no longer read the older places, which can still exist. Null when the app is not installed.
     /// </summary>
     public static string? ClaudeAppFolder(string home)
     {
-        var local = Path.Combine(home, "AppData", "Local");
-        var packages = new DirectoryInfo(Path.Combine(local, "Packages"));
-        var skipLinks = new EnumerationOptions { IgnoreInaccessible = true, AttributesToSkip = FileAttributes.ReparsePoint };
-        var folders = new List<string> { Path.Combine(local, "Claude-Data"), Path.Combine(home, "AppData", "Roaming", "Claude") };
-        if (packages.Exists)
-            folders.AddRange(packages.EnumerateDirectories("Claude_*", skipLinks).Select(p => Path.Combine(p.FullName, "LocalCache", "Roaming", "Claude")));
-        return folders.Select(f => new DirectoryInfo(f)).Where(d => d.Exists)
-            .Select(d => (d.FullName, Used: d.EnumerateFileSystemInfos("*", skipLinks).Select(f => f.LastWriteTimeUtc).DefaultIfEmpty().Max()))
+        var (current, older) = ClaudeAppFolders(home);
+        return LastUsed(current) ?? LastUsed(older);
+
+        static string? LastUsed(IEnumerable<string> folders) => folders.Select(f => new DirectoryInfo(f)).Where(d => d.Exists)
+            .Select(d => (d.FullName, Used: d.EnumerateFileSystemInfos("*", SkipLinks).Select(f => f.LastWriteTimeUtc).DefaultIfEmpty().Max()))
             .OrderByDescending(d => d.Used).FirstOrDefault().FullName;
+    }
+
+    private static readonly EnumerationOptions SkipLinks = new() { IgnoreInaccessible = true, AttributesToSkip = FileAttributes.ReparsePoint, MatchCasing = MatchCasing.CaseInsensitive };
+
+    private static (IReadOnlyList<string> Current, IReadOnlyList<string> Older) ClaudeAppFolders(string home)
+    {
+        var local = Path.Combine(home, "AppData", "Local");
+        // For example claude_pzs8sxrjxfjjc or anthropicpbc.claude_fnn82j28hfe8t.
+        return (Below("Claude-Data"), [.. Below("Packages").Select(p => Path.Combine(p, "LocalCache", "Roaming", "Claude")), Path.Combine(home, "AppData", "Roaming", "Claude")]);
+
+        IReadOnlyList<string> Below(string folder)
+        {
+            var parent = new DirectoryInfo(Path.Combine(local, folder));
+            return parent.Exists ? [.. parent.EnumerateDirectories("*claude_*", SkipLinks).Select(d => d.FullName)] : [];
+        }
+    }
+
+    /// <summary>Preview 51 could register the server in a folder that the Claude app does not read. Takes only that entry away.</summary>
+    private bool RemoveMisplaced(ProfileChanges files, Registration registration)
+    {
+        var (current, older) = ClaudeAppFolders(_home);
+        var moved = false;
+        foreach (var folder in current.Concat(older).Append(Path.Combine(_home, "AppData", "Local", "Claude-Data")))
+        {
+            var path = Path.Combine(folder, ClaudeAppConfig);
+            if (path == Config(AiClient.ClaudeDesktop)) continue;
+            try
+            {
+                var text = files.Read(path);
+                if (McpConfiguration.Read(AiClient.ClaudeDesktop, text) is not { } entry || Hash(entry) != registration.ServerHash) continue;
+                var updated = McpConfiguration.Edit(AiClient.ClaudeDesktop, text, null, registration.CreatedContainer);
+                files.Set(path, registration.CreatedFile && updated == "{}" ? null : updated);
+                moved = true;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException) { } // not ours to repair
+        }
+        return moved;
     }
 
     /// <summary>The Claude app takes skills from the account of the user, not from a folder on this PC.</summary>
@@ -170,6 +206,7 @@ public sealed class AiProfileManager
         var path = Config(client);
         var text = files.Read(path);
         var previous = state.Clients.GetValueOrDefault(client);
+        if (client == AiClient.ClaudeDesktop && previous is not null && RemoveMisplaced(files, previous) && status.Server == AiFileStatus.Missing) previous = null;
         var createdFile = previous?.CreatedFile ?? (text is null);
         var createdContainer = previous?.CreatedContainer ?? McpConfiguration.NeedsContainer(client, text);
         var editServer = entry is null
