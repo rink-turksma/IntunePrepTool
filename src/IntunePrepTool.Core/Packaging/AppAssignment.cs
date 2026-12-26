@@ -54,6 +54,53 @@ public sealed class AppAssignment
     public AssignmentFilterMode FilterMode { get; set; } = AssignmentFilterMode.Include;
     public AssignmentNotifications Notifications { get; set; } = AssignmentNotifications.ShowAll;
 
+    /// <summary>Download in the foreground (delivery optimization priority). Default: background.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Foreground { get; set; }
+
+    /// <summary>The two times below are clock times of the device instead of UTC.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool DeviceTime { get; set; }
+
+    /// <summary>Not available or downloaded before this time.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public DateTime? AvailableFrom { get; set; }
+
+    /// <summary>Installed or uninstalled at this time at the latest.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public DateTime? Deadline { get; set; }
+
+    /// <summary>Minutes before a needed restart is forced. Null: no grace period.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? RestartGrace { get; set; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? RestartCountdown { get; set; }
+
+    /// <summary>Null: the user cannot snooze the message.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? RestartSnooze { get; set; }
+
+    public const int MaxRestartGrace = 14 * 24 * 60;
+
+    /// <summary>Takes away what Intune does not offer for this intent: a deadline for Available, a start for Uninstall.</summary>
+    public void FitIntent()
+    {
+        if (Exclude) (Foreground, DeviceTime, AvailableFrom, Deadline, RestartGrace, RestartCountdown, RestartSnooze) = (false, false, null, null, null, null, null);
+        if (Intent == AssignmentIntent.Available) Deadline = null;
+        if (Intent == AssignmentIntent.Uninstall) AvailableFrom = null;
+        if (AvailableFrom is null && Deadline is null) DeviceTime = false;
+    }
+
+    private IEnumerable<string> Extras()
+    {
+        var zone = DeviceTime ? "device time" : "UTC";
+        if (AvailableFrom is { } start) yield return $"from {start:yyyy-MM-dd HH:mm} {zone}";
+        if (Deadline is { } end) yield return $"deadline {end:yyyy-MM-dd HH:mm} {zone}";
+        if (RestartGrace is { } grace) yield return $"restart within {grace} min";
+        if (Foreground) yield return "foreground download";
+    }
+
     /// <summary>The assignment as Intune returned it. Not saved in the package.</summary>
     [JsonIgnore]
     public JsonObject? Source { get; set; }
@@ -82,6 +129,12 @@ public sealed class AppAssignment
         if (AsInIntune) yield break;
         if (IsGroup && string.IsNullOrWhiteSpace(GroupId)) yield return "Choose an Entra group.";
         if (Exclude && !IsGroup) yield return "Only groups can be excluded.";
+        if (Deadline is not null && Intent == AssignmentIntent.Available) yield return "An available app has no deadline.";
+        if (AvailableFrom is not null && Intent == AssignmentIntent.Uninstall) yield return "An uninstall has only a deadline.";
+        if (AvailableFrom >= Deadline) yield return "The deadline must be later than the start.";
+        if (RestartGrace is < 1 or > MaxRestartGrace) yield return $"The restart grace period is 1 to {MaxRestartGrace} minutes (two weeks).";
+        if (RestartGrace is not null && (RestartCountdown is null or < 1 || RestartCountdown > RestartGrace)) yield return "The countdown must be 1 minute or more and fit in the restart grace period.";
+        if (RestartSnooze is < 1 || RestartSnooze > RestartGrace) yield return "The snooze time must be 1 minute or more and fit in the restart grace period.";
         if (FilterId is not null && !CanUseFilter) yield return "A device filter can only be used with an included device group or all devices.";
     }
 
@@ -97,7 +150,8 @@ public sealed class AppAssignment
 
     public string Description =>
         $"{(Exclude ? "Exclude" : AsInIntune ? IntuneIntent : Intent.ToString())} · {TargetText}" +
-        (FilterId is null ? string.Empty : $" · filter {(FilterMode == AssignmentFilterMode.Include ? "include" : "exclude")}: {FilterName ?? FilterId}");
+        (FilterId is null ? string.Empty : $" · filter {(FilterMode == AssignmentFilterMode.Include ? "include" : "exclude")}: {FilterName ?? FilterId}") +
+        string.Concat(Extras().Select(e => " · " + e));
 
     private string IntuneIntent => Source!["intent"]?.ToString() is { Length: > 0 } text ? char.ToUpperInvariant(text[0]) + text[1..] : Intent.ToString();
 

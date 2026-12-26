@@ -104,6 +104,7 @@ public static class AssignmentProposal
             {
                 if (before == (item.Intent, item.FilterId, item.FilterMode)) continue; // Intune has it already
                 item.Edited = true;
+                item.FitIntent();
                 if (grouped) item.Target = change.Target;
             }
             if (item.Validate().FirstOrDefault() is { } invalid)

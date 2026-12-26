@@ -186,9 +186,16 @@ public static class PackageSources
     }
 
     /// <summary>Default editable source folder of an app: &lt;project&gt;.sources\&lt;System|User[ x64|x86]&gt;\source.</summary>
-    public static string DefaultFolder(PackageProject project, AppTarget target) =>
-        Path.Combine(Path.GetDirectoryName(Path.GetFullPath(project.FilePath!))!,
-            Path.GetFileNameWithoutExtension(project.FilePath) + ".sources", project.SourceFolderName(target), "source");
+    public static string DefaultFolder(PackageProject project, AppTarget target)
+    {
+        var parent = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(project.FilePath!))!, Path.GetFileNameWithoutExtension(project.FilePath) + ".sources");
+        // An app that was changed to another variant keeps its folder. A new app of the old variant gets its own.
+        for (var number = 1; ; number++)
+        {
+            var folder = Path.Combine(parent, project.SourceFolderName(target) + (number == 1 ? "" : $" ({number})"), "source");
+            if (!project.Apps.Any(a => a.Target != target && a.SourceFolder is { } used && SameFile(used, folder))) return folder;
+        }
+    }
 
     private static bool SameFile(string a, string b) =>
         string.Equals(Path.GetFullPath(a), Path.GetFullPath(b), StringComparison.OrdinalIgnoreCase);

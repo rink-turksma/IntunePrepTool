@@ -209,7 +209,7 @@ internal sealed class Win32AppEditor : EditorBase
                 variant.SelectedIndex = choices.IndexOf(target);
             }
         };
-        AddSection(Field("Variant", variant, "System or User, 32-bit or 64-bit. The components move along. The editable source folder must be created again."));
+        AddSection(Field("Variant", variant, "System or User, 32-bit or 64-bit. The components and the source folder move along. Build and test again afterwards: an EXE is then detected with a marker until you test its installation again."));
 
         var restart = new ModernComboBox { Width = S(360), AccessibleName = "Device restart behavior" };
         var behaviors = Enum.GetValues<RestartBehavior>();

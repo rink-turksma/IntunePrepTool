@@ -113,7 +113,7 @@ public sealed class ExistingAppTests : IDisposable
         using var http = new HttpClient(fake);
         var directory = new IntuneDirectory(http, "token");
         var loaded = await directory.ReadAssignmentsAsync("old-1", [new AssignmentFilter("f1", "Win11", null)], CancellationToken.None);
-        Assert.Equal("Required · Group: SG-Win-Devices · filter include: Win11", loaded[0].Description);
+        Assert.Equal("Required · Group: SG-Win-Devices · filter include: Win11 · deadline 2027-01-04 18:00 device time · foreground download", loaded[0].Description);
         Assert.True(loaded[1].IsUnknownTarget);
         Assert.Equal("Available · All users · filter exclude: Win11", loaded[2].Description);
         Assert.All(fake.Requests, r => Assert.Equal(HttpMethod.Get, r.Method));

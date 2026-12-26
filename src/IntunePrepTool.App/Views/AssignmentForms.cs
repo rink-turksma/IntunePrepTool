@@ -161,6 +161,7 @@ internal sealed class AssignmentEditForm : DialogForm
     private readonly ModernComboBox _filterMode = new() { Width = S(220) };
     private readonly Label _filterInfo = Ui.Caption(string.Empty, S(700));
     private readonly ModernComboBox _notifications = new() { Width = S(380) };
+    private readonly ModernButton _more = new("Schedule, restart, download…", ButtonVariant.Secondary);
     private readonly TextBox _search;
     private readonly ModernButton _find = new("Search groups", ButtonVariant.Secondary, Icons.Search);
     private readonly ListBox _list = new()
@@ -249,7 +250,10 @@ internal sealed class AssignmentEditForm : DialogForm
         if (filterProblem is not null) _filterInfo.ForeColor = Theme.Danger;
 
         // 2: notifications
-        layout.Controls.Add(Ui.Field("End user notifications", _notifications, null, S(380)), 0, 2);
+        var notify = Ui.Row();
+        notify.Controls.Add(_notifications);
+        notify.Controls.Add(_more.With(b => b.Margin = new Padding(S(10), 0, 0, S(4))));
+        layout.Controls.Add(Ui.Field("End user notifications", notify, null, S(720)), 0, 2);
 
         // 3: section title, 4: search
         layout.Controls.Add(Ui.Section("Target").With(l => l.Margin = new Padding(0, S(6), 0, S(4))), 0, 3);
@@ -303,6 +307,16 @@ internal sealed class AssignmentEditForm : DialogForm
         _filter.SelectedIndexChanged += (_, _) => UpdateState();
         _intent.SelectedIndexChanged += (_, _) => UpdateState();
         _filterMode.SelectedIndexChanged += (_, _) => UpdateState();
+        _more.Click += (_, _) =>
+        {
+            var draft = Result.Clone();
+            draft.Intent = (AssignmentIntent)Math.Max(0, _intent.SelectedIndex);
+            draft.Exclude = false;
+            draft.FitIntent();
+            using var more = new AssignmentSettingsForm(draft);
+            if (more.ShowDialog(this) == DialogResult.OK) Result = more.Result;
+            UpdateState();
+        };
         _find.Click += async (_, _) => await SearchAsync();
         _search.KeyDown += async (_, e) =>
         {
@@ -344,6 +358,7 @@ internal sealed class AssignmentEditForm : DialogForm
         var all = Selected?.IsAll == true;
         // "All devices/users" cannot be excluded.
         _exclude.Enabled = !all;
+        _more.Enabled = !_exclude.Checked;
         if (all && _exclude.Checked) _include.Checked = true;
         _filterRow.Visible = devices || _userFilter;
         var canFilter = _filterRow.Visible && !_exclude.Checked && _filterCount > 0;
@@ -406,8 +421,11 @@ internal sealed class AssignmentEditForm : DialogForm
             Notifications = (AssignmentNotifications)Math.Max(0, _notifications.SelectedIndex),
             FilterMode = (AssignmentFilterMode)Math.Max(0, _filterMode.SelectedIndex),
             Source = Result.Source,
-            Edited = Result.Source is not null
+            Edited = Result.Source is not null,
+            Foreground = Result.Foreground, DeviceTime = Result.DeviceTime, AvailableFrom = Result.AvailableFrom, Deadline = Result.Deadline,
+            RestartGrace = Result.RestartGrace, RestartCountdown = Result.RestartCountdown, RestartSnooze = Result.RestartSnooze
         };
+        result.FitIntent();
         if (_filter.SelectedItem is AssignmentFilter filter && result.CanUseFilter)
         {
             result.FilterId = filter.Id;

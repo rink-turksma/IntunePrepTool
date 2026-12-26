@@ -18,17 +18,11 @@ public static class ComponentCopy
         // Scripts and detection use these IDs for their markers and receipts: they must be unique.
         copy.Id = Guid.NewGuid();
         copy.Target = target;
+        if (!sameApp) Fit(copy, original.Context, target);
         switch (copy)
         {
             case FileFolderComponent files:
                 foreach (var item in files.Items) item.Id = Guid.NewGuid();
-                break;
-            case ExeComponent exe when !sameApp:
-                // Found by a test in the other app's registry view.
-                exe.DetectionKey = exe.DetectionView = null;
-                break;
-            case MsixComponent { Metadata: { } metadata } msix when original.Context != target.Context:
-                msix.MinimumVersion = metadata.SuggestedMinimum(target.Context);
                 break;
             case PowerShellScriptComponent script when target.Architecture == PackageArchitecture.X86:
                 script.Force64BitPowerShell = sameApp && script.Force64BitPowerShell;
@@ -39,6 +33,21 @@ public static class ComponentCopy
                 break;
         }
         return copy;
+    }
+
+    /// <summary>Settings that only fit the app or context where the component was before.</summary>
+    internal static void Fit(PackageComponent component, InstallContext from, AppTarget to)
+    {
+        switch (component)
+        {
+            case ExeComponent exe:
+                // Found by a test in the other app's registry view.
+                exe.DetectionKey = exe.DetectionView = null;
+                break;
+            case MsixComponent { Metadata: { } metadata } msix when from != to.Context:
+                msix.MinimumVersion = metadata.SuggestedMinimum(to.Context);
+                break;
+        }
     }
 
     /// <summary>Files in the source folder of the original app that a copy in another app needs as well.</summary>

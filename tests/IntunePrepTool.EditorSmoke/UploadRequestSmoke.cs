@@ -212,6 +212,20 @@ internal static partial class Program
                 Check(!form.SaveButton.Enabled, "A change that cannot be made as asked must not be saved.");
                 Draw(form, "assignments-problem");
             }, user, new AssignmentChange(false, AssignmentTargetKind.DeviceGroup, false, "No such group", AssignmentIntent.Required));
+            // Schedule, restart and download of one assignment: OK without a change keeps everything.
+            var full = new AppAssignment
+            {
+                Target = AssignmentTargetKind.AllDevices, DeviceTime = true, AvailableFrom = new(2027, 1, 4, 8, 30, 0), Deadline = new(2027, 1, 11, 17, 0, 0), RestartGrace = 1440, RestartCountdown = 15, RestartSnooze = 240, Foreground = true
+            };
+            foreach (var (value, name) in new[] { (full, "assignment-settings"), (new AppAssignment { Intent = AssignmentIntent.Available }, "assignment-settings-available") })
+            {
+                using var settings = new AssignmentSettingsForm(value) { Opacity = 0 };
+                settings.Show();
+                Application.DoEvents();
+                Draw(settings, name);
+                Descendants(settings).OfType<ModernButton>().Single(b => b.Text == "OK").PerformClick();
+                Check(settings.DialogResult == DialogResult.OK && settings.Result.Description == value.Description, $"The settings changed: {value.Description} became {settings.Result.Description}");
+            }
             WindowsFormsSynchronizationContext.AutoInstall = true;
             SynchronizationContext.SetSynchronizationContext(null);
             Console.WriteLine("Assignments window passed: only looking, one change, nothing to do, unknown group.");

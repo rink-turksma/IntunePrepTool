@@ -390,12 +390,21 @@ public sealed class PackageProject
         if (unsupported.Count > 0)
             throw new InvalidOperationException($"{string.Join(", ", unsupported.Select(c => c.Title))} cannot be used in {to.Context.DisplayName()} context.");
 
-        foreach (var component in Components.Where(c => c.Target == from)) component.Target = to;
+        foreach (var component in Components.Where(c => c.Target == from))
+        {
+            component.Target = to;
+            ComponentCopy.Fit(component, from.Context, to);
+            if (component is Components.PowerShellScriptComponent script && to.Architecture == PackageArchitecture.X86 && from.Architecture != to.Architecture)
+                script.Force64BitPowerShell = false;
+        }
         foreach (var other in Apps)
             for (var i = 0; i < other.DependsOn.Count; i++)
                 if (string.Equals(other.DependsOn[i], from.Key, StringComparison.OrdinalIgnoreCase)) other.DependsOn[i] = to.Key;
         app.Key = to.Key;
-        app.SourceFolder = null; // the editable source folder belonged to the old variant
+        // The source folder stays, whatever its name is: it can hold files that no component mentions.
+        app.LastIntuneWin = null; // the last build is of the old variant
+        app.LastBuildUtc = null;
+        app.LastBuildFingerprint = null;
         RemoveBackwardDependencies();
         MarkDirty();
     }

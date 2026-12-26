@@ -152,9 +152,11 @@ public sealed class IntuneDirectory(HttpClient http, string accessToken)
         {
             var expected = Key(assignment);
             var index = remaining.FindIndex(row => string.Equals(Key(row), expected, StringComparison.OrdinalIgnoreCase));
+            // What came from Intune unchanged goes back as it was. Only check the settings that this app sent itself.
+            var kept = index >= 0 && (assignment is { Source: not null, Edited: false } || AssignmentSettings.Kept(remaining[index], assignment));
             if (index >= 0) remaining.RemoveAt(index);
-            else ok = false;
-            lines.Add((index >= 0 ? "OK      " : "MISSING ") + assignment.Description);
+            ok &= kept;
+            lines.Add((kept ? "OK      " : index >= 0 ? "SETTINGS DIFFER  " : "MISSING ") + assignment.Description);
         }
         foreach (var extra in remaining)
         {
@@ -197,14 +199,9 @@ public sealed class IntuneDirectory(HttpClient http, string accessToken)
                 Exclude = type.EndsWith("exclusionGroupAssignmentTarget", StringComparison.OrdinalIgnoreCase),
                 FilterId = filter,
                 FilterName = filter is null ? null : filters.FirstOrDefault(f => f.Id == filter)?.DisplayName,
-                FilterMode = target["deviceAndAppManagementAssignmentFilterType"]?.ToString() == "exclude" ? AssignmentFilterMode.Exclude : AssignmentFilterMode.Include,
-                Notifications = row["settings"]?["notifications"]?.ToString() switch
-                {
-                    "showReboot" => AssignmentNotifications.ShowReboot,
-                    "hideAll" => AssignmentNotifications.HideAll,
-                    _ => AssignmentNotifications.ShowAll
-                }
+                FilterMode = target["deviceAndAppManagementAssignmentFilterType"]?.ToString() == "exclude" ? AssignmentFilterMode.Exclude : AssignmentFilterMode.Include
             });
+            AssignmentSettings.Read(row["settings"] as JsonObject, result[^1]);
         }
         return result;
     }
@@ -266,20 +263,7 @@ public sealed class IntuneDirectory(HttpClient http, string accessToken)
             target["deviceAndAppManagementAssignmentFilterId"] = assignment.FilterId;
             target["deviceAndAppManagementAssignmentFilterType"] = assignment.FilterMode == AssignmentFilterMode.Include ? "include" : "exclude";
         }
-        // Settings that this app does not show, such as a deadline, stay as they are in Intune.
-        var settings = assignment.Source?["settings"]?.DeepClone() as JsonObject ?? new JsonObject
-        {
-            ["@odata.type"] = "#microsoft.graph.win32LobAppAssignmentSettings",
-            ["deliveryOptimizationPriority"] = "notConfigured",
-            ["installTimeSettings"] = null,
-            ["restartSettings"] = null
-        };
-        settings["notifications"] = assignment.Notifications switch
-        {
-            AssignmentNotifications.ShowReboot => "showReboot",
-            AssignmentNotifications.HideAll => "hideAll",
-            _ => "showAll"
-        };
+        var settings = AssignmentSettings.Write(assignment.Source?["settings"] as JsonObject, assignment);
         return new JsonObject
         {
             ["@odata.type"] = "#microsoft.graph.mobileAppAssignment",

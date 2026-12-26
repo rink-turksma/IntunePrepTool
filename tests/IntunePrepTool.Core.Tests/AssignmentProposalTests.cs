@@ -39,7 +39,7 @@ public sealed class AssignmentProposalTests
         var lines = AssignmentProposal.Differences(loaded, wanted);
         Assert.Equal(2, lines.Count);
         Assert.Contains(lines, l => l.StartsWith("Add:") && l.Contains("User group: SG-Win-Users"));
-        Assert.Contains(lines, l => l.StartsWith("Change:") && l.Contains("Available") && l.EndsWith("Required · Device group: SG-Win-Devices"));
+        Assert.Contains(lines, l => l.StartsWith("Change:") && l.Contains("Available") && l.EndsWith("Required · Device group: SG-Win-Devices · deadline 2027-01-01 00:00 UTC"));
 
         var result = await _directory.SaveAssignmentsAsync("app", loaded, wanted, null, default);
         Assert.True(result.Success, result.Error);
@@ -64,6 +64,17 @@ public sealed class AssignmentProposalTests
         (_, wanted, var problems) = await Apply(Set(AssignmentTargetKind.DeviceGroup, AssignmentIntent.Required, "SG-Win-Devices", "win11"));
         Assert.Empty(problems);
         Assert.Equal("f1", wanted[1].FilterId);
+    }
+
+    [Fact]
+    public async Task A_deadline_goes_when_the_new_intent_has_none()
+    {
+        InIntune();
+        var (loaded, wanted, problems) = await Apply(Set(AssignmentTargetKind.AllDevices, AssignmentIntent.Available));
+        Assert.Empty(problems);
+        Assert.Null(wanted[0].Deadline);
+        Assert.True((await _directory.SaveAssignmentsAsync("app", loaded, wanted, null, default)).Success);
+        Assert.Null(_intune.Assignments["app"][0]!["settings"]!["installTimeSettings"]);
     }
 
     [Fact]
