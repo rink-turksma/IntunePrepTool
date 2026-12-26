@@ -57,7 +57,7 @@ public sealed class ModernInstallerTests : IDisposable
         var install = File.ReadAllText(app.InstallScript);
         Assert.Contains(kind == ComponentKind.Winget ? "'--scope', 'machine'" : "'--params=/Title:O''Brien /NoDesktop'", install);
         Assert.Contains("2.0", install);
-        Assert.Contains("'list'", File.ReadAllText(app.DetectionScript));
+        Assert.Contains(kind == ComponentKind.Winget ? "'list'" : "'demo-app.nuspec'", File.ReadAllText(app.DetectionScript));
         Assert.Contains("'uninstall'", File.ReadAllText(app.UninstallScript));
         Assert.DoesNotContain("--version", File.ReadAllText(app.UninstallScript));
         await ParseOnly(app);

@@ -41,6 +41,9 @@ public sealed class ActionTests : IAsyncLifetime
     private readonly List<ApprovalRequest> _asked = [];
     private Func<ApprovalRequest, CancellationToken, Task<ApprovalOutcome>> _answer = (request, _) => Task.FromResult(new ApprovalOutcome(ApprovalOutcome.Uploaded, [new(request.Apps[0], "app-1", request.Update, true, null)]));
     private readonly List<(SandboxApp App, bool Uninstall, string Script)> _installed = [];
+    private string? _template;
+    private readonly List<CaptureRequest> _captured = [];
+    private Func<CaptureLink, CancellationToken, Task<CaptureOutcome>> _capture = (_, _) => Task.FromResult(new CaptureOutcome(CaptureOutcome.Stopped));
     private InstallOutcome _install = new(true, "Installed and detected.", []);
     private readonly PackageActions _actions;
     private readonly JsonCustomerRepository _customers;
@@ -64,7 +67,7 @@ public sealed class ActionTests : IAsyncLifetime
             _installed.Add((app, File.Exists(Path.Combine(app.SourceFolder, "uninstall.ps1")), File.ReadAllText(Path.Combine(app.SourceFolder, "install.ps1"))));
             output.Report("installer output with SECRET");
             return _install;
-        }, ReadExe, ReadMsix, tenants, (request, ct) => { _asked.Add(request); return _answer(request, ct); }, (request, ct) => { _assigned.Add(request); return Task.FromResult(_saved); }));
+        }, ReadExe, ReadMsix, tenants, (request, ct) => { _asked.Add(request); return _answer(request, ct); }, (request, ct) => { _assigned.Add(request); return Task.FromResult(_saved); }, () => _template, (request, link, ct) => { _captured.Add(request); return _capture(link, ct); }));
     }
 
     public Task InitializeAsync() => Task.CompletedTask;
@@ -624,6 +627,112 @@ public sealed class ActionTests : IAsyncLifetime
         Assert.False(done.TryGetProperty("changes", out _)); // other group names stay with the user
         _saved = new(AssignmentOutcome.NotSaved);
         Assert.Contains("did not save", (await RunAsync(() => _actions.ChangeAssignments(path, null, null, [all], []), "change_assignments")).GetProperty("next").GetString());
+    }
+
+    [Fact]
+    public void Documentation_uses_the_chosen_template_and_never_replaces_a_document()
+    {
+        var path = Create();
+        string Text(JsonElement answer)
+        {
+            using var zip = ZipFile.OpenRead(Path.Combine(_root, answer.GetProperty("file").GetString()!));
+            using var reader = new StreamReader(zip.GetEntry("word/document.xml")!.Open());
+            return reader.ReadToEnd();
+        }
+        var standard = Ok(() => _actions.Document(path, false));
+        Assert.Equal("standard", standard.GetProperty("template").GetString());
+        Assert.Contains("not every app has a build", standard.GetProperty("next").GetString(), StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("{{", Text(standard));
+
+        _template = Path.Combine(_base, "house style SECRET.docx");
+        using (var zip = ZipFile.Open(_template, ZipArchiveMode.Create))
+        {
+            void Add(string name, string text) { using var writer = new StreamWriter(zip.CreateEntry(name).Open()); writer.Write(text); }
+            Add("[Content_Types].xml", """<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>""");
+            Add("word/document.xml", """<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>House style: {{Package.Name}} {{SECRETFIELD}}</w:t></w:r></w:p></w:body></w:document>""");
+        }
+        var own = Ok(() => _actions.Document(path, false));
+        Assert.Equal("own", own.GetProperty("template").GetString());
+        Assert.NotEqual(standard.GetProperty("file").GetString(), own.GetProperty("file").GetString());
+        Assert.Contains("House style: ", Text(own));
+        Assert.Contains("1 problem", own.GetProperty("notes")[0].GetString());
+        Assert.DoesNotContain("SECRET", own.GetRawText());
+        Assert.Equal("standard", Ok(() => _actions.Document(path, true)).GetProperty("template").GetString());
+
+        // Never quietly another look than the user chose.
+        var before = Directory.GetFiles(_root, "*.docx", SearchOption.AllDirectories).Length;
+        File.WriteAllText(_template, "no Word file");
+        Error(() => _actions.Document(path, false), "standard");
+        File.Delete(_template);
+        Error(() => _actions.Document(path, false), "standard");
+        Assert.Equal(before, Directory.GetFiles(_root, "*.docx", SearchOption.AllDirectories).Length);
+    }
+
+    [Fact]
+    public async Task A_capture_tells_the_client_whose_turn_it_is_and_passes_on_what_the_user_says()
+    {
+        var path = Create();
+        // Longer than the test may take: every answer below has to come at once.
+        await using var jobs = new JobList(TimeSpan.FromSeconds(60));
+        var steps = System.Threading.Channels.Channel.CreateUnbounded<CaptureStep>();
+        _capture = async (link, ct) =>
+        {
+            link.Connect(step => steps.Writer.TryWrite(step));
+            link.Report(new(CaptureState.Install, 0, 1));
+            await Task.Delay(50, ct);
+            link.Report(new(CaptureState.Setup, 0, 2));
+            Assert.Equal(new CaptureStep(CaptureStep.Show, 1), await steps.Reader.ReadAsync(ct));
+            link.Report(new(CaptureState.Compare, 0, 3));
+            link.Report(new(CaptureState.Review, 0, 4));
+            Assert.Equal(new CaptureStep(CaptureStep.Show, 2), await steps.Reader.ReadAsync(ct));
+            link.Report(new(CaptureState.Compare, 0, 5));
+            link.Report(new(CaptureState.Review, 7, 6));
+            Assert.Equal(new CaptureStep(CaptureStep.Add, 3), await steps.Reader.ReadAsync(ct));
+            return new(CaptureOutcome.Added, [new("System-x64", false, 2, 1), new("User-x64", true, 4, 0)]);
+        };
+        async Task<JsonElement> Step(string step)
+        {
+            var (job, send) = _actions.CaptureStepOf(path, step);
+            var (data, failed) = await jobs.StatusAsync(job, false, CancellationToken.None, send).WaitAsync(TimeSpan.FromSeconds(20));
+            Assert.False(failed);
+            return data;
+        }
+        Error(() => { _actions.CaptureStepOf(path, CaptureStep.Show); return []; }, "step");
+        var started = (await jobs.StartAsync("capture", _actions.Capture(path, null), CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(20))).Data;
+        Assert.Equal("running", started.GetProperty("state").GetString());
+        Assert.Contains("end your turn and wait", started.GetProperty("next").GetString());
+        Error(() => { _actions.CaptureStepOf(path, CaptureStep.Add); return []; }, "step"); // nothing proposed yet
+        Assert.True((await jobs.StartAsync("build", _actions.Build(path, null), CancellationToken.None)).Failed); // one Sandbox at a time
+
+        Assert.Contains("no changes", (await Step(CaptureStep.Show)).GetProperty("stage").GetString());
+        Error(() => { _actions.CaptureStepOf(path, CaptureStep.Add); return []; }, "step");
+        Assert.Contains("7 changes", (await Step(CaptureStep.Show)).GetProperty("stage").GetString());
+        var done = await Step(CaptureStep.Add);
+        Assert.Equal(("done", "added"), (done.GetProperty("state").GetString(), done.GetProperty("outcome").GetString()));
+        Assert.True(done.GetProperty("added")[1].GetProperty("newApp").GetBoolean());
+        Assert.Contains("User-x64 app", done.GetProperty("next").GetString());
+        // The user clicked in the Sandbox and says so afterwards: the same result again, and nothing is sent.
+        Assert.Equal("added", (await Step(CaptureStep.Add)).GetProperty("outcome").GetString());
+        Assert.False(steps.Reader.TryRead(out _));
+        Assert.Equal(["System-x64"], Assert.Single(_captured).Apps);
+        Assert.Equal(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(Path.Combine(_root, path)))), _captured[0].Digest);
+    }
+
+    [Fact]
+    public async Task A_capture_is_checked_first_and_reports_how_it_ended()
+    {
+        var path = Create();
+        _sandbox = false;
+        Assert.True(PackageActions.Run(() => { _actions.Capture(path, null); return []; }).Failed);
+        _sandbox = true;
+        foreach (var (outcome, state, text) in new[] { (CaptureOutcome.Stopped, "done", "did not change"), (CaptureOutcome.AlreadyOpen, "done", "open already"), (CaptureOutcome.Changed, "done", "Start the capture again"), (CaptureOutcome.Failed, "failed", "showed the reason") })
+        {
+            _capture = (_, _) => Task.FromResult(new CaptureOutcome(outcome));
+            await using var jobs = new JobList(TimeSpan.FromSeconds(10));
+            var data = (await jobs.StartAsync("capture", _actions.Capture(path, null), CancellationToken.None)).Data;
+            Assert.Equal(state, data.GetProperty("state").GetString());
+            Assert.Contains(text, data.GetProperty("next").GetString());
+        }
     }
 
     [Fact]

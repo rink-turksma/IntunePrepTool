@@ -6,6 +6,7 @@ using IntunePrepTool.Core.Ai;
 using IntunePrepTool.Core.Building;
 using IntunePrepTool.Core.Configuration;
 using IntunePrepTool.Core.Customers;
+using IntunePrepTool.Core.Documentation;
 using IntunePrepTool.Core.Packaging;
 using IntunePrepTool.Core.Packaging.Components;
 using IntunePrepTool.Core.Persistence;
@@ -30,7 +31,9 @@ internal sealed record ActionServices(
     Func<string, MsixMetadata> ReadMsix,
     ITenantRepository Tenants,
     Func<ApprovalRequest, CancellationToken, Task<ApprovalOutcome>>? AskUser,
-    Func<AssignmentRequest, CancellationToken, Task<AssignmentOutcome>>? AskAssignments)
+    Func<AssignmentRequest, CancellationToken, Task<AssignmentOutcome>>? AskAssignments,
+    Func<string?> DocumentTemplate,
+    Func<CaptureRequest, CaptureLink, CancellationToken, Task<CaptureOutcome>>? Capture)
 {
     public static ActionServices ForThisPc() => new(new JsonCustomerRepository(), MsiMetadata.Read,
         () => IntuneWinBuilder.FindTool(AppPaths.ToolsFolder, Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "IntunePrepTool"))
@@ -38,7 +41,9 @@ internal sealed record ActionServices(
         () => WindowsSandboxPrerequisite.IsAvailable, TestInSandboxAsync, InstallInSandboxAsync, ExeMetadata.Read, MsixMetadata.Read, new JsonTenantRepository(),
         // The small server for tests has no windows.
         Program is { } exe ? (request, ct) => AskUserAsync<ApprovalRequest, ApprovalOutcome>(exe, ApprovalRequest.Option, request, ct) : null,
-        Program is { } same ? (request, ct) => AskUserAsync<AssignmentRequest, AssignmentOutcome>(same, AssignmentRequest.Option, request, ct) : null);
+        Program is { } same ? (request, ct) => AskUserAsync<AssignmentRequest, AssignmentOutcome>(same, AssignmentRequest.Option, request, ct) : null,
+        () => AppSettings.Load().DocumentTemplate, // read each time: the user can choose another one
+        Program is { } window ? (request, link, ct) => CaptureAsync(window, request, link, ct) : null);
 
     private static string? Program => System.Reflection.Assembly.GetEntryAssembly()?.GetName().Name == "IntunePrepTool" ? Environment.ProcessPath : null;
 
@@ -60,6 +65,32 @@ internal sealed record ActionServices(
         {
             return JsonSerializer.Deserialize<TOutcome>(await File.ReadAllTextAsync(Path.Combine(folder, ApprovalRequest.ResultFile), ct).ConfigureAwait(false))!;
         }
+        finally
+        {
+            try { Directory.Delete(folder, true); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        }
+    }
+
+    /// <summary>
+    /// The capture window runs in a process of its own: the work of the user must not get lost when the AI client closes.
+    /// Its state and the steps of the user go through small files.
+    /// </summary>
+    private static async Task<CaptureOutcome> CaptureAsync(string exe, CaptureRequest request, CaptureLink link, CancellationToken ct)
+    {
+        var folder = Directory.CreateTempSubdirectory("IntunePrepTool-capture-").FullName;
+        var file = Path.Combine(folder, "request.json");
+        await File.WriteAllTextAsync(file, JsonSerializer.Serialize(request), ct).ConfigureAwait(false);
+        using var window = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(exe)
+        {
+            UseShellExecute = true, ArgumentList = { CaptureRequest.Option, file }
+        }) ?? throw new IOException("The window did not start.");
+        link.Connect(step => step.Write(folder));
+        while (!window.HasExited)
+        {
+            if (CaptureState.Read(folder) is { } state) link.Report(state);
+            await Task.Delay(400, ct).ConfigureAwait(false); // cancelled: the window stays, the user decides there
+        }
+        try { return JsonSerializer.Deserialize<CaptureOutcome>(await File.ReadAllTextAsync(Path.Combine(folder, CaptureRequest.ResultFile), ct).ConfigureAwait(false))!; }
         finally
         {
             try { Directory.Delete(folder, true); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
@@ -103,6 +134,26 @@ internal sealed record ActionServices(
 
 /// <summary>The installation of an EXE in a clean Windows, with the uninstall entries that it added.</summary>
 internal sealed record InstallOutcome(bool Installed, string Text, IReadOnlyList<UninstallSuggestion> Found);
+
+/// <summary>The connection with a running capture window.</summary>
+internal sealed class CaptureLink(Action<CaptureState> changed)
+{
+    private Action<CaptureStep>? _send;
+    private int _steps;
+
+    public CaptureState? State { get; private set; }
+
+    public void Connect(Action<CaptureStep> send) => _send = send;
+
+    public void Report(CaptureState state)
+    {
+        if (state == State) return;
+        State = state;
+        changed(state);
+    }
+
+    public void Send(string step) => _send!(new(step, Interlocked.Increment(ref _steps)));
+}
 
 /// <summary>What a client gives for a new action, or for a new version of one.</summary>
 internal sealed record ActionInput(string? File = null, string? Code = null, string? Uninstall = null, string? UninstallCode = null, string? Arguments = null, IReadOnlyList<string>? Files = null)
@@ -756,6 +807,127 @@ internal sealed class PackageActions(PackageInspector packages, ActionServices p
                 ["next"] = passed ? "The build is ready for an upload." : "Fix the package and build it again before an upload. The log can contain output of the installer."
             };
         };
+    }
+
+    // ---- Capture ----------------------------------------------------------------------------------------------------
+
+    /// <summary>The last capture of each package file: the steps of the user go there.</summary>
+    private readonly Dictionary<string, (JobList.Job Job, CaptureLink Link)> _captures = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Installs the package in a new Windows Sandbox, where the user sets up the app. The chosen changes go into the package.
+    /// The answers hold numbers only: names, paths and values of captured settings stay on this PC.
+    /// </summary>
+    public Func<JobList.Job, Task<JsonObject>> Capture(string path, string? app)
+    {
+        var (project, digest) = Load(path);
+        var apps = Choose(project, app);
+        if (apps.Count == 0) throw new ActionException("This package has no app.", null, "path");
+        CheckInputs(project);
+        if (!pc.SandboxAvailable()) throw new ActionException("Windows Sandbox is not installed.", "Install it on the Prerequisites page of IntunePrepTool.");
+        if (pc.Capture is not { } capture) throw new ActionException("This server cannot open a window.", "Connect the client again under Settings, AI skills in IntunePrepTool.");
+        try { foreach (var chosen in apps) PackageBuild.Validate(project, chosen, installTest: true); }
+        catch (InvalidOperationException) { throw new ActionException("This package is not complete.", "Run ipt_validate."); }
+        var file = project.FilePath!;
+        return async job =>
+        {
+            const string preparing = "starting Windows Sandbox and installing the package there";
+            var link = new CaptureLink(state =>
+            {
+                switch (state.Name)
+                {
+                    case CaptureState.Setup:
+                        job.AskUser("the user sets up the app in Windows Sandbox",
+                            "Tell the user now: the app is ready in Windows Sandbox. Open it there, make the changes, close the app, and say here when that is done. Then end your turn and wait for the user; do not poll. After that call ipt_capture with step show.");
+                        break;
+                    case CaptureState.Review when state.Proposed > 0:
+                        job.AskUser($"{state.Proposed} changes are proposed in the list in Windows Sandbox",
+                            "Tell the user: check the list in the Sandbox and click Add to package there, or say here that the proposal is fine. Then end your turn and wait. After a yes call ipt_capture with step add; if the user clicked it, call ipt_status; after more changes in the app, step show again.");
+                        break;
+                    case CaptureState.Review:
+                        job.AskUser("no changes were found",
+                            "Tell the user: many apps save their settings only when they are closed. Close the app in the Sandbox and say here when that is done. Wait for the user, then call ipt_capture with step show again.");
+                        break;
+                    case CaptureState.Problem:
+                        job.AskUser("the capture window shows a problem", "Ask the user to read and close the message in the window. Then call ipt_status.");
+                        break;
+                    case CaptureState.Compare: job.Working("looking for the changes"); break;
+                    default: job.Working(preparing); break;
+                }
+            });
+            job.Working(preparing);
+            lock (_captures) _captures[file] = (job, link);
+            CaptureOutcome outcome;
+            try { outcome = await capture(new(file, digest, [.. apps.Select(a => a.Key)]), link, job.Stop.Token).ConfigureAwait(false); }
+            catch (OperationCanceledException)
+            {
+                return new JsonObject { ["state"] = "cancelled", ["next"] = "The Sandbox can still be open. The user can finish there with its own buttons, or close it." };
+            }
+            catch (Exception ex) when (ex is IOException or JsonException or Win32Exception)
+            {
+                return new JsonObject { ["state"] = "failed", ["error"] = "The outcome of the capture is unknown.", ["next"] = "Run ipt_inspect to see whether the changes are in the package." };
+            }
+            var result = new JsonObject { ["state"] = outcome.State == CaptureOutcome.Failed ? "failed" : "done", ["outcome"] = outcome.State };
+            if (outcome.Apps is { Count: > 0 } added)
+                result["added"] = new JsonArray([.. added.Select(a => (JsonNode)new JsonObject { ["app"] = a.Key, ["registry"] = a.Registry, ["files"] = a.Files, ["newApp"] = a.IsNew })]);
+            result["next"] = outcome.State switch
+            {
+                CaptureOutcome.Added => "The changes are saved in the package. Tell the user the numbers, and that IntunePrepTool shows the details." +
+                    (outcome.Apps?.FirstOrDefault(a => a.IsNew) is { } extra ? $" The package now also has a {extra.Key} app, because {(extra.Key.StartsWith("User", StringComparison.Ordinal) ? "settings of the user" : "settings of the computer")} need their own app: say so, it has to be uploaded and assigned too." : "") +
+                    " Then ipt_build and ipt_test.",
+                CaptureOutcome.Changed => "The package was changed in the meantime. Start the capture again.",
+                CaptureOutcome.AlreadyOpen => "A capture of this package is open already. The user can finish it in the Sandbox.",
+                CaptureOutcome.Failed => "The window showed the reason. Ask the user before you try again.",
+                _ => "The user stopped, or added nothing. The package did not change. Ask before you try again."
+            };
+            return result;
+        };
+    }
+
+    /// <summary>Passes on what the user said in the chat. Returns the job, and what to do before waiting for it.</summary>
+    public (int Job, Action Send) CaptureStepOf(string path, string step)
+    {
+        var (project, _) = Load(path);
+        (JobList.Job Job, CaptureLink Link) running;
+        lock (_captures)
+            if (!_captures.TryGetValue(project.FilePath!, out running))
+                throw new ActionException("There is no capture of this package.", "Start it with ipt_capture without step. If the Sandbox is still open, the user can finish there with its own buttons.", "step");
+        if (!running.Job.Work.IsCompleted)
+        {
+            var state = running.Link.State;
+            if (step == CaptureStep.Show && state?.Name is not (CaptureState.Setup or CaptureState.Review))
+                throw new ActionException("The app is not ready for that yet.", "Call ipt_status and follow its next.", "step");
+            if (step == CaptureStep.Add && state is not { Name: CaptureState.Review, Proposed: > 0 })
+                throw new ActionException("There are no proposed changes now.", "Call ipt_capture with step show first.", "step");
+        }
+        return (running.Job.Id, () => running.Link.Send(step));
+    }
+
+    // ---- Documentation ----------------------------------------------------------------------------------------------
+
+    /// <summary>The same document as Create documentation in the editor. The answer never holds text of the template.</summary>
+    public JsonObject Document(string path, bool standard)
+    {
+        var (project, _) = Load(path);
+        var chosen = standard ? null : pc.DocumentTemplate();
+        byte[] template;
+        try
+        {
+            template = chosen is null ? WordTemplate.Default() : WordTemplate.Read(chosen);
+            WordTemplate.Check(template); // throws when it is no Word file
+        }
+        catch (Exception ex) when (chosen is not null && ex is IOException or UnauthorizedAccessException or InvalidDataException)
+        {
+            throw new ActionException("The template of the user could not be used.",
+                "Tell the user: check it under Settings, Templates in IntunePrepTool and close it in Word. Only use standard when the user agrees.", "standard");
+        }
+        var created = PackageDocumentation.Create(project, template, Environment.UserName);
+        var result = new JsonObject { ["schema"] = 1, ["file"] = Relative(created.File), ["template"] = chosen is null ? "standard" : "own" };
+        if (created.Problems.Count > 0)
+            result["notes"] = new JsonArray($"The template has {created.Problems.Count} problem(s), for example a misspelled field. Settings, Templates in IntunePrepTool shows them.");
+        var apps = project.GetWin32Apps();
+        if (apps.Any(a => project.FindApp(a.Target)?.LastIntuneWin is null)) result["next"] = "Not every app has a build yet. Make the document again after the build or upload to include that.";
+        return result;
     }
 
     // ---- Upload -----------------------------------------------------------------------------------------------------

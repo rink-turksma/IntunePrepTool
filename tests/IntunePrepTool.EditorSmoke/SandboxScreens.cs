@@ -5,6 +5,7 @@ using IntunePrepTool.Core.Building;
 using IntunePrepTool.Core.Configuration;
 using IntunePrepTool.Core.Packaging;
 using IntunePrepTool.Core.Packaging.Components;
+using IntunePrepTool.Core.Persistence;
 using IntunePrepTool.Core.Sandbox;
 
 /// <summary>
@@ -86,7 +87,7 @@ internal static class SandboxScreens
         }, null, TimeSpan.FromMinutes(5), Timeout.InfiniteTimeSpan);
         var root = Directory.CreateTempSubdirectory("ipt-sandbox-");
         var key = "IptSandbox_" + Guid.NewGuid().ToString("N");
-        try { Capture(app, root, key); Host(app, root); }
+        try { Capture(app, root, key); Host(app, root); Request(app, root); }
         finally
         {
             WindowsFormsSynchronizationContext.AutoInstall = true;
@@ -120,13 +121,14 @@ internal static class SandboxScreens
         var type = app.GetType("IntunePrepTool.App.Views.SandboxCaptureForm", true)!;
         var channel = new SandboxChannel(commands, agentResults);
         var folders = new CaptureFolders(profile, data, programs, "");
-        var job = new SandboxJob(true, null, PackageArchitecture.X64, [new("Contoso Reader", "System")]);
-        using var form = (Form)Activator.CreateInstance(type, job, channel, results, folders)!;
-        string? State() => SandboxChannel.ReadText(Path.Combine(results, "state.txt"), 20);
+        var job = new SandboxJob(true, null, PackageArchitecture.X64, [new("Contoso Reader", "System")], Chat: true);
+        var input = Folder("input"); // what the user says in the chat
+        using var form = (Form)Activator.CreateInstance(type, job, channel, results, folders, input)!;
+        CaptureState? State() => CaptureState.Read(results);
         form.Show();
         WaitFor("install output", () => All(form).OfType<TextBox>().Any(t => t.Text.Contains("exit code: 0")));
         Render(form, "sandbox-1-install");
-        WaitFor("setup", () => State() == "setup");
+        WaitFor("setup", () => State()?.Name == CaptureState.Setup);
         Render(form, "sandbox-2-setup");
 
         using (var test = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(@"Software\" + key + @"\Reader"))
@@ -138,8 +140,13 @@ internal static class SandboxScreens
         File.WriteAllText(settings, "theme=dark");
         File.WriteAllText(Path.Combine(root.CreateSubdirectory(@"data\Contoso").FullName, "license.dat"), "demo");
         File.WriteAllText(Path.Combine(root.CreateSubdirectory(@"profile\AppData\Local\Microsoft").FullName, "noise.dat"), "x");
-        Click(form, "Show my changes");
-        WaitFor("review", () => State() == "review");
+        new CaptureStep(CaptureStep.Show, 1).Write(input); // instead of Show my changes
+        WaitFor("review", () => State()?.Name == CaptureState.Review);
+        var first = State()!;
+        // Changed something more: the same request again gives a new list and a new state.
+        new CaptureStep(CaptureStep.Show, 2).Write(input);
+        WaitFor("second review", () => State() is { Name: CaptureState.Review } again && again.Number > first.Number);
+        if (State()!.Proposed != All(form).OfType<ListView>().Single().CheckedItems.Count) throw new InvalidOperationException("Wrong number of proposed changes.");
         var list = All(form).OfType<ListView>().Single();
         ListViewItem[] Rows() => [.. list.Items.Cast<ListViewItem>()];
         ListViewItem Row(string text) => Rows().Single(i => i.Text.EndsWith(text, StringComparison.Ordinal) && (i.Group!.Header.Contains(key) || i.Group.Header.StartsWith("Files")));
@@ -155,7 +162,7 @@ internal static class SandboxScreens
         if (!Rows().Any(i => i.Text.Contains("noise")) || Row("ShowWelcome").Checked) throw new InvalidOperationException("Show everything lost the selection.");
         all.Checked = false;
         All(form).OfType<CheckBox>().Single(c => c.Text.StartsWith("Replace files")).Checked = true;
-        Click(form, "Add ");
+        new CaptureStep(CaptureStep.Add, 3).Write(input); // instead of Add to package
         WaitFor("result", () => SandboxCapture.IsReady(results) || All(form).OfType<Label>().Any(l => l.Text == "Not added yet"));
         if (!SandboxCapture.IsReady(results)) throw new InvalidOperationException(string.Join(" ", All(form).OfType<Label>().Select(l => l.Text)));
         WaitFor("done", () => All(form).OfType<Label>().Any(l => l.Text == "Done"));
@@ -204,7 +211,7 @@ internal static class SandboxScreens
             Render(remove, "sandbox-uninstall");
         }
         using var capture = (Form)Activator.CreateInstance(app.GetType("IntunePrepTool.App.Views.CaptureInSandboxForm", true)!,
-            new List<GeneratedApp> { generated }, settings, PackageArchitecture.X64)!;
+            new List<GeneratedApp> { generated }, settings, PackageArchitecture.X64, null)!;
         capture.StartPosition = FormStartPosition.Manual;
         capture.Location = new Point(10, 10);
         capture.Show();
@@ -213,5 +220,46 @@ internal static class SandboxScreens
         Render(capture, "sandbox-host-busy");
         capture.Close();
         Console.WriteLine("Sandbox choices in the test and capture windows OK.");
+    }
+
+    /// <summary>The window of a request without its Sandbox: what comes back goes into the saved package.</summary>
+    private static void Request(Assembly app, DirectoryInfo root)
+    {
+        var project = new PackageProject { Name = "Contoso Writer", Version = "3.0", FilePath = Path.Combine(root.FullName, "writer.iptpkg") };
+        ((PowerShellScriptComponent)project.AddComponent(ComponentKind.PowerShellScript, project.Targets.Single())).InstallCode = "exit 0";
+        PackageProjectSerializer.Save(project, project.FilePath);
+        var folder = root.CreateSubdirectory("request").FullName;
+        var type = app.GetType("IntunePrepTool.App.Shell.RequestedCapture", true)!;
+        var window = app.GetType("IntunePrepTool.App.Views.CaptureInSandboxForm", true)!;
+        var services = System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(app.GetType("IntunePrepTool.App.Shell.AppServices", true)!);
+        services.GetType().GetProperty("Settings")!.SetValue(services, new AppSettings());
+        services.GetType().GetProperty("Customers")!.SetValue(services, new IntunePrepTool.Core.Customers.JsonCustomerRepository(Path.Combine(root.FullName, "customers.json")));
+        CaptureOutcome Open(string digest, Func<Form, DialogResult> show)
+        {
+            var parameter = System.Linq.Expressions.Expression.Parameter(window);
+            var callback = System.Linq.Expressions.Expression.Lambda(typeof(Func<,>).MakeGenericType(window, typeof(DialogResult)),
+                System.Linq.Expressions.Expression.Invoke(System.Linq.Expressions.Expression.Constant(show), parameter), parameter).Compile();
+            return (CaptureOutcome)type.GetMethod("Open", Flags | BindingFlags.Static)!.Invoke(null,
+                [services, new CaptureRequest(project.FilePath!, digest, [project.Targets.Single().Key]), folder, callback])!;
+        }
+        var digest = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(project.FilePath)));
+        if (Open("other", _ => throw new InvalidOperationException("No window for a changed package.")).State != CaptureOutcome.Changed) throw new InvalidOperationException("A changed package must not be captured.");
+        if (Open(digest, _ => DialogResult.Cancel).State != CaptureOutcome.Stopped) throw new InvalidOperationException("Closing the window adds nothing.");
+        var outcome = Open(digest, form =>
+        {
+            var session = SandboxSession.Create(new SandboxOptions { Apps = [new("Contoso Writer", InstallContext.System, root.FullName)] }, root.CreateSubdirectory("session").FullName);
+            var profile = root.CreateSubdirectory("writer-profile").FullName;
+            var file = Path.Combine(profile, "writer.ini");
+            File.WriteAllText(file, "x");
+            var captured = IntunePrepTool.Core.Persistence.FileCapture.Read(profile, new(), default).Single(f => f.Path == file);
+            SandboxCapture.Write(session.ResultFolder, [], [new(null, captured)], new CaptureFolders(profile, "", "", ""), default);
+            window.GetProperty("Session")!.SetValue(form, session);
+            window.GetProperty("Result")!.SetValue(form, SandboxCapture.Read(session.ResultFolder));
+            return DialogResult.OK;
+        });
+        var saved = PackageProjectSerializer.Load(project.FilePath);
+        if (outcome is not { State: CaptureOutcome.Added, Apps: [{ IsNew: true, Files: 1, Registry: 0 }] } || saved.Apps.Count != 2 || !saved.Components.OfType<FileFolderComponent>().Any(c => c.Context == InstallContext.User))
+            throw new InvalidOperationException("The captured changes are not in the package: " + outcome);
+        Console.WriteLine("Capture for an AI client: changed package, closed window and added changes OK.");
     }
 }

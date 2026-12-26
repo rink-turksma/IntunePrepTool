@@ -186,11 +186,7 @@ internal sealed class PackageController(IShell shell)
                 if (answer != standard) return;
                 template = WordTemplate.Default();
             }
-            var problems = WordTemplate.Check(template);
-            var document = WordTemplate.Fill(template, new PackageDocument(project, Environment.UserName, DateTime.Now));
-            var folder = Path.GetDirectoryName(Path.GetFullPath(project.FilePath!))!;
-            var name = SafeFileName($"{project.FullName} documentation");
-            var file = WaitForm.Run(shell.Window, "Saving the document", token => SaveNew(folder, name, document, token));
+            var (file, problems) = WaitForm.Run(shell.Window, "Saving the document", token => PackageDocumentation.Create(project, template, Environment.UserName, token));
             shell.SetStatus($"Created {file}");
 
             var open = new TaskDialogButton("Open document");
@@ -202,26 +198,12 @@ internal sealed class PackageController(IShell shell)
                 Icon = problems.Count == 0 ? TaskDialogIcon.Information : TaskDialogIcon.Warning, Buttons = { open, show, TaskDialogButton.Close }, AllowCancel = true
             });
             if (choice != open && choice != show) return;
-            using var process = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(choice == open ? file : folder) { UseShellExecute = true });
+            using var process = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(choice == open ? file : Path.GetDirectoryName(file)!) { UseShellExecute = true });
         }
         catch (OperationCanceledException) { shell.SetStatus("Cancelled."); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or System.ComponentModel.Win32Exception)
         {
             MessageBox.Show(shell.Window, ex.Message, "Documentation", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-        }
-    }
-
-    // An earlier document can contain your own additions, so it is never replaced.
-    private static string SaveNew(string folder, string name, byte[] content, CancellationToken token)
-    {
-        for (var number = 1; ; number++)
-        {
-            token.ThrowIfCancellationRequested();
-            var file = Path.Combine(folder, number == 1 ? $"{name}.docx" : $"{name} ({number}).docx");
-            if (File.Exists(file)) continue;
-            using var stream = new FileStream(file, FileMode.CreateNew);
-            stream.Write(content);
-            return file;
         }
     }
 
@@ -435,9 +417,8 @@ internal sealed class PackageController(IShell shell)
                 if (!form.Succeeded) { shell.SetStatus(form.ResultText ?? "Capture stopped."); return; }
             }
 
-            AppTarget? Target(InstallContext context) => apps.Select(a => a.Target).Concat(project.Targets)
-                .Where(t => t.Context == context).Select(t => (AppTarget?)t).FirstOrDefault();
-            var view = Target(InstallContext.System)?.Architecture ?? PackageArchitecture.X64;
+            var targets = apps.Select(a => a.Target).ToList();
+            var view = CapturedChanges.View(project, targets);
             using var capture = new CaptureInSandboxForm(generated, shell.Services.Settings, view);
             if (capture.ShowDialog(shell.Window) != DialogResult.OK || capture.Result is not { } result || capture.Session is not { } sandbox)
             {
@@ -448,48 +429,21 @@ internal sealed class PackageController(IShell shell)
             // The results are on this PC. Close the Sandbox now: a question below must not wait behind its window.
             sandbox.Close();
             (shell.Window as Form)?.Activate();
-            PackageComponent? selected = null;
-            var added = 0;
-            foreach (var (user, registry, files) in new[] { (false, result.MachineRegistry, result.MachineFiles), (true, result.UserRegistry, result.UserFiles) })
+            var parts = CapturedChanges.Apply(project, result, sandbox.ResultFolder, targets, (context, count) =>
             {
-                var count = registry.Count + files.Count;
-                if (count == 0) continue;
-                var context = user ? InstallContext.User : InstallContext.System;
-                if (Target(context) is not { } target)
+                var user = context == InstallContext.User;
+                var add = new TaskDialogButton($"Add a {context} app");
+                return TaskDialog.ShowDialog(shell.Window, new TaskDialogPage
                 {
-                    var add = new TaskDialogButton($"Add a {context} app");
-                    if (TaskDialog.ShowDialog(shell.Window, new TaskDialogPage
-                    {
-                        Caption = caption, Heading = user ? $"{count:N0} changes are settings of the user" : $"{count:N0} changes are settings of the computer",
-                        Text = user ? "A System app can't write to the profile of a user. IntunePrepTool can add a User app to this package that installs after the System app and applies these settings."
-                            : "A User app can't write settings of the computer. IntunePrepTool can add a System app to this package for them.",
-                        Icon = TaskDialogIcon.Information, Buttons = { add, new TaskDialogButton("Skip these changes") }, DefaultButton = add
-                    }) != add) continue;
-                    target = project.AddApp(new AppTarget(context, view)).Target;
-                }
-                if (files.Any(f => f.Action == FileFolderAction.Copy))
-                {
-                    var source = project.SourceFolderFor(target) ?? PackageSources.DefaultFolder(project, target);
-                    WaitForm.Run(shell.Window, "Adding the captured files to the package…", ct => SandboxCapture.ImportFiles(sandbox.ResultFolder, user, files, source, ct));
-                    project.SetSourceFolder(target, source);
-                }
-                if (files.Count > 0)
-                {
-                    var component = (FileFolderComponent)project.AddComponent(ComponentKind.FileFolder, target);
-                    component.Items.AddRange(files);
-                    selected = component;
-                }
-                if (registry.Count > 0)
-                {
-                    var component = (RegistryComponent)project.AddComponent(ComponentKind.Registry, target);
-                    component.Entries.AddRange(registry);
-                    selected = component;
-                }
-                added += count;
-            }
-            if (selected is null) { shell.SetStatus("Capture ended. Nothing was added."); return; }
-            project.MarkDirty();
-            show(selected);
+                    Caption = caption, Heading = user ? $"{count:N0} changes are settings of the user" : $"{count:N0} changes are settings of the computer",
+                    Text = user ? "A System app can't write to the profile of a user. IntunePrepTool can add a User app to this package that installs after the System app and applies these settings."
+                        : "A User app can't write settings of the computer. IntunePrepTool can add a System app to this package for them.",
+                    Icon = TaskDialogIcon.Information, Buttons = { add, new TaskDialogButton("Skip these changes") }, DefaultButton = add
+                }) == add;
+            }, copy => WaitForm.Run(shell.Window, "Adding the captured files to the package…", copy));
+            if (parts.Count == 0) { shell.SetStatus("Capture ended. Nothing was added."); return; }
+            show(parts[^1].Component);
+            var added = parts.Sum(p => p.Registry + p.Files);
             shell.SetStatus($"Added {added:N0} captured changes. Review them and save the package.");
         }
         catch (OperationCanceledException) { shell.SetStatus("Capture ended."); }

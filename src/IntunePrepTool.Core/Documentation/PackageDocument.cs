@@ -130,8 +130,8 @@ public sealed partial class PackageDocument
         ExeComponent { DetectionKey.Length: > 0 } e => $"Uninstall entry \"{e.DetectionKey}\" in the {(e.DetectionView == "Registry32" ? "32-bit" : "64-bit")} registry",
         ExeComponent => "Marker file written after a successful installation",
         MsixComponent x => Lines("Package family " + Or(x.PackageFamilyName), x.MinimumVersion is { Length: > 0 } ? $"Version {x.MinimumVersion} or later" : null),
-        WingetComponent w => $"WinGet lists {w.PackageId} as installed",
-        ChocolateyComponent c => $"Chocolatey lists {c.PackageId} as installed",
+        WingetComponent w => $"WinGet lists {w.PackageId} as installed" + (w.MinimumVersion is { } v ? $", version {v} or newer" : ""),
+        ChocolateyComponent c => $"Chocolatey has {c.PackageId} installed" + (c.MinimumVersion is { } v ? $", version {v} or newer" : ""),
         PowerShellScriptComponent p => p.HasAction(false) ? "Marker file written after the script succeeded" : "",
         RegistryComponent r => Limit(r.Entries.Where(e => !e.OnUninstall && e.Detection != DetectionRule.None).Select(e =>
             $"{r.Hive}\\{e.KeyPath}" + (e.Action == RegistryAction.RemoveKey ? "" : $" · {(string.IsNullOrEmpty(e.ValueName) ? "(Default)" : e.ValueName)}") +

@@ -57,6 +57,8 @@ An example with **Create, build and test**: *Update Demo with Demo-2.msi and tes
 | `ipt_update` | New version next to the old one, optionally with a new installer or script. The original does not change | yes |
 | `ipt_build` | Scripts and .intunewin | yes |
 | `ipt_test` | Detection, install, detection, uninstall, detection in a new Windows Sandbox | yes |
+| `ipt_capture` | Installs the package in a new Windows Sandbox, where you set up the app. Say in the chat when you are done, choose the changes, and they go into the package | yes |
+| `ipt_document` | The Word documentation, with your own template from **Settings → Templates** or the standard one. Never replaces an earlier document | yes |
 | `ipt_status` | Progress or result of a build or test, or cancel it | yes |
 | `ipt_plan_upload` | What an upload would do: tenant, new or update, and what blocks it. No sign-in | uploads |
 | `ipt_publish` | Opens the upload window of IntunePrepTool, filled in. You decide there | uploads |
@@ -302,8 +304,14 @@ URL, then **Sign in and create**. Sign in in the browser with a Global Administr
 
 On failure the certificate and the app registration are removed again. Per tenant you can **Test connection**, **Renew
 certificate** (adds a new certificate and keeps the current one until it expires), **Export .pfx** / **Import .pfx**
-(use the tenant on another PC) and **Remove** (optionally deletes the local certificate; the app registration stays in
+(replace the certificate on this PC) and **Remove** (optionally deletes the local certificate; the app registration stays in
 Entra ID). The admin sign-in uses MSAL.NET with the public client of *Microsoft Graph Command Line Tools* and is not cached.
+
+**The same tenant on another PC:** choose **Export .pfx** on the first PC (the certificate must have been made with *Allow
+export*). It also writes a `.tenant.json` with the tenant ID and client ID, without secrets. On the other PC choose
+**Tenants → Add existing**, pick the .pfx and enter its password. IntunePrepTool imports the certificate, signs in with it
+and reads one app from Intune. Nothing changes in Entra ID and no administrator is needed. If signing in fails, the
+certificate is removed again and no tenant is added.
 
 ## Scheduled tasks
 
@@ -368,7 +376,10 @@ The same buttons are on **Build & test**. Build progress appears inside the appl
 - **MSIX** reads the manifest of a selected .msix, .appx, .msixbundle or .appxbundle. Use **Reload metadata** for an existing action or a replaced file. Windows [derives the package family](https://learn.microsoft.com/en-us/windows/win32/api/appmodel/nf-appmodel-packagefamilynamefromid) from the identity. Add dependencies manually. Reading the manifest does not verify its signature.
   - Detection and the post-install check use the family and optional minimum version. Clear the minimum to accept any version. Reloading resets it to the suggested value. Bundles need a common application version for a suggestion. In System context it must also match the bundle version.
   - User acts on the current profile. System uses [provisioning](https://learn.microsoft.com/en-us/powershell/module/dism/add-appxprovisionedpackage?view=windowsserver2025-ps) with SkipLicense for eligible packages. Removal uses the family regardless of version. System removal [deprovisions](https://learn.microsoft.com/en-us/powershell/module/dism/remove-appxprovisionedpackage?view=windowsserver2025-ps) the app and leaves existing profiles in place.
-- **WinGet** uses an exact ID, source and scope. Check agreement terms before running silent installation. See [install](https://learn.microsoft.com/en-us/windows/package-manager/winget/install) and [list](https://learn.microsoft.com/en-us/windows/package-manager/winget/list). **Chocolatey** uses the installed CLI 2.x or later with [local list](https://docs.chocolatey.org/en-us/choco/commands/list/). Both managers must be available to the installation account on the target device. Version is an installation option. Detection checks package identity. Use a Scheduled task for automatic updates.
+- **WinGet** uses an exact ID, source and scope. Check agreement terms before running silent installation. See [install](https://learn.microsoft.com/en-us/windows/package-manager/winget/install) and [list](https://learn.microsoft.com/en-us/windows/package-manager/winget/list). **Chocolatey** installs through the CLI on the device. Both managers must be available to the installation account on the target device. Use a Scheduled task for automatic updates.
+  - **Version:** leave it empty to install the latest version; detection then only checks that the app is there. With a version, detection also needs that version or a newer one, so an older one is updated. Tick **Detect any version** to accept an older one too.
+  - WinGet does not always know the version of an app. When it says *Unknown*, the app counts as installed, because installing again would not change that.
+  - Chocolatey detection reads the installed package from disk (`lib\<id>\<id>.nuspec`) and works with CLI 1.x and 2.x. An older version is upgraded to the version you chose, and a newer one is left alone.
 
 ## Catalogs and existing installers
 

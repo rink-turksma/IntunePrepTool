@@ -13,8 +13,7 @@ namespace IntunePrepTool.App.Views;
 /// </summary>
 internal sealed class SandboxCaptureForm : DialogForm
 {
-    public const string Argument = "--sandbox-capture", StateFile = "state.txt";
-    public const string StateInstall = "install", StateSetup = "setup", StateReview = "review", StateStopped = "stopped";
+    public const string Argument = "--sandbox-capture";
     private const int MaxRows = 5000;
 
     private readonly SandboxJob _job;
@@ -47,6 +46,11 @@ internal sealed class SandboxCaptureForm : DialogForm
     private readonly HashSet<object> _unchecked = [];
     private readonly HashSet<object> _checked = [];
     private bool _filling, _finished;
+    private readonly string? _input;
+    private readonly System.Windows.Forms.Timer _steps = new() { Interval = 500 };
+    private string[] _shortcuts = [];
+    private int _reports, _step;
+    private bool _busy = true;
 
     internal static void Run()
     {
@@ -56,15 +60,16 @@ internal sealed class SandboxCaptureForm : DialogForm
         var job = JsonSerializer.Deserialize<SandboxJob>(File.ReadAllText(file))!;
         Theme.Apply(job.Theme ?? Core.Configuration.AppSettings.DefaultThemeName);
         var channel = new SandboxChannel(Path.Combine(SandboxSession.WorkFolder, "commands"), Path.Combine(SandboxSession.WorkFolder, "result"));
-        Application.Run(new SandboxCaptureForm(job, channel, SandboxSession.GuestResultFolder, CaptureFolders.Current()));
+        Application.Run(new SandboxCaptureForm(job, channel, SandboxSession.GuestResultFolder, CaptureFolders.Current(), SandboxSession.InputFolder));
     }
 
-    public SandboxCaptureForm(SandboxJob job, SandboxChannel channel, string results, CaptureFolders folders)
+    public SandboxCaptureForm(SandboxJob job, SandboxChannel channel, string results, CaptureFolders folders, string? input = null)
     {
         _job = job;
         _channel = channel;
         _results = results;
         _folders = folders;
+        _input = job.Chat ? input : null;
         Text = "Capture settings  ·  IntunePrepTool";
         Font = Theme.Body;
         Icon = Theme.AppIcon;
@@ -102,6 +107,17 @@ internal sealed class SandboxCaptureForm : DialogForm
         _all.CheckedChanged += (_, _) => Fill();
         _add.Click += async (_, _) => await SendAsync();
         Compact();
+        _steps.Tick += async (_, _) => await FollowAsync();
+        _steps.Enabled = _input is not null;
+    }
+
+    /// <summary>What the user said in the chat does the same as the button here.</summary>
+    private async Task FollowAsync()
+    {
+        if (_busy || CaptureStep.Read(_input!) is not { } step || step.Number <= _step) return;
+        _step = step.Number;
+        if (step.Name == CaptureStep.Show) await CompareAsync(_shortcuts);
+        else if (_add.Enabled && _changes != null && _list.Parent != null) await SendAsync();
     }
 
     private void FitColumns()
@@ -130,29 +146,19 @@ internal sealed class SandboxCaptureForm : DialogForm
             {
                 Caption = "IntunePrepTool", Heading = "Stop without adding anything?", Text = "The Sandbox closes and the package stays as it is.", Buttons = { stop, back }, DefaultButton = back
             }) != stop) { e.Cancel = true; return; }
-            Report(StateStopped);
+            Report(CaptureState.Stopped);
         }
         _stop.Cancel();
         base.OnFormClosing(e);
     }
 
-    private void Report(string state)
-    {
-        // The PC reads this file at the same time; a missed state would leave it waiting.
-        for (var i = 0; ; i++)
-            try { File.WriteAllText(Path.Combine(_results, StateFile), state); return; }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                if (i == 20) return;
-                Thread.Sleep(25);
-            }
-    }
+    private void Report(string state, int proposed = 0) => new CaptureState(state, proposed, ++_reports).Write(_results);
 
     // ---- 1. Install ----
 
     private async Task PrepareAsync()
     {
-        Report(StateInstall);
+        Report(CaptureState.Install);
         Head(StatusKind.Busy, $"Installing {AppNames}", "Your package installs by itself. You don't have to do anything yet.");
         Show(_log);
         var before = Shortcuts().ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -198,9 +204,11 @@ internal sealed class SandboxCaptureForm : DialogForm
 
     private void ShowSetup(string[] shortcuts)
     {
-        Report(StateSetup);
+        _shortcuts = shortcuts;
+        _busy = false;
+        Report(CaptureState.Setup);
         Compact();
-        Head(StatusKind.Success, "Now set up the app", "1.  Open the app and change the settings the way you want them.\n2.  Close the app, because many apps save their settings only then.\n3.  Click Show my changes.");
+        Head(StatusKind.Success, "Now set up the app", "1.  Open the app and change the settings the way you want them.\n2.  Close the app, because many apps save their settings only then.\n3.  Click Show my changes" + (_job.Chat ? ", or say in the chat that you are ready." : "."));
         var stack = Ui.Stack();
         var names = shortcuts.GroupBy(s => Path.GetFileNameWithoutExtension(s), StringComparer.OrdinalIgnoreCase)
             .Where(g => !g.Key.Contains("uninstall", StringComparison.OrdinalIgnoreCase)).Take(6).ToArray();
@@ -230,7 +238,9 @@ internal sealed class SandboxCaptureForm : DialogForm
 
     private async Task CompareAsync(string[] shortcuts)
     {
+        _busy = true;
         Footer();
+        Report(CaptureState.Compare);
         Head(StatusKind.Busy, "Looking for your changes", "This takes a few seconds…");
         try
         {
@@ -252,7 +262,8 @@ internal sealed class SandboxCaptureForm : DialogForm
         more.Click += (_, _) => ShowSetup(shortcuts);
         _replace.Visible = changes.Files.Any(f => f.Before == null);
         Footer(_add, more, _replace.With(a => a.Margin = new Padding(S(14), S(7), 0, 0)), _all.With(a => a.Margin = new Padding(S(14), S(7), 0, 0)));
-        Report(StateReview);
+        _busy = false;
+        Report(CaptureState.Review, _list.CheckedItems.Count);
     }
 
     private void Fill()
@@ -351,6 +362,7 @@ internal sealed class SandboxCaptureForm : DialogForm
         var chosen = _list.CheckedItems.Cast<ListViewItem>().Select(i => i.Tag).ToArray();
         var replace = _replace.Checked;
         Enabled = false;
+        _busy = true;
         Head(StatusKind.Busy, "Adding your changes", "The files and settings go to IntunePrepTool on your PC…");
         try
         {
@@ -359,11 +371,13 @@ internal sealed class SandboxCaptureForm : DialogForm
             Compact();
             Show(new Panel());
             Footer();
-            Head(StatusKind.Success, "Done", "Go back to IntunePrepTool on your PC to finish. This Sandbox closes by itself.");
+            Head(StatusKind.Success, "Done", (_job.Chat ? "Go back to the chat to finish." : "Go back to IntunePrepTool on your PC to finish.") + " This Sandbox closes by itself.");
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException or InvalidOperationException or NotSupportedException)
         {
             Head(StatusKind.Warning, "Not added yet", ex.Message);
+            _busy = false;
+            Report(CaptureState.Review, _list.CheckedItems.Count);
         }
         finally { Enabled = true; }
     }
@@ -372,6 +386,7 @@ internal sealed class SandboxCaptureForm : DialogForm
 
     private void Problem(string title, string text, Action? back = null)
     {
+        Report(CaptureState.Problem);
         Head(StatusKind.Danger, title, text);
         var close = new ModernButton("Stop capture");
         close.Click += (_, _) => Close();
@@ -425,7 +440,7 @@ internal sealed class SandboxCaptureForm : DialogForm
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing) { _list.Dispose(); _log.Dispose(); _all.Dispose(); _replace.Dispose(); _add.Dispose(); }
+        if (disposing) { _steps.Dispose(); _list.Dispose(); _log.Dispose(); _all.Dispose(); _replace.Dispose(); _add.Dispose(); }
         base.Dispose(disposing);
     }
 }

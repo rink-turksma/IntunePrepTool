@@ -18,13 +18,20 @@ internal sealed class CaptureInSandboxForm : DialogForm
     private readonly ModernButton _start = new("Start", ButtonVariant.Primary, Icons.Play);
     private readonly CancellationTokenSource _stop = new();
     private bool _running;
+    private readonly string? _chat;
+    private int _reports;
 
     /// <summary>The open session; the caller copies the files and then disposes it, which closes the Sandbox.</summary>
     public SandboxSession? Session { get; private set; }
     public SandboxCapture? Result { get; private set; }
 
-    public CaptureInSandboxForm(IReadOnlyList<GeneratedApp> apps, AppSettings settings, PackageArchitecture view)
+    /// <summary>Something went wrong; the user has read it here.</summary>
+    public bool Failed { get; private set; }
+
+    /// <param name="chat">The folder of a request of an AI client: the capture starts by itself and the user follows it in the chat.</param>
+    public CaptureInSandboxForm(IReadOnlyList<GeneratedApp> apps, AppSettings settings, PackageArchitecture view, string? chat = null)
     {
+        _chat = chat;
         _apps = apps;
         _settings = settings;
         _view = view;
@@ -36,8 +43,8 @@ internal sealed class CaptureInSandboxForm : DialogForm
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MinimizeBox = true;
         MaximizeBox = false;
-        ShowInTaskbar = false;
-        StartPosition = FormStartPosition.CenterParent;
+        ShowInTaskbar = chat != null;
+        StartPosition = chat != null ? FormStartPosition.CenterScreen : FormStartPosition.CenterParent;
         ClientSize = new Size(S(620), S(430));
         Padding = new Padding(S(24), S(20), S(24), S(18));
 
@@ -57,7 +64,7 @@ internal sealed class CaptureInSandboxForm : DialogForm
         {
             ("Start Windows Sandbox", "A new, empty Windows. This usually takes less than a minute."),
             ($"Install {names}", "Your package installs by itself in the Sandbox."),
-            ("You: set up the app in the Sandbox", "Change the settings, close the app and click Show my changes."),
+            ("You: set up the app in the Sandbox", chat == null ? "Change the settings, close the app and click Show my changes." : "Change the settings, close the app and say in the chat that you are ready, or click Show my changes."),
             ("Add the changes to the package", "Registry values and files that you choose. The Sandbox then closes by itself.")
         };
         var list = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, BackColor = Color.Transparent };
@@ -85,6 +92,7 @@ internal sealed class CaptureInSandboxForm : DialogForm
         footer.Controls.Add(_close, 2, 0);
         layout.Controls.Add(footer, 0, 2);
         _start.Click += async (_, _) => await RunAsync();
+        if (chat != null) Shown += async (_, _) => await RunAsync();
         _close.Click += (_, _) => Close();
         FormClosing += (_, e) =>
         {
@@ -93,6 +101,11 @@ internal sealed class CaptureInSandboxForm : DialogForm
             _stop.Cancel();
             _close.Enabled = false;
         };
+    }
+
+    private void Report(CaptureState state)
+    {
+        if (_chat != null) (state with { Number = ++_reports }).Write(_chat);
     }
 
     private void Step(int current, StatusKind kind = StatusKind.Busy, string? text = null)
@@ -121,19 +134,29 @@ internal sealed class CaptureInSandboxForm : DialogForm
             Session = await Task.Run(() => SandboxSession.Create(new SandboxOptions
             {
                 Apps = [.. _apps.Select(SandboxApp.From)], Network = _network.Checked, Theme = _settings.ThemeName, MachineView = _view,
-                CaptureToolFolder = SandboxTool.Prepare(token)
+                CaptureToolFolder = SandboxTool.Prepare(token), Chat = _chat != null
             }, ct: token, progress: progress));
             await Session.StartAsync(token);
             Step(step = 1);
+            CaptureState? last = null;
+            var asked = 0;
             while (!SandboxCapture.IsReady(Session.ResultFolder))
             {
                 await Task.Delay(500, token);
                 Session.Channel.CheckAlive();
-                switch (SandboxChannel.ReadText(Path.Combine(Session.ResultFolder, SandboxCaptureForm.StateFile), 20))
+                if (_chat != null && CaptureStep.Read(_chat) is { } wish && wish.Number > asked)
                 {
-                    case SandboxCaptureForm.StateSetup: Step(step = 2); break;
-                    case SandboxCaptureForm.StateReview: Step(step = 2, text: "Choose the changes in the Sandbox and click Add to package."); break;
-                    case SandboxCaptureForm.StateStopped: throw new OperationCanceledException("Stopped in the Sandbox.");
+                    asked = wish.Number;
+                    Session.Send(wish);
+                }
+                if (CaptureState.Read(Session.ResultFolder) is not { } state || state == last) continue;
+                last = state;
+                Report(state);
+                switch (state.Name)
+                {
+                    case CaptureState.Setup: Step(step = 2); break;
+                    case CaptureState.Review: Step(step = 2, text: "Choose the changes in the Sandbox and click Add to package."); break;
+                    case CaptureState.Stopped: throw new OperationCanceledException("Stopped in the Sandbox.");
                 }
             }
             Step(step = 3);
@@ -151,7 +174,10 @@ internal sealed class CaptureInSandboxForm : DialogForm
             _running = false;
             Session?.Dispose();
             Session = null;
+            Failed = true;
             Step(step, StatusKind.Danger, ex.Message);
+            Report(new(CaptureState.Problem));
+            if (_chat != null) Activate();
             _close.Text = "Close";
             _close.Enabled = true;
         }

@@ -22,12 +22,15 @@ public sealed record SandboxOptions
     /// <summary>Folder with IntunePrepTool.exe; the capture window then opens in the Sandbox.</summary>
     public string? CaptureToolFolder { get; init; }
     public string? Theme { get; init; }
+
+    /// <summary>The user follows the capture in the chat of an AI client.</summary>
+    public bool Chat { get; init; }
     /// <summary>The bitness in which the capture reads HKEY_LOCAL_MACHINE: that of the System app in the package.</summary>
     public PackageArchitecture MachineView { get; init; } = PackageArchitecture.X64;
 }
 
 /// <summary>What the agent and the capture window in the Sandbox need to know.</summary>
-public sealed record SandboxJob(bool Capture, string? Theme, PackageArchitecture MachineView, IReadOnlyList<SandboxJobApp> Apps);
+public sealed record SandboxJob(bool Capture, string? Theme, PackageArchitecture MachineView, IReadOnlyList<SandboxJobApp> Apps, bool Chat = false);
 public sealed record SandboxJobApp(string Name, string Context);
 
 /// <summary>
@@ -57,6 +60,9 @@ public sealed class SandboxSession : IDisposable
         ConfigurationFile = Path.Combine(folder, "IntunePrepTool.wsb");
         Channel = new SandboxChannel(Path.Combine(folder, "input", "commands"), ResultFolder) { IsOpen = IsRunning };
     }
+
+    /// <summary>Passes on what the user said in the chat. The capture window in the Sandbox reads it.</summary>
+    public void Send(CaptureStep step) => step.Write(Path.Combine(_folder, "input"));
 
     /// <summary>Writes the session folder. Nothing starts yet.</summary>
     public static SandboxSession Create(SandboxOptions options, string? root = null, CancellationToken ct = default, IProgress<string>? progress = null)
@@ -93,7 +99,7 @@ public sealed class SandboxSession : IDisposable
             if (options.CaptureToolFolder is { } tool) maps.Add((tool, ToolFolder, true));
 
             var job = new SandboxJob(options.CaptureToolFolder != null, options.Theme, options.MachineView,
-                [.. options.Apps.Select(a => new SandboxJobApp(a.Name, a.Context.ToString()))]);
+                [.. options.Apps.Select(a => new SandboxJobApp(a.Name, a.Context.ToString()))], options.Chat);
             File.WriteAllText(Path.Combine(input, "job.json"), JsonSerializer.Serialize(job));
             File.WriteAllText(Path.Combine(input, "agent.ps1"), AgentScript());
             File.WriteAllText(session.ConfigurationFile, Configuration(maps, options).ToString(), Encoding.UTF8);

@@ -133,7 +133,7 @@ internal sealed class PackageManagerEditor : EditorBase
     public PackageManagerEditor(PackageComponent component, PackageProject project)
     {
         AddSection(Header(Icons.For(component.Kind), component.Descriptor.DisplayName,
-            "The package manager must be available on the target device. Detection checks the installed package ID.", component, project));
+            "The package manager must be available on the target device. Detection checks the package ID and, when you enter a version, that this version or a newer one is installed.", component, project));
         AddActionName(component, project);
         if (component is WingetComponent w)
         {
@@ -143,7 +143,7 @@ internal sealed class PackageManagerEditor : EditorBase
             source.SelectedIndexChanged += (_, _) => { w.Source = (WingetSource)source.SelectedIndex; project.MarkDirty(); };
             AddSection(Field("Source", source));
             AddSearch("WinGet ID", () => w.Source == WingetSource.MsStore ? CatalogSource.Store : CatalogSource.Winget,
-                w.PackageId, v => w.PackageId = v, w.Version, v => w.Version = v);
+                w.PackageId, v => w.PackageId = v, w.Version, v => w.Version = v, w.DetectAnyVersion, v => w.DetectAnyVersion = v);
             AddSection(Field("Locale (optional)", BoundTextBox(w.Locale ?? "", v => w.Locale = v.Trim(), project, placeholder: "nl-NL")));
             AddSection(Ui.Secondary("The silent installation accepts source and package agreements. Check the vendor terms before running it.", S(500)));
         }
@@ -151,9 +151,9 @@ internal sealed class PackageManagerEditor : EditorBase
         {
             var ch = (ChocolateyComponent)component;
             AddSearch("Chocolatey package ID", () => CatalogSource.Chocolatey,
-                ch.PackageId, v => ch.PackageId = v, ch.Version, v => ch.Version = v);
+                ch.PackageId, v => ch.PackageId = v, ch.Version, v => ch.Version = v, ch.DetectAnyVersion, v => ch.DetectAnyVersion = v);
             AddSection(Arguments("Package parameters (optional)", ch.Params ?? "", v => ch.Params = v, project,
-                "Enter the value of --params. Requires Chocolatey CLI 2 or later for local detection."));
+                "Enter the value of --params."));
             AddSection(Ui.Secondary("Use a Scheduled task component for automatic updates.", S(500)));
             if (ch.AddWeeklyUpdateTask || ch.AddStartupUpdateTask)
             {
@@ -166,7 +166,7 @@ internal sealed class PackageManagerEditor : EditorBase
         LayoutSections();
 
         void AddSearch(string label, Func<CatalogSource> source, string id, Action<string> setId,
-            string? version, Action<string> setVersion)
+            string? version, Action<string> setVersion, bool any, Action<bool> setAny)
         {
             var input = BoundTextBox(id, v => setId(v.Trim()), project);
             var number = BoundTextBox(version ?? "", v => setVersion(v.Trim()), project);
@@ -174,6 +174,13 @@ internal sealed class PackageManagerEditor : EditorBase
             AddSection(find);
             AddSection(Field(label, input));
             AddSection(Field("Version (optional)", number));
+            var anyVersion = new ModernCheckBox("Detect any version, also an older one") { Checked = any, Margin = new Padding(0, 0, 0, S(12)) };
+            anyVersion.CheckedChanged += (_, _) => { setAny(anyVersion.Checked); project.MarkDirty(); };
+            var versionBox = number.Controls.OfType<TextBox>().Single();
+            void Follow() => anyVersion.Enabled = versionBox.Text.Trim().Length > 0;
+            versionBox.TextChanged += (_, _) => Follow();
+            Follow();
+            AddSection(anyVersion);
             find.Click += (_, _) =>
             {
                 var box = input.Controls.OfType<TextBox>().Single();

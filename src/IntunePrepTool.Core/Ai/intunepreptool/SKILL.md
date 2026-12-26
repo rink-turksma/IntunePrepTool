@@ -13,7 +13,12 @@ Paths are relative to the configured package folder. `ipt_info` lists the packag
   - EXE: common installers get their silent arguments by themselves. Otherwise look them up for that product; do not guess. Then `ipt_exe_uninstall`.
   - PowerShell: show the code to the user before you make the package. Stop with an exit code other than 0 on an error, and write an uninstall script too.
 - New version: `ipt_update`, with `file` for a new installer or `code` for a new script. The original stays. Report the notes.
+- Settings of the app: after a new package with an installer, ask once whether the user wants to set up the app first, for example a server name or turning off a welcome screen. Only after a yes: `ipt_capture`. It opens Windows Sandbox and installs the package there.
+  - Follow `next` in each answer. When it is the user's turn, say in one or two sentences what to do, then stop. Do not call tools until the user answers.
+  - The user says it is done: `step` show. Then the user checks the list in the Sandbox and clicks **Add to package**, or agrees here: `step` add.
+  - You only get numbers. Do not guess which settings were changed. Say it when the package got an extra app.
 - Then `ipt_build`, then `ipt_test`. While a job runs, call `ipt_status` with its number.
+- Documentation, when the user asks for it: `ipt_document`. It uses the template that the user chose. Best after the upload, because then the Intune app IDs are in it. Say which file was made; do not write a document yourself.
 - Upload, only when the user asks for it: `ipt_plan_upload`, show the tenant, the apps and new or update, then `ipt_publish`. IntunePrepTool opens its upload window and the user decides there. Never click in a window of IntunePrepTool. If it was closed or the outcome is unknown, ask before you try again.
 - Assignments of an uploaded app, only when the user asks for it: `ipt_change_assignments` with exact group names. Say first what you will ask for. The user saves in the window.
 

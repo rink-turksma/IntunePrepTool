@@ -52,6 +52,9 @@ internal sealed class TenantsView : AppView
     {
         var add = new ModernButton("Add tenant", ButtonVariant.Primary, Icons.Add);
         add.Click += (_, _) => AddTenant();
+        var existing = new ModernButton("Add existing…", ButtonVariant.Secondary, Icons.Download);
+        existing.Click += (_, _) => AddExistingTenant();
+        yield return existing;
         yield return add;
     }
 
@@ -92,6 +95,8 @@ internal sealed class TenantsView : AppView
             b.Margin = new Padding(0, S(18), 0, 0);
             b.Click += (_, _) => AddTenant();
         }), stretch: false);
+        card.Add(Ui.Secondary("Did you add the tenant on another PC already? Export its .pfx there and use Add existing here.")).Margin = new Padding(0, S(18), 0, S(6));
+        card.Add(new ModernButton("Add existing…", ButtonVariant.Secondary, Icons.Download).With(b => b.Click += (_, _) => AddExistingTenant()), stretch: false);
         _details.Add(card);
         _details.ResumeLayout();
     }
@@ -238,6 +243,16 @@ internal sealed class TenantsView : AppView
                 dialog.ConnectionOk ? "The app registration works. You can upload to this tenant."
                     : "The app registration was created, but the connection test did not succeed yet. Try Test connection again in a minute.");
         }
+    }
+
+    private void AddExistingTenant()
+    {
+        if (_busy) return;
+        using var dialog = new ExistingTenantForm(_shell.Services);
+        if (dialog.ShowDialog(_shell.Window) != DialogResult.OK || dialog.Result is not { } result) return;
+        Reload(result.Tenant.Name);
+        if (result.Warning is null) _message.Show(StatusKind.Success, $"{result.Tenant.Name} added", "The app registration works. You can upload to this tenant.");
+        else _message.Show(StatusKind.Warning, $"{result.Tenant.Name} added, but it cannot use Intune yet", result.Warning + " Use Update permissions, then Test connection.");
     }
 
     private void SaveGeneral(Tenant tenant, string name, string privacyUrl)
@@ -390,7 +405,9 @@ internal sealed class TenantsView : AppView
         try
         {
             TenantCertificates.ExportPfx(tenant.CertificateThumbprint, save.FileName, password);
-            _message.Show(StatusKind.Success, "Certificate exported", $"{save.FileName}. Keep this file safe: anyone with the file and password can upload to this tenant.");
+            TenantDetails.Write(tenant, save.FileName);
+            _message.Show(StatusKind.Success, "Certificate exported", $"{save.FileName}. Keep this file safe: anyone with the file and password can upload to this tenant. " +
+                $"On the other PC choose Tenants → Add existing. Take {Path.GetFileName(TenantDetails.PathFor(save.FileName))} along: it fills in the IDs and holds no secrets.");
         }
         catch (Exception ex) when (ex is InvalidOperationException or IOException or UnauthorizedAccessException)
         {

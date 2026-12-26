@@ -50,6 +50,12 @@ internal static class Program
                 return;
             }
 
+            if (args is [Core.Sandbox.CaptureRequest.Option, var capture])
+            {
+                RequestedCapture.Run(services, capture);
+                return;
+            }
+
             Application.Run(new MainForm(services));
         }
         catch (Exception ex)

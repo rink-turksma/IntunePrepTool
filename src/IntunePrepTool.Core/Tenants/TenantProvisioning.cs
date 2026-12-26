@@ -340,22 +340,21 @@ public sealed class TenantConnection(HttpClient http)
     }
 
     /// <summary>The "roles" claim of an access token (application permissions), for display.</summary>
-    public static IReadOnlyList<string> Roles(string accessToken)
+    public static IReadOnlyList<string> Roles(string accessToken) => Payload(accessToken)?["roles"] is JsonArray roles
+        ? roles.OfType<JsonValue>().Select(r => r.TryGetValue<string>(out var text) ? text : string.Empty).Where(r => r.Length > 0).ToList()
+        : [];
+
+    /// <summary>A text claim of an access token.</summary>
+    public static string? Claim(string accessToken, string name) =>
+        Payload(accessToken)?[name] is JsonValue value && value.TryGetValue<string>(out var text) ? text : null;
+
+    private static JsonObject? Payload(string accessToken)
     {
         var parts = accessToken.Split('.');
-        if (parts.Length < 2) return [];
+        if (parts.Length < 2) return null;
         var payload = parts[1].Replace('-', '+').Replace('_', '/');
         payload = payload.PadRight(payload.Length + (4 - payload.Length % 4) % 4, '=');
-        try
-        {
-            using var json = JsonDocument.Parse(Encoding.UTF8.GetString(Convert.FromBase64String(payload)));
-            return json.RootElement.TryGetProperty("roles", out var roles)
-                ? roles.EnumerateArray().Select(r => r.GetString() ?? string.Empty).Where(r => r.Length > 0).ToList()
-                : [];
-        }
-        catch (Exception ex) when (ex is FormatException or JsonException)
-        {
-            return [];
-        }
+        try { return JsonNode.Parse(Encoding.UTF8.GetString(Convert.FromBase64String(payload))) as JsonObject; }
+        catch (Exception ex) when (ex is FormatException or JsonException) { return null; }
     }
 }

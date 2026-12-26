@@ -21,6 +21,22 @@ internal sealed class JobList(TimeSpan wait) : IAsyncDisposable
         /// <summary>What happens now, in our own words: never output of a script.</summary>
         public string Stage { get; set; } = "starting";
 
+        /// <summary>What the client should do while the job runs.</summary>
+        public string Next { get; private set; } = Poll;
+        private const string Poll = "Call ipt_status with this job number.";
+        private TaskCompletionSource _turn = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        /// <summary>Ends when the user has to do something: the client must hear that at once.</summary>
+        public Task UserTurn => Volatile.Read(ref _turn).Task;
+
+        public void Working(string stage) => (Stage, Next) = (stage, Poll);
+
+        public void AskUser(string stage, string next)
+        {
+            (Stage, Next) = (stage, next);
+            Interlocked.Exchange(ref _turn, new(TaskCreationOptions.RunContinuationsAsynchronously)).TrySetResult();
+        }
+
         public int Seconds => (int)_watch.Elapsed.TotalSeconds;
         public void End() => _watch.Stop();
     }
@@ -31,11 +47,13 @@ internal sealed class JobList(TimeSpan wait) : IAsyncDisposable
     public async Task<(JsonElement Data, bool Failed)> StartAsync(string kind, Func<Job, Task<JsonObject>> work, CancellationToken ct)
     {
         Job job;
+        Task turn;
         lock (_gate)
         {
             if (_jobs.Values.FirstOrDefault(j => !j.Work.IsCompleted) is { } busy)
                 return (JsonSerializer.SerializeToElement(new { error = "Another job is running.", job = busy.Id, next = "Wait for it with ipt_status, or cancel it there." }), true);
             job = new Job(_jobs.Count + 1, kind);
+            turn = job.UserTurn;
             job.Work = Task.Run(async () =>
             {
                 try { return await work(job).ConfigureAwait(false); }
@@ -45,27 +63,30 @@ internal sealed class JobList(TimeSpan wait) : IAsyncDisposable
             });
             _jobs.Add(job.Id, job);
         }
-        return await WaitAsync(job, ct).ConfigureAwait(false);
+        return await WaitAsync(job, turn, ct).ConfigureAwait(false);
     }
 
-    public async Task<(JsonElement Data, bool Failed)> StatusAsync(int id, bool cancel, CancellationToken ct)
+    /// <param name="before">Something that changes the job; the answer waits for what follows from it.</param>
+    public async Task<(JsonElement Data, bool Failed)> StatusAsync(int id, bool cancel, CancellationToken ct, Action? before = null)
     {
         Job? job;
         lock (_gate) job = _jobs.GetValueOrDefault(id);
         if (job is null) return (JsonSerializer.SerializeToElement(new { error = "Unknown job. Jobs end when the client closes the server." }), true);
+        var turn = job.UserTurn;
         if (cancel) await job.Stop.CancelAsync().ConfigureAwait(false);
-        return await WaitAsync(job, ct).ConfigureAwait(false);
+        if (!job.Work.IsCompleted) before?.Invoke();
+        return await WaitAsync(job, turn, ct).ConfigureAwait(false);
     }
 
-    private async Task<(JsonElement, bool)> WaitAsync(Job job, CancellationToken ct)
+    private async Task<(JsonElement, bool)> WaitAsync(Job job, Task turn, CancellationToken ct)
     {
-        await Task.WhenAny(job.Work, Task.Delay(wait, ct)).ConfigureAwait(false);
+        await Task.WhenAny(job.Work, turn, Task.Delay(wait, ct)).ConfigureAwait(false);
         var answer = new JsonObject { ["schema"] = 1, ["job"] = job.Id, ["kind"] = job.Kind, ["seconds"] = job.Seconds };
         if (!job.Work.IsCompleted)
         {
             answer["state"] = job.Stop.IsCancellationRequested ? "cancelling" : "running";
             answer["stage"] = job.Stage;
-            answer["next"] = "Call ipt_status with this job number.";
+            answer["next"] = job.Next;
             return (JsonSerializer.SerializeToElement(answer), false);
         }
         var result = await job.Work.ConfigureAwait(false);

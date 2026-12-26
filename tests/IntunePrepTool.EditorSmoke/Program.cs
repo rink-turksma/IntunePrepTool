@@ -201,6 +201,20 @@ internal static partial class Program
             }
             return;
         }
+        if (args is ["--existing-tenant"])
+        {
+            try
+            {
+                ApplicationConfiguration.Initialize();
+                CheckExistingTenant();
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine(ex);
+                Environment.ExitCode = 1;
+            }
+            return;
+        }
         if (args is ["--sandbox-exe"])
         {
             try

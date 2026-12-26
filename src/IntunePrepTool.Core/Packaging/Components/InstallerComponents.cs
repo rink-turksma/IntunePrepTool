@@ -143,6 +143,13 @@ public sealed class WingetComponent : PackageComponent
 
     public string PackageId { get; set; } = string.Empty;
     public string? Version { get; set; }
+
+    /// <summary>Detection only looks whether the app is there. Otherwise a given version is the lowest that counts.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool DetectAnyVersion { get; set; }
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? MinimumVersion => DetectAnyVersion || string.IsNullOrWhiteSpace(Version) ? null : Version.Trim();
     public string? Locale { get; set; }
     public WingetSource Source { get; set; } = WingetSource.Winget;
 
@@ -161,6 +168,13 @@ public sealed class ChocolateyComponent : PackageComponent
 
     public string PackageId { get; set; } = string.Empty;
     public string? Version { get; set; }
+
+    /// <summary>Detection only looks whether the app is there. Otherwise a given version is the lowest that counts.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool DetectAnyVersion { get; set; }
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? MinimumVersion => DetectAnyVersion || string.IsNullOrWhiteSpace(Version) ? null : Version.Trim();
     public string? Params { get; set; }
     public bool AddWeeklyUpdateTask { get; set; }
     public bool AddStartupUpdateTask { get; set; }
