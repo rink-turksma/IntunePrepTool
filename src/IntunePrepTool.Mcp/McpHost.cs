@@ -85,13 +85,17 @@ internal static class McpHost
         await server.RunAsync();
     }
 
-    internal sealed record ServerOptions(PackageInspector? Packages, AiAccess Access, ActionServices Services);
+    internal sealed record ServerOptions(PackageInspector? Packages, AiAccess Access, ActionServices Services)
+    {
+        /// <summary>One set for all calls: it remembers what a Sandbox found.</summary>
+        public PackageActions? Actions { get; } = Packages is { } packages ? new PackageActions(packages, Services) : null;
+    }
 
     internal static McpServer Create(ServerOptions settings, JobList jobs, Func<McpServerOptions, ITransport> transport)
     {
         var names = settings.Packages is null ? ["ipt_info"] : McpTools.For(settings.Access);
         var tools = AllTools.Where(t => names.Contains(t.Name)).ToArray();
-        var actions = settings.Packages is { } packages ? new PackageActions(packages, settings.Services) : null;
+        var actions = settings.Actions;
         var options = new McpServerOptions
         {
             ServerInfo = new Implementation { Name = "intunepreptool", Version = Version },

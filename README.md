@@ -21,13 +21,13 @@ On first start IntunePrepTool opens **Prerequisites**: one click installs everyt
 
 ## Use IntunePrepTool from an AI client
 
-The Claude app, Claude Code, OpenAI Codex and GitHub Copilot can work with your packages through a local [Model Context Protocol](https://modelcontextprotocol.io) server. The server is part of `IntunePrepTool.exe` (option `--mcp`): the client starts it in the background, it opens no window and listens on no port. What it answers is sent to the model of your client.
+The Claude app, Claude Code, OpenAI Codex and GitHub Copilot can work with your packages through a local [Model Context Protocol](https://modelcontextprotocol.io) server. The server is part of `IntunePrepTool.exe` (option `--mcp`): the client starts it in the background, it opens no window and listens on no port, unless you start the server for another AI tool yourself. What it answers is sent to the model of your client.
 
 ### Settings → AI skills
 
 1. Open **Settings → AI skills**. Choose a client and a dedicated folder with saved packages on a local drive. Each client can have its own folder.
 2. **Include skill** adds short instructions for the AI. Choose what the client may do: **Create, build and test** lets this client also make packages, build them and test them in Windows Sandbox. **Also ask for uploads** adds a request for an upload, which you approve in IntunePrepTool. **Read only** is the default.
-3. **Connect** adds an entry named `intunepreptool` to your settings of that client. Use **Update** after a change or after moving the program. **Remove** disconnects the client.
+3. **Connect** adds an entry named `intunepreptool` to your settings of that client. Use **Update** after a change. Clients start a copy in `%LOCALAPPDATA%\IntunePrepTool\Server`, so a new portable version needs no new connection: open it once and restart the client. An installed IntunePrepTool is used in place. **Remove** disconnects the client.
 4. **Test server** starts the server and checks its answer. It opens no package and does not start the AI client.
 5. Restart the client and use **Copy prompt**. Codex starts a conversation after one second: if the tools are missing the first time, start a new conversation. Claude Code first asks whether you trust the folder.
 
@@ -37,7 +37,13 @@ The Claude app, Claude Code, OpenAI Codex and GitHub Copilot can work with your 
 2. Quit Claude with its icon near the clock and start it again. Closing the window is not enough. The server is then listed under **Settings → Desktop app → Extensions → Manage → Local MCP servers**.
 3. Choose **Save skill…** and add the file in Claude: **Plugins → Add → Upload plugin**. The app takes skills from your account, not from a folder on your PC.
 
-**Save skill…** at the bottom of the page also works for another AI tool: a zip with the skill folder, or only `SKILL.md`.
+**GitHub Copilot** and **OpenAI Codex**: the Windows app uses the same settings as the command line, so one connection covers both.
+
+**Another AI tool:** use the card **Other AI tool**. Choose a folder and what the tool may do.
+
+- **Copy settings** gives the command as JSON, for a tool that starts MCP servers itself. Some tools use `servers` instead of `mcpServers`.
+- **Start server** is for a tool that only takes an address. The server runs in IntunePrepTool at `http://localhost:47853/mcp` until you stop it or close the program. It answers only programs on this PC that send the key, and refuses web pages. **Copy address and key** gives both as JSON: treat the key as a password. **New key** locks out tools with the old one.
+- **Save skill…** saves the instructions as a zip with the skill folder, or only `SKILL.md`.
 
 An example with **Create, build and test**: *Update Demo with Demo-2.msi and test it in Windows Sandbox.*
 

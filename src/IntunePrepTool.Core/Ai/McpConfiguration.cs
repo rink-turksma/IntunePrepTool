@@ -13,13 +13,15 @@ internal static class McpConfiguration
     private const string Begin = "# IntunePrepTool managed server";
     private const string End = "# End IntunePrepTool managed server";
 
+    public static string[] Arguments(string command, string root, AiAccess access) =>
+    [
+        .. Path.GetFileNameWithoutExtension(command).Equals("IntunePrepTool.Mcp", StringComparison.OrdinalIgnoreCase) || command.EndsWith(".Mcp", StringComparison.Ordinal) ? [] : new[] { McpTools.ServerOption },
+        "--package-root", root, .. McpTools.Options(access)
+    ];
+
     public static string Entry(AiClient client, string command, string root, AiAccess access)
     {
-        string[] args =
-        [
-            .. Path.GetFileNameWithoutExtension(command).Equals("IntunePrepTool.Mcp", StringComparison.OrdinalIgnoreCase) || command.EndsWith(".Mcp", StringComparison.Ordinal) ? [] : new[] { McpTools.ServerOption },
-            "--package-root", root, .. McpTools.Options(access)
-        ];
+        var args = Arguments(command, root, access);
         return client switch
         {
             // Codex runs these tools without a question by default. The other clients ask by themselves.
@@ -27,7 +29,7 @@ internal static class McpConfiguration
                 $"args = {JsonSerializer.Serialize(args)}", .. access > AiAccess.Read ? new[] { $"{Approval} = \"writes\"" } : [], End]),
             AiClient.ClaudeCode => JsonSerializer.Serialize(new { type = "stdio", command, args }),
             AiClient.ClaudeDesktop => JsonSerializer.Serialize(new { command, args }),
-            AiClient.CopilotCli => JsonSerializer.Serialize(new { type = "local", command, args, tools = McpTools.For(access) }),
+            AiClient.CopilotCli => JsonSerializer.Serialize(new { type = "local", command, args, tools = new[] { "*" } }),
             _ => throw new ArgumentOutOfRangeException(nameof(client))
         };
     }

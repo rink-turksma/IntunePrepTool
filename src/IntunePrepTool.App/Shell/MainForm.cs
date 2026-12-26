@@ -124,6 +124,12 @@ internal sealed class MainForm : Form, IShell
             _ = Services.Prerequisites.CheckAllAsync();
         if (Services.Settings.CheckPrerequisitesAtStartup)
             _ = Services.CheckForUpdateAsync(AppVersion);
+        // AI clients start a copy in a fixed place: a newer version replaces it here.
+        _ = Task.Run(() =>
+        {
+            try { new Core.Ai.AiServerCopy(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), Environment.ProcessPath ?? "").RefreshWhenUsed(); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { CrashReporter.Log(ex, "Copy for AI clients"); }
+        });
 
         // First start: open the prerequisites screen so the user can set up the tools in one go.
         if (!Services.Settings.PrerequisitesIntroShown)
@@ -510,6 +516,13 @@ internal sealed class MainForm : Form, IShell
             return true;
         }
         return base.ProcessCmdKey(ref msg, keyData);
+    }
+
+    protected override void OnFormClosed(FormClosedEventArgs e)
+    {
+        base.OnFormClosed(e);
+        // Also ends a test that an AI tool started: its Windows Sandbox closes with it.
+        if (Views.LocalAiServer.Running) Task.Run(Views.LocalAiServer.StopAsync).Wait(TimeSpan.FromSeconds(10));
     }
 
     protected override void OnFormClosing(FormClosingEventArgs e)

@@ -109,6 +109,43 @@ internal static partial class Program
             Check(claude.Root == packages && !claude.Skill.Checked, "Update or refresh failed.");
             Check(claude.Access.SelectedIndex == 2 && manager.Inspect(AiClient.ClaudeCode).Access == AiAccess.Upload, "Permission for changes was not saved.");
             Check(cards[AiClient.CopilotCli].Access.SelectedIndex == 0, "Permission leaked to another client.");
+            // Another AI tool: settings to copy, and a real server in this program.
+            var other = Descendants(view).OfType<OtherAiCard>().Single();
+            Check(!other.CopySettings.Enabled && !other.Start.Enabled && !other.CopyAddress.Enabled, "The other tool needs a folder first.");
+            void Settle(Func<bool> done)
+            {
+                var timer = Stopwatch.StartNew();
+                while (!done() && timer.Elapsed < TimeSpan.FromSeconds(15)) { Application.DoEvents(); Thread.Sleep(10); }
+                Check(done(), "The card of the other tool did not finish: " + string.Join(" | ", Descendants(other).OfType<Label>().Select(l => l.Text)));
+            }
+            other.Folder.PerformClick();
+            Settle(() => other.Enabled && other.CopySettings.Enabled);
+            other.Access.SelectedIndex = 1;
+            Settle(() => other.Enabled);
+            other.CopySettings.PerformClick();
+            Settle(() => other.Copied.Contains("--allow-changes") && other.Copied.Contains("--package-root"));
+            other.Start.PerformClick();
+            Settle(() => other.Enabled && LocalAiServer.Running && other.CopyAddress.Enabled);
+            other.CopyAddress.PerformClick();
+            var entry = System.Text.Json.Nodes.JsonNode.Parse(other.Copied)!["mcpServers"]!["intunepreptool"]!;
+            using (var http = new HttpClient())
+            {
+                async Task<string> List(string? key)
+                {
+                    using var request = new HttpRequestMessage(HttpMethod.Post, entry["url"]!.ToString()) { Content = new StringContent("""{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}""", System.Text.Encoding.UTF8, "application/json") };
+                    request.Headers.Accept.ParseAdd("application/json, text/event-stream");
+                    if (key is not null) request.Headers.TryAddWithoutValidation("Authorization", key);
+                    using var response = await http.SendAsync(request);
+                    return $"{(int)response.StatusCode} {await response.Content.ReadAsStringAsync()}";
+                }
+                var answer = Task.Run(() => List(entry["headers"]!["Authorization"]!.ToString())).GetAwaiter().GetResult();
+                Check(answer.StartsWith("200") && answer.Contains("ipt_build") && !answer.Contains("ipt_publish"), "Unexpected answer: " + answer);
+                Check(Task.Run(() => List(null)).GetAwaiter().GetResult().StartsWith("401"), "A tool without the key must be refused.");
+            }
+            Descendants(view).OfType<ScrollStack>().Single().ScrollControlIntoView(other);
+            Layout(960, 860, "other");
+            other.Start.PerformClick();
+            Settle(() => other.Enabled && !LocalAiServer.Running);
             custom = true;
             Click(refresh);
             var codex = cards[AiClient.Codex];
@@ -138,7 +175,7 @@ internal static partial class Program
             }
             Check(missingRefresh.Enabled && Descendants(missing).OfType<AiClientCard>().All(c => !c.Test.Enabled && !c.Connect.Enabled),
                 "Missing server must block connection.");
-            Console.WriteLine("AI settings passed: 4 temporary profiles, 4 real MCP probes, update, reload, removal, custom and external profile, missing server, 2 widths.");
+            Console.WriteLine("AI settings passed: 4 temporary profiles, 4 real MCP probes, another tool with a real local server, update, reload, removal, custom and external profile, missing server, 2 widths.");
         }
         finally { temp.Delete(true); }
     }

@@ -91,8 +91,9 @@ internal sealed class AiClientCard : StackCard
     {
         var app = Client == AiClient.ClaudeDesktop;
         _location.Text = app ? location.Path is null ? "App not found on this PC" : "Chat, Cowork and Code in the Windows app"
-            : location.Path is null ? "CLI not found on PATH"
+            : location.Path is null ? location.App ? "App found, CLI not found on PATH" : "CLI not found on PATH"
             : string.IsNullOrWhiteSpace(location.Version) ? "CLI detected" : "CLI " + location.Version;
+        if (location is { App: true, Path: not null }) _location.Text += " · App found";
         _tip.SetToolTip(_location, location.Path ?? (app ? "Install the Claude app and start it once, then refresh." : "Install the client or check PATH, then refresh."));
         available &= !app || location.Path is not null;
         if (status is null)

@@ -3,7 +3,7 @@ using IntunePrepTool.Core.Ai;
 
 namespace IntunePrepTool.App.Views;
 
-internal sealed record AiClientLocation(string? Path, string? Version, string? Override)
+internal sealed record AiClientLocation(string? Path, string? Version, string? Override, bool App = false)
 {
     internal static AiClientLocation Find(AiClient client, string home)
     {
@@ -14,6 +14,14 @@ internal sealed record AiClientLocation(string? Path, string? Version, string? O
             AiClient.Codex => ("codex", "CODEX_HOME", ".codex"),
             AiClient.CopilotCli => ("copilot", "COPILOT_HOME", ".copilot"),
             _ => throw new ArgumentOutOfRangeException(nameof(client))
+        };
+        // The windows app of the same maker uses the same settings as its command line.
+        var local = System.IO.Path.Combine(home, "AppData", "Local");
+        var app = client switch
+        {
+            AiClient.Codex => Any(System.IO.Path.Combine(local, "Packages"), "OpenAI.Codex_*"),
+            AiClient.CopilotCli => Any(local, "copilot-desktop-*") || Any(local, "com.github.githubapp"),
+            _ => false
         };
         var custom = Environment.GetEnvironmentVariable(variable);
         var alternate = !string.IsNullOrWhiteSpace(custom) &&
@@ -37,9 +45,15 @@ internal sealed record AiClientLocation(string? Path, string? Version, string? O
                     try { version = FileVersionInfo.GetVersionInfo(file).ProductVersion; }
                     catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception) { }
                 }
-                return new(file, version, alternate ? variable : null);
+                return new(file, version, alternate ? variable : null, app);
             }
         }
-        return new(null, null, alternate ? variable : null);
+        return new(null, null, alternate ? variable : null, app);
+
+        static bool Any(string folder, string pattern)
+        {
+            try { return Directory.Exists(folder) && Directory.EnumerateDirectories(folder, pattern).Any(); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
+        }
     }
 }

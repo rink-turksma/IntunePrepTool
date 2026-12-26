@@ -9,9 +9,11 @@ internal sealed class AiSkillsView : AppView
     private readonly AiProfileManager _manager;
     private readonly string _home;
     private readonly string _server;
+    private readonly AiServerCopy _copy;
     private readonly Func<AiClient, AiClientLocation> _locate;
     private readonly Func<string?, string?> _choose;
     private readonly List<AiClientCard> _cards = [];
+    private readonly OtherAiCard _other;
     private readonly CancellationTokenSource _stop = new();
     private ModernButton? _refresh;
     private readonly Label _note = Ui.Secondary("");
@@ -38,6 +40,7 @@ internal sealed class AiSkillsView : AppView
         _home = home;
         _manager = new AiProfileManager(home);
         _server = server;
+        _copy = new AiServerCopy(home, server);
         _locate = locate ?? (client => AiClientLocation.Find(client, home));
         _choose = choose ?? ChooseFolder;
         Controls.Add(_list);
@@ -61,13 +64,15 @@ internal sealed class AiSkillsView : AppView
             card.Connect.Click += async (_, _) => await ApplyAsync(card, false);
             card.Remove.Click += async (_, _) => await ApplyAsync(card, true);
             card.Test.Click += async (_, _) => await ProbeAsync(card);
-            card.SaveSkill.Click += (_, _) => SaveSkill();
+            card.SaveSkill.Click += (_, _) => SaveSkill(card.Message);
         }
+
+        _other = _list.Add(new OtherAiCard(home, _copy, () => AiServerProbe.Available(_server), current => _choose(current), SaveSkill));
 
         var help = _list.Add(new StackCard { Padding = new Padding(S(18), S(12), S(18), S(12)) });
         help.Add(Ui.Section("Verify access in your client"));
         help.Add(Ui.Secondary("Restart the client after connecting, then try this prompt. Claude Code and Copilot also need the CLI or app itself. " +
-            "Another AI tool can use the skill too: save it here and add it to that tool."));
+            (_copy.IsCopy ? "Clients start a copy of this program in " + Path.GetDirectoryName(_copy.Target) + ". A newer version replaces it when you open it, and the client uses it after a restart." : "")));
         help.Add(_prompt);
         var copy = new ModernButton("Copy prompt", ButtonVariant.Secondary, Icons.Copy);
         copy.Click += (_, _) =>
@@ -75,11 +80,7 @@ internal sealed class AiSkillsView : AppView
             try { Clipboard.SetText(_prompt.Text); copy.Text = "Copied"; }
             catch (System.Runtime.InteropServices.ExternalException) { copy.Text = "Clipboard busy · Retry"; }
         };
-        var save = new ModernButton("Save skill…", ButtonVariant.Secondary, Icons.Save);
-        save.Click += (_, _) => SaveSkill();
-        var buttons = Ui.Row();
-        buttons.Controls.AddRange([copy, save]);
-        help.Add(buttons, false);
+        help.Add(copy, false);
         _list.Enabled = false;
     }
 
@@ -96,7 +97,7 @@ internal sealed class AiSkillsView : AppView
         return picker.ShowDialog(FindForm()) == DialogResult.OK ? picker.SelectedPath : null;
     }
 
-    private void SaveSkill()
+    private void SaveSkill(Action<string, Color> message)
     {
         using var dialog = new SaveFileDialog
         {
@@ -107,11 +108,11 @@ internal sealed class AiSkillsView : AppView
         try
         {
             AiProfileManager.SaveSkill(dialog.FileName);
-            _cards[0].Message("Skill saved. In Claude, open Plugins, choose Add, Upload plugin and select " + Path.GetFileName(dialog.FileName) + ".", Theme.Success);
+            message("Skill saved as " + Path.GetFileName(dialog.FileName) + ". " + (message == _other.Message ? "Add it to your AI tool. A tool without skills can use the text of SKILL.md as instructions." : "In Claude, open Plugins and choose Add, Upload plugin."), Theme.Success);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            _cards[0].Message("The skill could not be saved: " + ex.Message, Theme.Danger);
+            message("The skill could not be saved: " + ex.Message, Theme.Danger);
         }
     }
 
@@ -155,7 +156,7 @@ internal sealed class AiSkillsView : AppView
                     return (location, location.Override is null ? _manager.Inspect(card.Client) : null);
                 });
                 if (IsDisposed) return;
-                card.ShowProfile(location, status, available, changed is not null && card != changed, _server);
+                card.ShowProfile(location, status, available, changed is not null && card != changed, _copy.Target);
             }
             catch (Exception ex) when (ex is not OutOfMemoryException)
             {
@@ -185,7 +186,8 @@ internal sealed class AiSkillsView : AppView
                 else
                 {
                     if (!AiServerProbe.Available(_server)) throw new FileNotFoundException();
-                    _manager.Install(card.Client, _server, root!, skill, access);
+                    _copy.Refresh();
+                    _manager.Install(card.Client, _copy.Target, root!, skill, access);
                 }
             });
             if (IsDisposed) return;
@@ -219,7 +221,7 @@ internal sealed class AiSkillsView : AppView
         try
         {
             var token = _stop.Token;
-            var version = await Task.Run(() => AiServerProbe.CheckAsync(_server, root, token), token);
+            var version = await Task.Run(() => AiServerProbe.CheckAsync(File.Exists(_copy.Target) ? _copy.Target : _server, root, token), token);
             if (!IsDisposed) card.Message($"Local server {version} responded. Verify client access with the example prompt below.", Theme.Success);
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
