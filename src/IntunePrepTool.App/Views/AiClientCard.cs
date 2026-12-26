@@ -13,7 +13,7 @@ internal sealed class AiClientCard : StackCard
     internal readonly ModernButton Test = new("Test server", ButtonVariant.Secondary, Icons.Check);
     internal readonly ModernButton Remove = new("Remove", ButtonVariant.Subtle, Icons.Delete);
     internal readonly ModernCheckBox Skill = new("Include skill");
-    internal readonly ModernComboBox Access = new() { Width = S(250), AccessibleName = "What this client may do" };
+    internal readonly ModernComboBox Access = new() { Width = S(200), MinimumSize = new Size(S(200), 0), AccessibleName = "What this client may do" };
     private readonly Pill _server = new("Checking…");
     private readonly Pill _skill = new("Skill");
     private readonly Label _location = Ui.Caption("");
@@ -44,7 +44,7 @@ internal sealed class AiClientCard : StackCard
         Add(_path.With(l => l.Margin = new Padding(0, 0, 0, S(10))));
         var actions = Ui.Row();
         actions.WrapContents = true;
-        actions.Controls.AddRange([Folder, Access.With(a => a.Margin = new Padding(0, S(4), S(12), 0)), Skill, Connect, Test, Remove]);
+        actions.Controls.AddRange([Folder, Access.With(a => a.Margin = new Padding(0, S(2), S(12), 0)), Skill, Connect, Test, Remove]);
         Access.Items.AddRange(["Read only", "Create, build and test", "Also ask for uploads"]);
         Access.SelectedIndex = 0;
         _tip.SetToolTip(Access, "Create, build and test: new packages and versions in the folder, tests in Windows Sandbox. Also ask for uploads: IntunePrepTool opens its upload window and you decide there.");

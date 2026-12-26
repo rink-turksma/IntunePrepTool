@@ -55,6 +55,8 @@ internal static partial class Program
                     $"Unexpected horizontal scrolling at {width}, viewport {stack.ClientSize}, content {stack.Controls[0].Size}");
                 foreach (var card in Descendants(view).OfType<AiClientCard>())
                 {
+                    foreach (string item in card.Access.Items)
+                        Check(TextRenderer.MeasureText(item, card.Access.Font).Width < card.Access.Width - 30, $"No room for '{item}' in {card.Access.Width}");
                     foreach (var control in Descendants(card).Where(c => c.Visible && c is ModernButton or ModernCheckBox or ModernComboBox or Pill))
                     {
                         var bounds = card.RectangleToClient(control.RectangleToScreen(control.ClientRectangle));
