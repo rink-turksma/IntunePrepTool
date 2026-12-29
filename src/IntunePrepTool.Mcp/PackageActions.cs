@@ -829,7 +829,7 @@ internal sealed class PackageActions(PackageInspector packages, ActionServices p
         if (apps.Count == 0) throw new ActionException("This package has no app.", null, "path");
         CheckInputs(project);
         if (!pc.SandboxAvailable()) throw new ActionException("Windows Sandbox is not installed.", "Install it on the Prerequisites page of IntunePrepTool.");
-        if (pc.Capture is not { } capture) throw new ActionException("This server cannot open a window.", "Connect the client again under Settings, Skills & MCP in IntunePrepTool.");
+        if (pc.Capture is not { } capture) throw new ActionException("This server cannot open a window.", "Connect the client again under Settings, AI: skills & MCP in IntunePrepTool.");
         try { foreach (var chosen in apps) PackageBuild.Validate(project, chosen, installTest: true); }
         catch (InvalidOperationException) { throw new ActionException("This package is not complete.", "Run ipt_validate."); }
         var file = project.FilePath!;
@@ -1032,7 +1032,7 @@ internal sealed class PackageActions(PackageInspector packages, ActionServices p
         if (changes.Count == 0) throw new ActionException("Nothing to change.", "Give set, remove or both.", "set", "remove");
         if (changes.Select(c => (c.Target is AssignmentTargetKind.UserGroup ? AssignmentTargetKind.DeviceGroup : c.Target, c.Group?.ToUpperInvariant())).Distinct().Count() != changes.Count)
             throw new ActionException("A target is given twice.", "Give each target once.", "set", "remove");
-        if (pc.AskAssignments is not { } ask) throw new ActionException("This server cannot open a window.", "Connect the client again under Settings, Skills & MCP in IntunePrepTool.");
+        if (pc.AskAssignments is not { } ask) throw new ActionException("This server cannot open a window.", "Connect the client again under Settings, AI: skills & MCP in IntunePrepTool.");
         var request = new AssignmentRequest(tenant.Name, id, chosen.DisplayName, changes);
         return async job =>
         {
@@ -1099,7 +1099,7 @@ internal sealed class PackageActions(PackageInspector packages, ActionServices p
         var plan = Prepare(path, tenant, app, update);
         if (plan.Apps.FirstOrDefault(a => a.Blocker is not null) is { } blocked)
             throw new ActionException($"{blocked.App.Key}: {blocked.Blocker}", blocked.Fix);
-        if (pc.AskUser is not { } ask) throw new ActionException("This server cannot open the upload window.", "Connect the client again under Settings, Skills & MCP in IntunePrepTool.");
+        if (pc.AskUser is not { } ask) throw new ActionException("This server cannot open the upload window.", "Connect the client again under Settings, AI: skills & MCP in IntunePrepTool.");
         var request = new ApprovalRequest(plan.Project.FilePath!, plan.Digest, plan.Tenant.Name, [.. plan.Apps.Select(a => a.App.Key)], update);
         return async job =>
         {

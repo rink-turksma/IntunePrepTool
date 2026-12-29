@@ -773,7 +773,7 @@ internal static partial class Program
                 host.Controls.Add(pane);
                 var navType = app.GetType("IntunePrepTool.App.Shell.NavItem", true)!;
                 string[] titles = ["Home", "New package", "Update existing package", "Package editor", "Build & test", "Upload",
-                    "Download", "Tools", "Prerequisites", "Customers", "Tenants", "Templates", "Skills & MCP", "Appearance", "Help"];
+                    "Download", "Tools", "Prerequisites", "Customers", "Tenants", "Templates", "AI: skills & MCP", "Appearance", "Help"];
                 var items = Array.CreateInstance(navType, titles.Length);
                 for (int i = 0; i < titles.Length; i++)
                 {

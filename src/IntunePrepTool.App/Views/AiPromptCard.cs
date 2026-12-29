@@ -11,13 +11,10 @@ internal sealed class AiPromptCard : StackCard
         public override string ToString() => Title;
     }
 
-    private const string ListPrompt = "Use IntunePrepTool to list the packages in its folder.";
-    private const string Summary = "Summarize package";
-    private const string Word = "Create Word document";
     internal readonly ModernComboBox Client = new() { AccessibleName = "AI client", Width = S(190) };
-    internal readonly ModernComboBox TaskChoice = new() { AccessibleName = "Prompt action", Width = S(222) };
+    internal readonly ModernComboBox TaskChoice = new() { AccessibleName = "Prompt action", Width = S(222), MaxDropDownItems = AiPrompts.All.Count };
     internal readonly ModernComboBox Package = new() { AccessibleName = "Recent package" };
-    internal readonly Label Preview = Ui.Text(ListPrompt, Theme.Mono, Theme.Text);
+    internal readonly Label Preview = Ui.Text("", Theme.Mono, Theme.Text);
     private readonly Label _hint = Ui.Secondary("");
     private readonly ModernButton _copy = new("Copy prompt", ButtonVariant.Secondary, Icons.Copy);
     private int _revision;
@@ -27,7 +24,7 @@ internal sealed class AiPromptCard : StackCard
     {
         Padding = new Padding(S(18), S(12), S(18), S(12));
         Add(Ui.Section("Example prompts"));
-        Add(Ui.Secondary("Restart the client after connecting. Choose a prompt and paste it into that client. Copying a prompt does not run it."));
+        Add(Ui.Secondary("Restart the client after connecting. Choose a prompt, paste it into that client and replace the text in [brackets]. Copying a prompt does not run it."));
         var choices = Ui.Row(S(4));
         choices.WrapContents = true;
         Client.Margin = new Padding(0, 0, S(10), S(4));
@@ -75,14 +72,15 @@ internal sealed class AiPromptCard : StackCard
         Loading = false;
         Package.Items.Clear();
         TaskChoice.Items.Clear();
-        TaskChoice.Items.Add("List packages");
-        TaskChoice.SelectedIndex = 0;
-        UpdatePreview();
         if (Client.SelectedItem is not Profile profile)
         {
-            _hint.Text = "Manual connections can use the list prompt. Choose a saved connection for package examples.";
+            // The access of this client is not known here, so show everything.
+            Choose([.. AiPrompts.All]);
+            _hint.Text = "What works depends on the access that you gave this client.";
             return;
         }
+        var allowed = AiPrompts.For(profile.Access).ToArray();
+        Choose([.. allowed.Where(p => !p.NeedsPackage)]);
 
         Loading = true;
         _hint.Text = "Looking for recent packages…";
@@ -100,24 +98,28 @@ internal sealed class AiPromptCard : StackCard
 
         Package.Items.AddRange([.. names]);
         Package.SelectedIndex = 0;
-        TaskChoice.Items.Add(Summary);
-        if (profile.Access >= AiAccess.Build) TaskChoice.Items.Add(Word);
-        TaskChoice.SelectedItem = Summary;
-        _hint.Text = "Up to 20 recent packages in the saved folder. " + (profile.Access == AiAccess.Read
-            ? "For Word documents, choose Create, build and test and click Update."
-            : "Word documents use your configured template and are saved beside the package.");
+        Choose(allowed, "ipt_inspect");
+        _hint.Text = "Up to 20 recent packages in the saved folder." + profile.Access switch
+        {
+            AiAccess.Read => " For more prompts, choose Create, build and test above and click Update.",
+            AiAccess.Build => " For upload prompts, choose Also ask for uploads above and click Update.",
+            _ => ""
+        };
+    }
+
+    private void Choose(AiPrompt[] prompts, string? tool = null)
+    {
+        TaskChoice.Items.Clear();
+        TaskChoice.Items.AddRange(prompts);
+        TaskChoice.SelectedIndex = Math.Max(0, Array.FindIndex(prompts, p => p.Tool == tool));
+        UpdatePreview();
     }
 
     private void UpdatePreview()
     {
         _copy.Text = "Copy prompt";
-        var action = TaskChoice.SelectedItem as string;
-        Package.Visible = action is Summary or Word;
-        Preview.Text = (action, Package.SelectedItem) switch
-        {
-            (Summary, string path) => $"Use IntunePrepTool (ipt_inspect) to summarize \"{path}\" and list missing settings.",
-            (Word, string path) => $"Use IntunePrepTool (ipt_document) to create the Word documentation for \"{path}\" using my configured template.",
-            _ => ListPrompt
-        };
+        var prompt = TaskChoice.SelectedItem as AiPrompt;
+        Package.Visible = prompt is { NeedsPackage: true } && Package.Items.Count > 0;
+        Preview.Text = prompt?.For(Package.SelectedItem as string) ?? "";
     }
 }

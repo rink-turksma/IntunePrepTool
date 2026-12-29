@@ -21,7 +21,7 @@ internal sealed class AiSkillsView : AppView
     private readonly ScrollStack _list = new();
     private bool _busy;
 
-    public override string Title => "Skills & MCP";
+    public override string Title => "AI: skills & MCP";
     public override string Subtitle => "Connect a local AI client to IntunePrepTool. Each client gets its own package folder.";
     public override string NavKey => "ai-skills";
     public override IEnumerable<Control> CreateHeaderActions()

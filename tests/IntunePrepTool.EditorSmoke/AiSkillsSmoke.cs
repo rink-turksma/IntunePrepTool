@@ -80,7 +80,7 @@ internal static partial class Program
 
             view.OnActivated();
             Ready();
-            Check(view.Title == "Skills & MCP", "Wrong settings page title.");
+            Check(view.Title == "AI: skills & MCP", "Wrong settings page title.");
             var cards = Descendants(view).OfType<AiClientCard>().ToDictionary(c => c.Client);
             Check(cards.Count == 4 && cards.Values.All(c => c.Root is null), "Expected four new profiles.");
             Check(cards.Values.All(c => c.Skill.Enabled), "Optional skill cannot be changed.");
@@ -88,7 +88,7 @@ internal static partial class Program
             Layout(960, 820, "initial");
             var desktopApp = Directory.CreateDirectory(Path.Combine(profile, "AppData", "Local", "Claude-Data", "claude_pzs8sxrjxfjjc")).FullName;
             Click(refresh);
-            Check(Descendants(view).OfType<Label>().Any(l => l.Text == "Use IntunePrepTool to list the packages in its folder."), "Example without a package is missing.");
+            Check(Descendants(view).OfType<Label>().Any(l => l.Text == "IntunePrepTool: list my packages."), "Example without a package is missing.");
             var packageFile = Path.Combine(packages, "Real 1.0.iptpkg");
             File.WriteAllText(packageFile, "{}");
             foreach (var (client, card) in cards)
@@ -135,21 +135,24 @@ internal static partial class Program
             claude.Skill.Checked = false;
             packages = temp.CreateSubdirectory("New package folder").FullName;
             Click(claude.Folder);
+            void Choose(string tool) => prompts.TaskChoice.SelectedItem = prompts.TaskChoice.Items.OfType<AiPrompt>().Single(p => p.Tool == tool);
             Click(claude.Prompts);
-            Check(prompts.Preview.Text.Contains("Real 1.0.iptpkg") && prompts.TaskChoice.Items.Count == 2,
+            Check(prompts.Preview.Text.Contains("Real 1.0.iptpkg") && prompts.TaskChoice.Items.Count == 3,
                 "Unsaved folder or access changed the examples.");
             Click(claude.Connect);
-            Check(prompts.TaskChoice.Items.Count == 1 && prompts.Package.Items.Count == 0 &&
+            Check(prompts.TaskChoice.Items.Count == 3 && prompts.Package.Items.Count == 0 &&
                 !prompts.Preview.Text.Contains(".iptpkg"), "An empty folder borrowed a package from another client.");
             File.WriteAllText(Path.Combine(packages, "Only Claude.iptpkg"), "{}");
             File.WriteAllText(Path.Combine(Directory.CreateDirectory(Path.Combine(packages, "Nested")).FullName, "A & B.iptpkg"), "{}");
             Click(refresh);
             Check(prompts.Client.Text == "Claude Code" && prompts.Package.Items.Count == 2 &&
-                prompts.TaskChoice.Items.Count == 3, "Refresh lost the saved client or access.");
+                prompts.TaskChoice.Items.Count == AiPrompts.All.Count, "Refresh lost the saved client or access.");
             prompts.Package.SelectedItem = Path.Combine("Nested", "A & B.iptpkg");
-            prompts.TaskChoice.SelectedItem = "Create Word document";
-            Check(prompts.Preview.Text.Contains("ipt_document") && prompts.Preview.Text.Contains(@"Nested\A & B.iptpkg") &&
+            Choose("ipt_document");
+            Check(prompts.Preview.Text.Contains("documentation") && prompts.Preview.Text.Contains(@"Nested\A & B.iptpkg") &&
                 !prompts.Preview.Text.Contains(temp.FullName), "Wrong package path in the Word prompt.");
+            Choose("ipt_create");
+            Check(!prompts.Package.Visible && prompts.Preview.Text.Contains("[setup file]"), "A new package does not need an existing one.");
             Check(claude.Root == packages && !claude.Skill.Checked, "Update or refresh failed.");
             Check(claude.Access.SelectedIndex == 2 && manager.Inspect(AiClient.ClaudeCode).Access == AiAccess.Upload, "Permission for changes was not saved.");
             Check(cards[AiClient.CopilotCli].Access.SelectedIndex == 0, "Permission leaked to another client.");
@@ -159,7 +162,7 @@ internal static partial class Program
             var openAi = cards[AiClient.Codex];
             openAi.Access.SelectedIndex = (int)AiAccess.Build;
             Click(openAi.Prompts);
-            Check(prompts.Client.Text == "OpenAI Codex" && prompts.TaskChoice.Items.Count == 2 &&
+            Check(prompts.Client.Text == "OpenAI Codex" && prompts.TaskChoice.Items.Count == 3 &&
                 prompts.Package.Items.Count == 1 && prompts.Preview.Text.Contains("Real 1.0.iptpkg"),
                 "Wrong client, folder or unsaved build access in the Codex example.");
             Click(openAi.Test);
@@ -169,8 +172,8 @@ internal static partial class Program
             Click(openAi.Test);
             Check(Descendants(openAi).OfType<Label>().Any(l => l.Visible && l.Text.Contains("Word documentation and builds available.")),
                 "The saved build permission was not checked.");
-            prompts.TaskChoice.SelectedItem = "Create Word document";
-            Check(prompts.Preview.Text.Contains("ipt_document") && prompts.Preview.Text.Contains("configured template"),
+            Choose("ipt_document");
+            Check(prompts.Preview.Text.Contains("documentation") && prompts.TaskChoice.Items.Count == AiPrompts.For(AiAccess.Build).Count(),
                 "Missing Word prompt after saving build permission.");
             form.ClientSize = new Size(960, 820);
             Click(openAi.Prompts);
@@ -185,8 +188,8 @@ internal static partial class Program
             prompts.Client.SelectedIndex = 1;
             prompts.Client.SelectedIndex = 3;
             Ready();
-            Check(prompts.Client.Text == "GitHub Copilot" && prompts.TaskChoice.Items.Count == 2 &&
-                prompts.Preview.Text.Contains("ipt_inspect") && !prompts.Preview.Text.Contains("Claude"),
+            Check(prompts.Client.Text == "GitHub Copilot" && prompts.TaskChoice.Items.Count == 3 &&
+                prompts.Preview.Text.Contains("summarize") && !prompts.Preview.Text.Contains("Claude"),
                 "Rapid client changes exposed another profile.");
             Click(openAi.Prompts);
             void Disconnect(AiClientCard card)

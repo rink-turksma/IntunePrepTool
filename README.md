@@ -23,15 +23,15 @@ On first start IntunePrepTool opens **Prerequisites**: one click installs everyt
 
 The Claude app, Claude Code, OpenAI Codex and GitHub Copilot can work with your packages through a local [Model Context Protocol](https://modelcontextprotocol.io) server. The server is part of `IntunePrepTool.exe` (option `--mcp`): the client starts it in the background, it opens no window and listens on no port, unless you start the server for another AI tool yourself. What it answers is sent to the model of your client.
 
-### Settings → Skills & MCP
+### Settings → AI: skills & MCP
 
-1. Open **Settings → Skills & MCP**. Choose a client and a dedicated folder with saved packages on a local drive. Each client can have its own folder.
+1. Open **Settings → AI: skills & MCP**. Choose a client and a dedicated folder with saved packages on a local drive. Each client can have its own folder.
 2. **Include skill** adds short instructions for the AI. Choose what the client may do: **Create, build and test** lets this client also make packages, build them and test them in Windows Sandbox. **Also ask for uploads** adds a request for an upload, which you approve in IntunePrepTool. **Read only** is the default.
 3. **Connect** adds an entry named `intunepreptool` to the client's settings. Use **Update** after a change. Portable versions keep a copy in `%LOCALAPPDATA%\IntunePrepTool\Server`. Open a new version once and restart the client. An installed IntunePrepTool is used in place.
 4. **Test server** checks the saved registration and compares the tools reported by the local server with the saved permission level. Save changes with **Update** first. The check opens no package and does not start the AI client.
 5. Restart the client and choose **Example prompts** on its card. Select an action and, if needed, a package. Use **Copy prompt** and paste the text into that client. Copying does not run the action. If Codex does not see the tools the first time, start a new conversation.
 
-**Example prompts** uses the saved folder and access level of the selected client. **List packages** also works for manual connections. **Summarize package** lets you choose from up to 20 recent packages in the saved folder, including subfolders. **Create Word document** appears for a saved connection with build or upload access and a package to select. It requests your configured template. Use **Update** to save changed settings or **Refresh** to reload the list.
+**Example prompts** has one short prompt for each tool that the client may use, from creating a package to assigning the app. Choose from up to 20 recent packages in the saved folder, including subfolders, and replace the text in [brackets]. **Manual / other client** shows all prompts. Use **Update** to save changed settings or **Refresh** to reload the list.
 
 **Manual setup** is an alternative to **Connect**. On the client's card, choose a package folder and access level, then select **Manual setup → Show settings**. For Codex, enter the command and individual arguments in the STDIO form or use **Copy TOML** for the configuration file. For Claude app, Claude Code and GitHub Copilot CLI, use **Copy JSON**. The app shows the target file. Preserve existing settings and merge only the new entry under `mcpServers`. Avoid duplicate registrations. Restart the client and ask it to use `ipt_info`.
 
