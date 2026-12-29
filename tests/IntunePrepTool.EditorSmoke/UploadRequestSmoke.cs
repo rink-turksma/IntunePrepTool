@@ -108,6 +108,10 @@ internal static partial class Program
                 image.Save(Path.Combine(output, name + ".png"));
             }
 
+            // As in the running app: DoEvents would take the context of the UI thread away, and an upload would continue on another thread.
+            WindowsFormsSynchronizationContext.AutoInstall = false;
+            SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());
+
             // Only looking: nothing is sent.
             SavePackage();
             var fake = new FakeIntune();
@@ -174,8 +178,6 @@ internal static partial class Program
                 Check(second.GetAwaiter().GetResult().State == ApprovalOutcome.AlreadyOpen, "Two windows for one package.");
             }));
             // Changed assignments: look, save once, nothing to do, a group that does not exist.
-            WindowsFormsSynchronizationContext.AutoInstall = false;
-            SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());
             FakeIntune Assigned() => new()
             {
                 Assignments = { ["old-1"] = JsonNode.Parse("""[{"intent":"required","target":{"@odata.type":"#microsoft.graph.allDevicesAssignmentTarget"},"settings":null},{"intent":"available","target":{"@odata.type":"#microsoft.graph.groupAssignmentTarget","groupId":"g1"},"settings":null}]""")!.AsArray() }
