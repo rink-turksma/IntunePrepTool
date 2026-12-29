@@ -208,7 +208,7 @@ internal sealed class SandboxCaptureForm : DialogForm
         _busy = false;
         Report(CaptureState.Setup);
         Compact();
-        Head(StatusKind.Success, "Now set up the app", "1.  Open the app and change the settings the way you want them.\n2.  Close the app, because many apps save their settings only then.\n3.  Click Show my changes" + (_job.Chat ? ", or say in the chat that you are ready." : "."));
+        Head(StatusKind.Success, "Now set up the app", "1.  Open the app and change the settings the way you want them.\n2.  Close the app, because many apps save their settings only then. Leave this Sandbox open.\n3.  Click Show my changes" + (_job.Chat ? ", or say in the chat that you are ready." : "."));
         var stack = Ui.Stack();
         var names = shortcuts.GroupBy(s => Path.GetFileNameWithoutExtension(s), StringComparer.OrdinalIgnoreCase)
             .Where(g => !g.Key.Contains("uninstall", StringComparison.OrdinalIgnoreCase)).Take(6).ToArray();

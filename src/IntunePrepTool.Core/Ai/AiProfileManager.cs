@@ -160,6 +160,21 @@ public sealed class AiProfileManager
         return Inspect(client, files, Load(files));
     }
 
+    /// <summary>A standalone example, never the contents of the user's configuration.</summary>
+    public (string Path, string Settings, string[] Arguments) ManualSetup(AiClient client, string serverPath,
+        string packageRoot, AiAccess access)
+    {
+        var root = PackageFolder.Resolve(packageRoot) ??
+            throw new ArgumentException("Select a local package folder.", nameof(packageRoot));
+        var entry = McpConfiguration.Entry(client, serverPath, root, access, managed: false);
+        if (client != AiClient.Codex)
+        {
+            var sample = McpConfiguration.Edit(client, null, entry, false);
+            entry = JsonSerializer.Serialize(JsonElement.Parse(sample), new JsonSerializerOptions { WriteIndented = true });
+        }
+        return (Config(client), entry.ReplaceLineEndings(), McpConfiguration.Arguments(serverPath, root, access));
+    }
+
     public void Install(AiClient client, string serverPath, string packageRoot, bool includeSkill, AiAccess access = AiAccess.Read)
     {
         // A portable copy can have another name, such as IntunePrepTool-v49.exe.

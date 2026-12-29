@@ -119,7 +119,7 @@ else {
     try {
         Invoke-Checked 'Upload request window' { dotnet run --project tests\IntunePrepTool.EditorSmoke --no-build @common -- --upload-request }
         Invoke-Checked 'Existing app registration' { dotnet run --project tests\IntunePrepTool.EditorSmoke --no-build @common -- --existing-tenant }
-        Invoke-Checked 'AI skills page' { dotnet run --project tests\IntunePrepTool.EditorSmoke --no-build @common -- --ai-skills $desktop }
+        Invoke-Checked 'Skills & MCP page' { dotnet run --project tests\IntunePrepTool.EditorSmoke --no-build @common -- --ai-skills $desktop }
     }
     finally { $env:IPT_RENDER_DIR = $null }
 }

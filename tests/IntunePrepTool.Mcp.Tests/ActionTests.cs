@@ -156,6 +156,10 @@ public sealed class ActionTests : IAsyncLifetime
     }
 
     [Fact]
+    public void A_package_can_be_for_no_customer() =>
+        Assert.Equal(JsonValueKind.Null, Ok(() => _actions.Create(new(Code: "exit 0"), "none", null, "No customer", "1.0", null)).GetProperty("customer").ValueKind);
+
+    [Fact]
     public void Missing_or_wrong_input_names_only_the_fields_to_fix()
     {
         Msi("demo.msi", $"Demo|1.0.0|{Code1}|Contoso Ltd");
@@ -293,6 +297,46 @@ public sealed class ActionTests : IAsyncLifetime
         // A changed source needs a new build before a test.
         File.AppendAllText(((MsiComponent)Open(path).Components[0]).MsiPath, " ");
         Assert.Contains("changed", PackageActions.Run(() => { _actions.Test(path, null); return []; }).Data.GetRawText());
+    }
+
+    [Fact]
+    public async Task A_retest_blocks_publication_until_a_new_success_even_if_cancelled()
+    {
+        var path = Create();
+        await RunAsync(() => _actions.Build(path, null));
+        await RunAsync(() => _actions.Test(path, null), "test");
+        bool Ready() => Ok(() => _actions.PlanUpload(path, null, null, false)).GetProperty("ready").GetBoolean();
+        Assert.True(Ready());
+
+        var running = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _test = async ct =>
+        {
+            running.SetResult();
+            await Task.Delay(Timeout.Infinite, ct);
+            return Outcome(0, 0);
+        };
+        using var stopWaiting = new CancellationTokenSource();
+        var job = _jobs.StartAsync("test", _actions.Test(path, null), stopWaiting.Token);
+        await running.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        var readyDuringTest = Ready();
+        var archive = Open(path).Apps.Single().LastIntuneWin!;
+        Assert.ThrowsAny<IOException>(() => { using var other = BuildTest.Begin(archive); });
+        stopWaiting.Cancel();
+        var id = (await job).Data.GetProperty("job").GetInt32();
+        var (cancelled, _) = await _jobs.StatusAsync(id, true, CancellationToken.None);
+        Assert.Equal("cancelled", cancelled.GetProperty("state").GetString());
+        Assert.False(readyDuringTest);
+        Assert.False(Ready());
+        Assert.Empty(Directory.GetFiles(BuildTest.FolderOf(archive), "test-result.json*"));
+        Assert.True(PackageActions.Run(() => { _actions.Publish(path, null, null, false); return []; }).Failed);
+        Assert.Empty(_asked);
+
+        _test = _ => Task.FromResult(Outcome(0, 0));
+        await RunAsync(() => _actions.Test(path, null), "test");
+        Assert.True(Ready());
+        _test = _ => throw new TimeoutException();
+        await RunAsync(() => _actions.Test(path, null), "test", failed: true);
+        Assert.False(Ready());
     }
 
     [Fact]
@@ -719,19 +763,41 @@ public sealed class ActionTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Captured_settings_can_become_a_package_of_their_own()
+    {
+        var path = Create();
+        _capture = (_, _) => Task.FromResult(new CaptureOutcome(CaptureOutcome.Added, [new("User-x64", false, 3, 0)], Path.Combine(_root, "Demo settings 1.0", "Demo settings 1.0.iptpkg")));
+        var done = await RunAsync(() => _actions.Capture(path, null, separate: true), "capture");
+        Assert.Equal("Demo settings 1.0/Demo settings 1.0.iptpkg", done.GetProperty("path").GetString());
+        Assert.Contains("both have to be assigned", done.GetProperty("next").GetString());
+        Assert.Equal(Path.GetFullPath(_root), Path.GetFullPath(Assert.Single(_captured).NewPackageFolder!));
+        await RunAsync(() => _actions.Capture(path, null), "capture");
+        Assert.Null(_captured[1].NewPackageFolder);
+    }
+
+    [Fact]
     public async Task A_capture_is_checked_first_and_reports_how_it_ended()
     {
         var path = Create();
         _sandbox = false;
         Assert.True(PackageActions.Run(() => { _actions.Capture(path, null); return []; }).Failed);
         _sandbox = true;
-        foreach (var (outcome, state, text) in new[] { (CaptureOutcome.Stopped, "done", "did not change"), (CaptureOutcome.AlreadyOpen, "done", "open already"), (CaptureOutcome.Changed, "done", "Start the capture again"), (CaptureOutcome.Failed, "failed", "showed the reason") })
+        foreach (var (outcome, state, text) in new[] { (CaptureOutcome.Stopped, "done", "did not change"), (CaptureOutcome.AlreadyOpen, "done", "open already"), (CaptureOutcome.Changed, "done", "Start the capture again"), (CaptureOutcome.Failed, "failed", "showed the message") })
         {
             _capture = (_, _) => Task.FromResult(new CaptureOutcome(outcome));
             await using var jobs = new JobList(TimeSpan.FromSeconds(10));
             var data = (await jobs.StartAsync("capture", _actions.Capture(path, null), CancellationToken.None)).Data;
             Assert.Equal(state, data.GetProperty("state").GetString());
             Assert.Contains(text, data.GetProperty("next").GetString());
+        }
+        // The client hears why, but only as one of the known codes.
+        foreach (var (reason, known) in new[] { (CaptureProblem.SandboxClosed, true), (CaptureProblem.Saving, true), (@"C:\Users\SECRET", false) })
+        {
+            _capture = (_, _) => Task.FromResult(new CaptureOutcome(CaptureOutcome.Failed, Reason: reason));
+            await using var jobs = new JobList(TimeSpan.FromSeconds(10));
+            var data = (await jobs.StartAsync("capture", _actions.Capture(path, null), CancellationToken.None)).Data;
+            Assert.Equal(known ? reason : null, data.TryGetProperty("reason", out var code) ? code.GetString() : null);
+            Assert.DoesNotContain("SECRET", data.GetRawText());
         }
     }
 

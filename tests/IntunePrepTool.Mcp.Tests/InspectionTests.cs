@@ -1,5 +1,7 @@
+using System.IO.Compression;
 using System.Text;
 using System.Text.Json;
+using IntunePrepTool.Core.Ai;
 using IntunePrepTool.Core.Packaging;
 using IntunePrepTool.Core.Packaging.Components;
 using IntunePrepTool.Core.Persistence;
@@ -23,6 +25,47 @@ public sealed partial class ServerTests
         Assert.DoesNotContain(_work.Name, text);
         if (error) Assert.Equal("error", Assert.Single(data.EnumerateObject()).Name);
         return data;
+    }
+
+    [Fact]
+    public async Task Word_documentation_requires_build_access_and_returns_the_saved_document_over_stdio()
+    {
+        var folder = _work.CreateSubdirectory("demo packages");
+        var package = Path.Combine(folder.FullName, "Demo.iptpkg");
+        var project = new PackageProject { Name = "Example Tool", Version = "2.3", CustomerName = "Demo" };
+        var script = (PowerShellScriptComponent)project.AddComponent(ComponentKind.PowerShellScript, project.Targets.Single());
+        script.InstallCode = "Write-Host 'private-script'";
+        PackageProjectSerializer.Save(project, package);
+        var before = File.ReadAllBytes(package);
+        var input = new Dictionary<string, object?> { ["path"] = "demo packages/Demo.iptpkg", ["standard"] = true };
+        await using (var read = await ConnectAsync(_work.FullName))
+        {
+            Assert.DoesNotContain(await read.ListToolsAsync(cancellationToken: Token), t => t.Name == "ipt_document");
+            var error = await Assert.ThrowsAsync<McpProtocolException>(() =>
+                read.CallToolAsync("ipt_document", input, cancellationToken: Token).AsTask());
+            Assert.Equal(McpErrorCode.InvalidParams, error.ErrorCode);
+            Assert.Empty(folder.EnumerateFiles("*.docx"));
+        }
+
+        await using var build = await ConnectAsync(_work.FullName, McpTools.AllowChanges);
+        var tools = await build.ListToolsAsync(cancellationToken: Token);
+        Assert.Contains(tools, t => t.Name == "ipt_document");
+        Assert.DoesNotContain(tools, t => t.Name == "ipt_publish");
+        var result = await build.CallToolAsync("ipt_document", input, cancellationToken: Token);
+        Assert.NotEqual(true, result.IsError);
+        var data = Assert.IsType<JsonElement>(result.StructuredContent);
+        Assert.Equal("standard", data.GetProperty("template").GetString());
+        Assert.DoesNotContain("private-script", data.GetRawText());
+        var relative = data.GetProperty("file").GetString()!;
+        Assert.False(Path.IsPathRooted(relative));
+        var document = Assert.Single(folder.EnumerateFiles("*.docx"));
+        Assert.Equal(document.FullName, Path.GetFullPath(relative, _work.FullName));
+        using var archive = ZipFile.OpenRead(document.FullName);
+        using var reader = new StreamReader(archive.GetEntry("word/document.xml")!.Open());
+        var xml = await reader.ReadToEndAsync(Token);
+        Assert.Contains("Example Tool", xml);
+        Assert.DoesNotContain("private-script", xml);
+        Assert.Equal(before, File.ReadAllBytes(package));
     }
 
     [Fact]

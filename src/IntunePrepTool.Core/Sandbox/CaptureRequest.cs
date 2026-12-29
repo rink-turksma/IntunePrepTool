@@ -6,7 +6,8 @@ using IntunePrepTool.Core.Packaging.Components;
 namespace IntunePrepTool.Core.Sandbox;
 
 /// <summary>A capture that an AI client asks for. A window of IntunePrepTool runs it, so it does not end with the client.</summary>
-public sealed record CaptureRequest(string Package, string Digest, IReadOnlyList<string> Apps)
+/// <param name="NewPackageFolder">Save the changes as a settings package of their own below this folder. Null adds them to the package.</param>
+public sealed record CaptureRequest(string Package, string Digest, IReadOnlyList<string> Apps, string? NewPackageFolder = null)
 {
     /// <summary>Starts IntunePrepTool.exe with a request file.</summary>
     public const string Option = "--capture-request";
@@ -15,11 +16,32 @@ public sealed record CaptureRequest(string Package, string Digest, IReadOnlyList
 }
 
 /// <summary>What was added per app. Only numbers: names and values stay on this PC.</summary>
-public sealed record CaptureOutcome(string State, IReadOnlyList<CaptureOutcome.App>? Apps = null)
+/// <param name="Package">The new settings package, when one was asked for.</param>
+/// <param name="Reason">Why it failed: one of the codes of <see cref="CaptureProblem"/>.</param>
+public sealed record CaptureOutcome(string State, IReadOnlyList<CaptureOutcome.App>? Apps = null, string? Package = null, string? Reason = null)
 {
     public sealed record App(string Key, bool IsNew, int Registry, int Files);
 
     public const string Added = "added", Stopped = "stopped", Changed = "packageChanged", AlreadyOpen = "alreadyOpen", Failed = "failed";
+}
+
+/// <summary>Why a capture failed. The client gets a code; the full message is on the screen and in a log on this PC.</summary>
+public static class CaptureProblem
+{
+    public const string SandboxClosed = "sandboxClosed", Starting = "couldNotStart", Reading = "couldNotReadChanges", Saving = "couldNotSavePackage", Other = "other";
+
+    public static string LogFile { get; } = Path.Combine(SandboxSession.DefaultRoot, "capture-problem.log");
+
+    /// <summary>Keeps the last problem only. It can hold paths, so it never goes to a client.</summary>
+    public static void Log(string reason, Exception problem)
+    {
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(LogFile)!);
+            File.WriteAllText(LogFile, $"{DateTime.Now:yyyy-MM-dd HH:mm:ss}  {reason}{Environment.NewLine}{problem}{Environment.NewLine}");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+    }
 }
 
 /// <summary>Where a capture is. The text form goes through a small file, from the Sandbox to the PC and on to the client.</summary>

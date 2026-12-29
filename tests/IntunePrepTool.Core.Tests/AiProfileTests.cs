@@ -29,6 +29,41 @@ public sealed class AiProfileTests : IDisposable
     }
 
     [Theory]
+    [InlineData(AiClient.ClaudeCode)]
+    [InlineData(AiClient.ClaudeDesktop)]
+    [InlineData(AiClient.CopilotCli)]
+    [InlineData(AiClient.Codex)]
+    public void Manual_examples_match_install_without_exposing_or_managing_other_settings(AiClient client)
+    {
+        _home.CreateSubdirectory("AppData/Roaming/Claude");
+        var program = Seed("portable app/IntunePrepTool.exe", "");
+        var manager = Manager;
+        var path = manager.ManualSetup(client, program, Packages, AiAccess.Read).Path;
+        Assert.False(File.Exists(path));
+        var codex = client == AiClient.Codex;
+        foreach (var access in Enum.GetValues<AiAccess>())
+        {
+            var sample = manager.ManualSetup(client, program, Packages, access);
+            Assert.Equal(new[] { "--mcp", "--package-root", Packages }.Concat(McpTools.Options(access)), sample.Arguments);
+            Assert.DoesNotContain("managed server", sample.Settings);
+            Assert.DoesNotContain("private", sample.Settings);
+            Assert.Equal(access > AiAccess.Read, sample.Settings.Contains(codex ? "default_tools_approval_mode" : "--allow-"));
+            if (!codex)
+            {
+                var server = JsonElement.Parse(sample.Settings).GetProperty("mcpServers").GetProperty("intunepreptool");
+                Assert.Equal(program, server.GetProperty("command").GetString());
+                Assert.Equal(sample.Arguments, server.GetProperty("args").EnumerateArray().Select(v => v.GetString()));
+                if (client == AiClient.CopilotCli) Assert.Equal("*", server.GetProperty("tools")[0].GetString());
+            }
+            Seed(path, sample.Settings);
+            Assert.Equal(AiFileStatus.External, manager.Inspect(client).Server);
+            Assert.Throws<InvalidOperationException>(() => manager.Remove(client));
+            Assert.Equal(sample.Settings, File.ReadAllText(path));
+            Seed(path, codex ? "model = 'private'" : """{"token":"private"}""");
+        }
+    }
+
+    [Theory]
     [InlineData(AiClient.ClaudeCode, ".claude.json")]
     [InlineData(AiClient.CopilotCli, ".copilot/mcp-config.json")]
     [InlineData(AiClient.Codex, ".codex/config.toml")]

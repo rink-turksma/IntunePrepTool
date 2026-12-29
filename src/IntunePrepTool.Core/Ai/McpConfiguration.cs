@@ -19,14 +19,15 @@ internal static class McpConfiguration
         "--package-root", root, .. McpTools.Options(access)
     ];
 
-    public static string Entry(AiClient client, string command, string root, AiAccess access)
+    public static string Entry(AiClient client, string command, string root, AiAccess access, bool managed = true)
     {
         var args = Arguments(command, root, access);
         return client switch
         {
             // Codex runs these tools without a question by default. The other clients ask by themselves.
-            AiClient.Codex => string.Join('\n', [Begin, $"[mcp_servers.{Name}]", $"command = {JsonSerializer.Serialize(command)}",
-                $"args = {JsonSerializer.Serialize(args)}", .. access > AiAccess.Read ? new[] { $"{Approval} = \"writes\"" } : [], End]),
+            AiClient.Codex => (managed ? Begin + "\n" : "") +
+                $"[mcp_servers.{Name}]\ncommand = {JsonSerializer.Serialize(command)}\nargs = {JsonSerializer.Serialize(args)}" +
+                (access > AiAccess.Read ? $"\n{Approval} = \"writes\"" : "") + (managed ? "\n" + End : ""),
             AiClient.ClaudeCode => JsonSerializer.Serialize(new { type = "stdio", command, args }),
             AiClient.ClaudeDesktop => JsonSerializer.Serialize(new { command, args }),
             AiClient.CopilotCli => JsonSerializer.Serialize(new { type = "local", command, args, tools = new[] { "*" } }),

@@ -7,7 +7,7 @@ using desktop::IntunePrepTool.App.UI;
 
 internal static partial class Program
 {
-    private static void CheckAiSkills(string appDirectory)
+    private static void CheckAiSkills(string appDirectory, bool accessOnly)
     {
         var server = Path.Combine(appDirectory, "IntunePrepTool.exe");
         if (!AiServerProbe.Available(server)) throw new FileNotFoundException("Build the desktop app with its MCP server first.");
@@ -28,10 +28,11 @@ internal static partial class Program
             form.Controls.Add(view);
             form.Show();
             using var refresh = (ModernButton)view.CreateHeaderActions().Single();
+            var prompts = Descendants(view).OfType<AiPromptCard>().Single();
             void Ready()
             {
                 var timer = Stopwatch.StartNew();
-                while (!refresh.Enabled)
+                while (!refresh.Enabled || prompts.Loading)
                 {
                     if (timer.Elapsed > TimeSpan.FromSeconds(25)) throw new TimeoutException("Settings did not finish loading.");
                     Application.DoEvents();
@@ -79,21 +80,48 @@ internal static partial class Program
 
             view.OnActivated();
             Ready();
+            Check(view.Title == "Skills & MCP", "Wrong settings page title.");
             var cards = Descendants(view).OfType<AiClientCard>().ToDictionary(c => c.Client);
             Check(cards.Count == 4 && cards.Values.All(c => c.Root is null), "Expected four new profiles.");
             Check(cards.Values.All(c => c.Skill.Enabled), "Optional skill cannot be changed.");
             Check(!Directory.EnumerateFileSystemEntries(profile).Any(), "Viewing settings wrote to disk.");
             Layout(960, 820, "initial");
             var desktopApp = Directory.CreateDirectory(Path.Combine(profile, "AppData", "Local", "Claude-Data", "claude_pzs8sxrjxfjjc")).FullName;
+            Click(refresh);
             Check(Descendants(view).OfType<Label>().Any(l => l.Text == "Use IntunePrepTool to list the packages in its folder."), "Example without a package is missing.");
-            File.WriteAllText(Path.Combine(packages, "Real 1.0.iptpkg"), "{}");
+            var packageFile = Path.Combine(packages, "Real 1.0.iptpkg");
+            File.WriteAllText(packageFile, "{}");
             foreach (var (client, card) in cards)
             {
+                if (client == AiClient.CopilotCli)
+                {
+                    Check(!card.Test.Enabled && Descendants(card).OfType<Label>().Any(l => l.Visible && l.Text.Contains("Skill found.")),
+                        "A shared skill alone must not look like a connection.");
+                }
+                Check(card.Remove.Visible && !card.Remove.Enabled, "An absent server cannot be removed.");
+                Click(card.Manual);
+                Click(card.Prepare);
+                Check(card.Example.Visible && card.Example.Text.Contains("--package-root") &&
+                    card.Example.Text.Contains(client == AiClient.Codex ? "[mcp_servers.intunepreptool]" : "mcpServers") &&
+                    !card.Example.Text.Contains("--allow-") && manager.Inspect(client).Server == AiFileStatus.Absent,
+                    "Manual setup must show only the selected settings, without registering anything.");
+                if (client == AiClient.Codex)
+                {
+                    card.Access.SelectedIndex = (int)AiAccess.Build;
+                    Check(!card.Example.Visible && card.Example.Text == "", "Stale configuration after changing access.");
+                    Click(card.Prepare);
+                    Check(card.Example.Text.Contains("--allow-changes"), "Missing build permission in example.");
+                    Descendants(view).OfType<ScrollStack>().Single().ScrollControlIntoView(card);
+                    Layout(960, 860, "manual");
+                    Layout(710, 510, "manual-narrow");
+                    card.Access.SelectedIndex = 0;
+                }
+                Click(card.Manual);
                 Click(card.Connect);
                 var state = manager.Inspect(client);
                 Check(state.Server == AiFileStatus.Managed && state.PackageRoot == packages, "Connect failed.");
                 Click(card.Test);
-                Check(Descendants(card).OfType<Label>().Any(l => l.Visible && l.Text.Contains("responded.")),
+                Check(Descendants(card).OfType<Label>().Any(l => l.Visible && l.Text.Contains("responded. Read only.")),
                     "Real server check failed.");
             }
             Layout(960, 860, "connected");
@@ -107,11 +135,88 @@ internal static partial class Program
             claude.Skill.Checked = false;
             packages = temp.CreateSubdirectory("New package folder").FullName;
             Click(claude.Folder);
+            Click(claude.Prompts);
+            Check(prompts.Preview.Text.Contains("Real 1.0.iptpkg") && prompts.TaskChoice.Items.Count == 2,
+                "Unsaved folder or access changed the examples.");
             Click(claude.Connect);
+            Check(prompts.TaskChoice.Items.Count == 1 && prompts.Package.Items.Count == 0 &&
+                !prompts.Preview.Text.Contains(".iptpkg"), "An empty folder borrowed a package from another client.");
+            File.WriteAllText(Path.Combine(packages, "Only Claude.iptpkg"), "{}");
+            File.WriteAllText(Path.Combine(Directory.CreateDirectory(Path.Combine(packages, "Nested")).FullName, "A & B.iptpkg"), "{}");
             Click(refresh);
+            Check(prompts.Client.Text == "Claude Code" && prompts.Package.Items.Count == 2 &&
+                prompts.TaskChoice.Items.Count == 3, "Refresh lost the saved client or access.");
+            prompts.Package.SelectedItem = Path.Combine("Nested", "A & B.iptpkg");
+            prompts.TaskChoice.SelectedItem = "Create Word document";
+            Check(prompts.Preview.Text.Contains("ipt_document") && prompts.Preview.Text.Contains(@"Nested\A & B.iptpkg") &&
+                !prompts.Preview.Text.Contains(temp.FullName), "Wrong package path in the Word prompt.");
             Check(claude.Root == packages && !claude.Skill.Checked, "Update or refresh failed.");
             Check(claude.Access.SelectedIndex == 2 && manager.Inspect(AiClient.ClaudeCode).Access == AiAccess.Upload, "Permission for changes was not saved.");
             Check(cards[AiClient.CopilotCli].Access.SelectedIndex == 0, "Permission leaked to another client.");
+            Click(claude.Test);
+            Check(Descendants(claude).OfType<Label>().Any(l => l.Visible && l.Text.Contains("upload requests available")),
+                "The saved upload permission was not checked.");
+            var openAi = cards[AiClient.Codex];
+            openAi.Access.SelectedIndex = (int)AiAccess.Build;
+            Click(openAi.Prompts);
+            Check(prompts.Client.Text == "OpenAI Codex" && prompts.TaskChoice.Items.Count == 2 &&
+                prompts.Package.Items.Count == 1 && prompts.Preview.Text.Contains("Real 1.0.iptpkg"),
+                "Wrong client, folder or unsaved build access in the Codex example.");
+            Click(openAi.Test);
+            Check(Descendants(openAi).OfType<Label>().Any(l => l.Visible && l.Text.Contains("saved connection differs")),
+                "Unsaved settings must not be reported as active.");
+            Click(openAi.Connect);
+            Click(openAi.Test);
+            Check(Descendants(openAi).OfType<Label>().Any(l => l.Visible && l.Text.Contains("Word documentation and builds available.")),
+                "The saved build permission was not checked.");
+            prompts.TaskChoice.SelectedItem = "Create Word document";
+            Check(prompts.Preview.Text.Contains("ipt_document") && prompts.Preview.Text.Contains("configured template"),
+                "Missing Word prompt after saving build permission.");
+            form.ClientSize = new Size(960, 820);
+            Click(openAi.Prompts);
+            Layout(960, 820, "prompts");
+            form.ClientSize = new Size(710, 510);
+            Click(claude.Prompts);
+            Click(openAi.Prompts);
+            var stack = Descendants(view).OfType<ScrollStack>().Single();
+            Check(stack.ClientRectangle.Contains(stack.RectangleToClient(prompts.RectangleToScreen(prompts.ClientRectangle))),
+                "The example prompt card was clipped after loading the folder.");
+            Layout(710, 510, "prompts-narrow");
+            prompts.Client.SelectedIndex = 1;
+            prompts.Client.SelectedIndex = 3;
+            Ready();
+            Check(prompts.Client.Text == "GitHub Copilot" && prompts.TaskChoice.Items.Count == 2 &&
+                prompts.Preview.Text.Contains("ipt_inspect") && !prompts.Preview.Text.Contains("Claude"),
+                "Rapid client changes exposed another profile.");
+            Click(openAi.Prompts);
+            void Disconnect(AiClientCard card)
+            {
+                Click(card.Remove);
+                Check(card.ConfirmRemove.Visible && manager.Inspect(card.Client).Server == AiFileStatus.Managed,
+                    "Removal requires confirmation.");
+                Click(card.ConfirmRemove);
+                Check(!card.Remove.Enabled && !card.ConfirmRemove.Visible &&
+                    manager.Inspect(card.Client).Server == AiFileStatus.Absent, "Removal failed.");
+            }
+            if (accessOnly)
+            {
+                Click(openAi.Remove);
+                Click(Descendants(openAi).OfType<ModernButton>().Single(b => b.Text == "Cancel"));
+                Check(!openAi.ConfirmRemove.Visible && openAi.Test.Enabled, "Cancel changed the connection.");
+                Disconnect(openAi);
+                Check(!openAi.Prompts.Visible && prompts.Package.Items.Count == 0 && !prompts.Preview.Text.Contains(".iptpkg"),
+                    "Disconnect left a package in the preview.");
+                Check(manager.Inspect(AiClient.CopilotCli) is { Skill: AiFileStatus.Managed, Server: AiFileStatus.Managed },
+                    "Removing Codex affected Copilot.");
+                foreach (var card in cards.Values.Where(c => c != openAi)) Disconnect(card);
+                Check(File.Exists(packageFile), "Package lost.");
+                File.WriteAllText(Path.Combine(profile, ".claude.json"), manager.ManualSetup(claude.Client, server, packages, AiAccess.Read).Settings);
+                Click(refresh);
+                Check(claude.Blocked && !claude.Remove.Enabled && !claude.Connect.Enabled && claude.Manual.Enabled,
+                    "Manual registration must be protected.");
+                Console.WriteLine("AI access passed: manual setup, four probes, permissions, client-specific prompts, removal and shared skill.");
+                return;
+            }
             // Another AI tool: settings to copy, and a real server in this program.
             var other = Descendants(view).OfType<OtherAiCard>().Single();
             Check(!other.CopySettings.Enabled && !other.Start.Enabled && !other.CopyAddress.Enabled, "The other tool needs a folder first.");
@@ -155,15 +260,15 @@ internal static partial class Program
             Check(codex.Blocked && !codex.Connect.Enabled && !codex.Test.Enabled, "Custom profile not blocked.");
             custom = false;
             Click(refresh);
-            Click(codex.Remove);
+            Disconnect(codex);
             Check(manager.Inspect(AiClient.CopilotCli).Skill == AiFileStatus.Managed, "Shared skill lost.");
-            Click(cards[AiClient.CopilotCli].Remove);
-            Click(claude.Remove);
-            Click(cards[AiClient.ClaudeDesktop].Remove);
+            Disconnect(cards[AiClient.CopilotCli]);
+            Disconnect(claude);
+            Disconnect(cards[AiClient.ClaudeDesktop]);
             Check(cards.Keys.All(c => manager.Inspect(c).Server == AiFileStatus.Absent), "Remove failed.");
             File.WriteAllText(Path.Combine(profile, ".claude.json"), """{"mcpServers":{"intunepreptool":{"command":"external"}}}""");
             Click(refresh);
-            Check(claude.Blocked && !claude.Connect.Enabled && !claude.Test.Enabled && !claude.Remove.Visible,
+            Check(claude.Blocked && !claude.Connect.Enabled && !claude.Test.Enabled && !claude.Remove.Enabled,
                 "External configuration not protected.");
             form.Controls.Remove(view);
             using var missing = new AiSkillsView(profile, Path.Combine(temp.FullName, "IntunePrepTool.exe"), _ => new(null, null, null));

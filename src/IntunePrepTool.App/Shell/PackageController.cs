@@ -429,6 +429,24 @@ internal sealed class PackageController(IShell shell)
             // The results are on this PC. Close the Sandbox now: a question below must not wait behind its window.
             sandbox.Close();
             (shell.Window as Form)?.Activate();
+            if (capture.Separate)
+            {
+                var folder = Path.GetDirectoryName(Path.GetFullPath(project.FilePath!))!;
+                var (settings, saved) = SettingsPackage.Create(project, result, sandbox.ResultFolder, targets, Path.GetDirectoryName(folder) ?? folder,
+                    copy => WaitForm.Run(shell.Window, "Saving the settings package…", copy));
+                var count = saved.Sum(p => p.Registry + p.Files);
+                shell.SetStatus($"Saved {count:N0} changes in {settings.FilePath}");
+                var open = new TaskDialogButton("Open settings package");
+                if (TaskDialog.ShowDialog(shell.Window, new TaskDialogPage
+                {
+                    Caption = caption, Heading = $"{settings.FullName} is saved",
+                    Text = $"It holds only the {count:N0} changes you chose. {project.Name} itself is not in it and this package did not change.\n\nAssign both in Intune.",
+                    Icon = TaskDialogIcon.Information, Buttons = { open, TaskDialogButton.Close }, AllowCancel = true
+                }) != open || !ConfirmDiscardChanges()) return;
+                Session.SetProject(settings);
+                ProjectOpened?.Invoke(this, EventArgs.Empty);
+                return;
+            }
             var parts = CapturedChanges.Apply(project, result, sandbox.ResultFolder, targets, (context, count) =>
             {
                 var user = context == InstallContext.User;

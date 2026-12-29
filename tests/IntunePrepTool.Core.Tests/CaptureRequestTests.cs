@@ -49,5 +49,35 @@ public sealed class CaptureRequestTests : IDisposable
         Assert.Contains(system.Key, project.FindApp(parts[1].Target)!.DependsOn);
     }
 
+    [Fact]
+    public void Settings_become_a_package_of_their_own_with_only_the_apps_they_need()
+    {
+        var origin = new PackageProject { Name = "Contoso Reader", Version = "2.1", Publisher = "Contoso", CustomerName = "Fabrikam", FilePath = Path.Combine(_root, "reader", "reader.iptpkg") };
+        var target = origin.Targets.Single();
+        RegistryEntry Entry(string name) => new() { KeyPath = @"Software\Contoso", ValueName = name };
+        var user = new SandboxCapture { UserRegistry = [Entry("Theme")] };
+        var (first, parts) = SettingsPackage.Create(origin, user, _root, [target], _root, copy => copy(default));
+        Assert.Equal(("Contoso Reader settings", "1.0", "Contoso", "Fabrikam"), (first.Name, first.Version, first.Publisher, first.CustomerName));
+        Assert.Equal(new AppTarget(InstallContext.User, target.Architecture), Assert.Single(first.Targets)); // no empty System app
+        Assert.Single(parts);
+        Assert.False(first.IsDirty);
+        Assert.Empty(origin.Components);
+
+        // Again: a new version next to it, now with both apps.
+        var both = new SandboxCapture { MachineRegistry = [Entry("Server")], UserRegistry = [Entry("Theme")] };
+        var (second, _) = SettingsPackage.Create(origin, both, _root, [target], _root, copy => copy(default));
+        Assert.Equal("1.1", second.Version);
+        var loaded = IntunePrepTool.Core.Persistence.PackageProjectSerializer.Load(second.FilePath!);
+        Assert.Equal([InstallContext.System, InstallContext.User], loaded.Targets.Select(t => t.Context));
+        Assert.DoesNotContain(loaded.Validate(), i => i.Severity == ValidationSeverity.Error);
+
+        // Nothing stays behind after a failure.
+        var before = Directory.GetDirectories(_root).Length;
+        var file = new SandboxCapture { UserFiles = [new FileFolderEntry { Action = FileFolderAction.Copy, DestinationPath = @"%APPDATA%\Contoso\a.ini", SourcePath = "a.ini" }] };
+        Assert.ThrowsAny<Exception>(() => SettingsPackage.Create(origin, file, _root, [target], _root, _ => throw new IOException("full")));
+        Assert.Throws<InvalidOperationException>(() => SettingsPackage.Create(origin, new SandboxCapture(), _root, [target], _root, copy => copy(default)));
+        Assert.Equal(before, Directory.GetDirectories(_root).Length);
+    }
+
     public void Dispose() => Directory.Delete(_root, true);
 }

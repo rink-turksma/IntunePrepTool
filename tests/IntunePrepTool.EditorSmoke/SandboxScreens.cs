@@ -252,13 +252,15 @@ internal static class SandboxScreens
             var file = Path.Combine(profile, "writer.ini");
             File.WriteAllText(file, "x");
             var captured = IntunePrepTool.Core.Persistence.FileCapture.Read(profile, new(), default).Single(f => f.Path == file);
-            SandboxCapture.Write(session.ResultFolder, [], [new(null, captured)], new CaptureFolders(profile, "", "", ""), default);
+            var key = @"HKEY_CURRENT_USER\Software\Contoso Writer";
+            var values = new RegistryChange[] { new(null, new(key, "Server", "\"writer.example.test\"")), new(null, new(key, "ShowWelcome", "dword:00000000")) };
+            SandboxCapture.Write(session.ResultFolder, values, [new(null, captured)], new CaptureFolders(profile, "", "", ""), default);
             window.GetProperty("Session")!.SetValue(form, session);
             window.GetProperty("Result")!.SetValue(form, SandboxCapture.Read(session.ResultFolder));
             return DialogResult.OK;
         });
         var saved = PackageProjectSerializer.Load(project.FilePath);
-        if (outcome is not { State: CaptureOutcome.Added, Apps: [{ IsNew: true, Files: 1, Registry: 0 }] } || saved.Apps.Count != 2 || !saved.Components.OfType<FileFolderComponent>().Any(c => c.Context == InstallContext.User))
+        if (outcome is not { State: CaptureOutcome.Added, Apps: [{ IsNew: true, Files: 1, Registry: 2 }] } || saved.Apps.Count != 2 || !saved.Components.OfType<FileFolderComponent>().Any(c => c.Context == InstallContext.User))
             throw new InvalidOperationException("The captured changes are not in the package: " + outcome);
         Console.WriteLine("Capture for an AI client: changed package, closed window and added changes OK.");
     }

@@ -441,6 +441,16 @@ internal sealed class UploadForm : DialogForm
             Log("Checking selected build files and sources…");
             var targets = chosen.Select(r => r.App.Target).ToArray();
             var plan = await Task.Run(() => IntuneUploader.Plan(_project, targets, supersedes, tenant.Name, _external, ct, updates), ct);
+            // A second client could have started a retest while this approval window was open.
+            if (_request is not null)
+            {
+                foreach (var target in targets)
+                {
+                    var entry = _project.FindApp(target);
+                    if (BuildTest.Find(entry?.LastIntuneWin, entry?.LastBuildFingerprint) is not { Passed: true })
+                        throw new InvalidOperationException($"{target.Key} has no current passing Sandbox test. Run ipt_test and request the upload again.");
+                }
+            }
             var without = chosen.Where(r => r.IgnoreSaved).Select(r => r.App.Target).ToHashSet();
             plan = [.. plan.Select(u => without.Contains(u.App.Target) ? u with { Assignments = [] } : u)];
             var existing = _project.Apps

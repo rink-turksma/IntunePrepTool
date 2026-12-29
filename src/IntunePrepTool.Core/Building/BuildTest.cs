@@ -12,6 +12,26 @@ public sealed record BuildTest(bool Passed, DateTime TestedUtc)
     /// <summary>The folder of one built app, with source and output below it.</summary>
     public static string FolderOf(string intuneWin) => Path.GetFullPath(Path.Combine(Path.GetDirectoryName(intuneWin)!, ".."));
 
+    // Supersede any previous pass before starting the guest. The exclusive handle also
+    // prevents another MCP process from testing the same build at the same time.
+    public static FileStream Begin(string intuneWin)
+    {
+        var result = Path.Combine(FolderOf(intuneWin), FileName);
+        var lease = new FileStream(result + ".lock", FileMode.CreateNew, FileAccess.Write,
+            FileShare.None, 1, FileOptions.DeleteOnClose);
+        try
+        {
+            // An interrupted test must leave no result, just the local diagnostic log.
+            File.Delete(result);
+            return lease;
+        }
+        catch
+        {
+            lease.Dispose();
+            throw;
+        }
+    }
+
     public static async Task SaveAsync(string intuneWin, string? fingerprint, bool passed, DateTime testedUtc, JsonNode steps, bool restart) =>
         await File.WriteAllTextAsync(Path.Combine(FolderOf(intuneWin), FileName), new JsonObject
         {

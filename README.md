@@ -23,13 +23,19 @@ On first start IntunePrepTool opens **Prerequisites**: one click installs everyt
 
 The Claude app, Claude Code, OpenAI Codex and GitHub Copilot can work with your packages through a local [Model Context Protocol](https://modelcontextprotocol.io) server. The server is part of `IntunePrepTool.exe` (option `--mcp`): the client starts it in the background, it opens no window and listens on no port, unless you start the server for another AI tool yourself. What it answers is sent to the model of your client.
 
-### Settings → AI skills
+### Settings → Skills & MCP
 
-1. Open **Settings → AI skills**. Choose a client and a dedicated folder with saved packages on a local drive. Each client can have its own folder.
+1. Open **Settings → Skills & MCP**. Choose a client and a dedicated folder with saved packages on a local drive. Each client can have its own folder.
 2. **Include skill** adds short instructions for the AI. Choose what the client may do: **Create, build and test** lets this client also make packages, build them and test them in Windows Sandbox. **Also ask for uploads** adds a request for an upload, which you approve in IntunePrepTool. **Read only** is the default.
-3. **Connect** adds an entry named `intunepreptool` to your settings of that client. Use **Update** after a change. Clients start a copy in `%LOCALAPPDATA%\IntunePrepTool\Server`, so a new portable version needs no new connection: open it once and restart the client. An installed IntunePrepTool is used in place. **Remove** disconnects the client.
-4. **Test server** starts the server and checks its answer. It opens no package and does not start the AI client.
-5. Restart the client and use **Copy prompt**. Codex starts a conversation after one second: if the tools are missing the first time, start a new conversation. Claude Code first asks whether you trust the folder.
+3. **Connect** adds an entry named `intunepreptool` to the client's settings. Use **Update** after a change. Portable versions keep a copy in `%LOCALAPPDATA%\IntunePrepTool\Server`. Open a new version once and restart the client. An installed IntunePrepTool is used in place.
+4. **Test server** checks the saved registration and compares the tools reported by the local server with the saved permission level. Save changes with **Update** first. The check opens no package and does not start the AI client.
+5. Restart the client and choose **Example prompts** on its card. Select an action and, if needed, a package. Use **Copy prompt** and paste the text into that client. Copying does not run the action. If Codex does not see the tools the first time, start a new conversation.
+
+**Example prompts** uses the saved folder and access level of the selected client. **List packages** also works for manual connections. **Summarize package** lets you choose from up to 20 recent packages in the saved folder, including subfolders. **Create Word document** appears for a saved connection with build or upload access and a package to select. It requests your configured template. Use **Update** to save changed settings or **Refresh** to reload the list.
+
+**Manual setup** is an alternative to **Connect**. On the client's card, choose a package folder and access level, then select **Manual setup → Show settings**. For Codex, enter the command and individual arguments in the STDIO form or use **Copy TOML** for the configuration file. For Claude app, Claude Code and GitHub Copilot CLI, use **Copy JSON**. The app shows the target file. Preserve existing settings and merge only the new entry under `mcpServers`. Avoid duplicate registrations. Restart the client and ask it to use `ipt_info`.
+
+**Remove MCP** disconnects one client after **Confirm removal**. The confirmation explains whether the optional skill is still shared or will be removed. Packages stay in place. Restart that client to close the connection. For a manual or edited registration, remove only `intunepreptool` in the client's own settings.
 
 **Claude app or Claude Code?** They keep separate settings. Choose **Claude app** for the Windows app (chat, Cowork and local Code sessions) and **Claude Code** for the command line. For the app:
 
@@ -37,7 +43,9 @@ The Claude app, Claude Code, OpenAI Codex and GitHub Copilot can work with your 
 2. Quit Claude with its icon near the clock and start it again. Closing the window is not enough. The server is then listed under **Settings → Desktop app → Extensions → Manage → Local MCP servers**.
 3. Choose **Save skill…** and add the file in Claude: **Plugins → Add → Upload plugin**. The app takes skills from your account, not from a folder on your PC.
 
-**GitHub Copilot** and **OpenAI Codex**: the Windows app uses the same settings as the command line, so one connection covers both.
+**GitHub Copilot and OpenAI Codex** can discover the same optional skill. Each needs its own MCP registration. A visible skill provides instructions only. If the Codex card says **Not connected**, choose **Connect** even if you already see the skill. The [Codex MCP settings](https://developers.openai.com/codex/mcp/) also support manual setup through **Settings → MCP servers → Add server**. Use one registration method to avoid duplicate entries.
+
+**Word documentation** requires **Create, build and test** or **Also ask for uploads**. Upload access is optional. Ask your client to “Create the Word documentation for Demo.iptpkg using my configured template.” The tool `ipt_document` saves the document beside the package. Request documentation again after an upload to include the latest Intune app IDs.
 
 **Another AI tool:** use the card **Other AI tool**. Choose a folder and what the tool may do.
 
@@ -57,7 +65,7 @@ An example with **Create, build and test**: *Update Demo with Demo-2.msi and tes
 | `ipt_update` | New version next to the old one, optionally with a new installer or script. The original does not change | yes |
 | `ipt_build` | Scripts and .intunewin | yes |
 | `ipt_test` | Detection, install, detection, uninstall, detection in a new Windows Sandbox | yes |
-| `ipt_capture` | Installs the package in a new Windows Sandbox, where you set up the app. Say in the chat when you are done, choose the changes, and they go into the package | yes |
+| `ipt_capture` | Installs the package in a new Windows Sandbox, where you set up the app. Say in the chat when you are done, choose the changes, and they go into the package or into a settings package of their own | yes |
 | `ipt_document` | The Word documentation, with your own template from **Settings → Templates** or the standard one. Never replaces an earlier document | yes |
 | `ipt_status` | Progress or result of a build or test, or cancel it | yes |
 | `ipt_plan_upload` | What an upload would do: tenant, new or update, and what blocks it. No sign-in | uploads |
@@ -69,6 +77,7 @@ An example with **Create, build and test**: *Update Demo with Demo-2.msi and tes
 - Files outside those folders never go into a build that a client starts. Use **Create package directory** in the editor for such a package.
 - Answers hold names, versions, relative paths and short messages. Scripts, arguments, registry values, notes and output of installers stay on your PC. The full output of a test is in `test-log.txt` next to the build.
 - Existing packages and versions are never overwritten. Nothing is installed on your PC itself.
+- Starting another Sandbox test for a build invalidates its previous pass. If the test stops or times out, run `ipt_test` again. The AI upload window checks for a current passing result again when you choose **Upload**.
 - **Also ask for uploads** is a separate level. Only a build that passed in Windows Sandbox can be offered. The tenant and apps are fixed, assignments saved in the package are not used until you open them, and nothing is sent before you choose Upload in the window. The client gets the outcome and the app ID, never a token. For assignments the client gives group names; IntunePrepTool looks them up, and assignments that are not mentioned stay as they are, with all their settings.
 - Codex, Claude Code and Copilot CLI ask you before a tool that changes something, unless you turn that off in the client.
 - Limits: 8 MiB per package file, 64 apps and 1,024 actions. A summary shows up to 12 apps, 16 actions per app and 16 issues, and says when it is shortened.

@@ -123,6 +123,19 @@ internal static partial class Program
             Check(outcome.State == ApprovalOutcome.NotUploaded && fake.Requests.All(r => r.Method == HttpMethod.Get), "Opening the window must not send anything.");
             Check(File.ReadAllBytes(file).SequenceEqual(before), "Opening the window must not change the package.");
 
+            // A different client starts a new test after the approval window opened.
+            fake = new FakeIntune();
+            outcome = RequestedUpload.Open(Services(fake), Request(update: false), window => Show(window, form =>
+            {
+                using var pending = BuildTest.Begin(PackageProjectSerializer.Load(file).Apps[0].LastIntuneWin!);
+                Field<ModernButton>(form, "_upload").PerformClick();
+                Wait(form);
+                Check(Descendants(form).OfType<Label>().Any(l => l.Text.Contains("ipt_test")), "Missing retest guidance.");
+            }));
+            Check(outcome.State == ApprovalOutcome.NotUploaded && fake.Requests.All(r => r.Method == HttpMethod.Get),
+                "A previous pass cannot authorize an upload during a retest.");
+            SavePackage();
+
             // The user chooses Upload: one new app without assignments, and no second upload.
             fake = new FakeIntune();
             outcome = RequestedUpload.Open(Services(fake), Request(update: false), window => Show(window, form =>

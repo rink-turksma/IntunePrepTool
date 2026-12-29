@@ -40,7 +40,8 @@ internal static class McpHost
         Define("ipt_build", "Create the scripts and the .intunewin of a package, for all apps or one app key. Returns the result or a job number.", true, 1, Path, App),
         Define("ipt_test", "Test the last build in a new Windows Sandbox on this PC: detection, install, detection, uninstall, detection. Opens a Sandbox window and takes minutes. Returns a job number.", true, 1, Path, App),
         Define("ipt_capture", "Let the user set up the app of a package in a new Windows Sandbox and add the changed settings and files to the package. Without step: starts it and returns a job number. " +
-            "When the user says the app is set up: step show lists the changes in the Sandbox. When the user agrees with the proposal: step add.", true, 1, Path, App, ("step", "capture")),
+            "When the user says the app is set up: step show lists the changes in the Sandbox. When the user agrees with the proposal: step add. " +
+            "separate, only at the start: saves the changes as a settings package of their own, for an app that something else installs, such as the Intune app catalog.", true, 1, Path, App, ("step", "capture"), ("separate", "flag")),
         Define("ipt_document", "Create the Word documentation of a package next to the package file, with the template that the user chose in IntunePrepTool. Never replaces an earlier document. standard uses the standard template instead.", true, 1, Path, ("standard", "flag")),
         Define("ipt_plan_upload", "Show what an upload to Intune would do: tenant, operation, size, test result and what blocks it. Sends nothing. tenant defaults to the one of the customer. update replaces the content of the app that this package uploaded before; otherwise it becomes a new app.",
             false, 1, Path, Tenant, App, Update),
@@ -168,7 +169,7 @@ internal static class McpHost
             _ => await StartAsync(tool.Name, jobs, () => tool.Name switch
             {
                 "ipt_build" => actions!.Build(Text("path")!, Text("app")),
-                "ipt_capture" => actions!.Capture(Text("path")!, Text("app")),
+                "ipt_capture" => actions!.Capture(Text("path")!, Text("app"), Flag("separate")),
                 "ipt_test" => actions!.Test(Text("path")!, Text("app")),
                 "ipt_change_assignments" => actions!.ChangeAssignments(Text("path")!, Text("tenant"), Text("app"), Targeted("set"), Targeted("remove")),
                 "ipt_exe_uninstall" => actions!.ExeUninstall(Text("path")!, Text("app"), Text("uninstall")),

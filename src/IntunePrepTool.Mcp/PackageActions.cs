@@ -382,10 +382,12 @@ internal sealed class PackageActions(PackageInspector packages, ActionServices p
     public JsonObject Create(ActionInput input, string? customerName, string? app, string? name, string? version, string? publisher)
     {
         Customer? customer = null;
-        if (!string.IsNullOrWhiteSpace(customerName))
+        // Somebody without a customer in mind must be able to say so; otherwise the question keeps coming back.
+        var none = customerName?.Trim().Equals("none", StringComparison.OrdinalIgnoreCase) == true && pc.Customers.Find("none") is null;
+        if (!none && !string.IsNullOrWhiteSpace(customerName))
             customer = pc.Customers.Find(customerName.Trim()) ??
                 throw new ActionException("Unknown customer.", "Use the exact name from Settings, Customers in IntunePrepTool.", "customer");
-        else if (pc.Customers.GetAll().Count > 0) throw new ActionException("Choose the customer.", "Ask the user for the customer name.", "customer");
+        else if (!none && pc.Customers.GetAll().Count > 0) throw new ActionException("Choose the customer.", "Ask the user for the customer name. When it is for no customer, give customer \"none\".", "customer");
         // Provisioning an MSIX for all users needs a 64-bit process.
         var target = input.File is { } given && KindOf(given) == ComponentKind.Msix ? new(InstallContext.System, PackageArchitecture.X64) : PackageProject.DefaultVariant;
         if (!string.IsNullOrWhiteSpace(app) && (!AppTarget.TryParse(app, out target) || !PackageProject.AllVariants.Contains(target)))
@@ -785,9 +787,11 @@ internal sealed class PackageActions(PackageInspector packages, ActionServices p
                 var folder = BuildTest.FolderOf(entry.LastIntuneWin!);
                 var log = Path.Combine(folder, "test-log.txt");
                 var started = DateTime.UtcNow;
+                await using var attempt = BuildTest.Begin(entry.LastIntuneWin!);
                 SandboxOutcome outcome;
                 await using (var writer = new StreamWriter(log, append: false) { AutoFlush = true })
                     outcome = await pc.Test(new SandboxApp(chosen.DisplayName, chosen.Context, Path.Combine(folder, "source")), new LogWriter(writer), job.Stop.Token).ConfigureAwait(false);
+                job.Stop.Token.ThrowIfCancellationRequested();
                 passed &= outcome.Result.Success;
                 var result = new JsonObject
                 {
@@ -818,14 +822,14 @@ internal sealed class PackageActions(PackageInspector packages, ActionServices p
     /// Installs the package in a new Windows Sandbox, where the user sets up the app. The chosen changes go into the package.
     /// The answers hold numbers only: names, paths and values of captured settings stay on this PC.
     /// </summary>
-    public Func<JobList.Job, Task<JsonObject>> Capture(string path, string? app)
+    public Func<JobList.Job, Task<JsonObject>> Capture(string path, string? app, bool separate = false)
     {
         var (project, digest) = Load(path);
         var apps = Choose(project, app);
         if (apps.Count == 0) throw new ActionException("This package has no app.", null, "path");
         CheckInputs(project);
         if (!pc.SandboxAvailable()) throw new ActionException("Windows Sandbox is not installed.", "Install it on the Prerequisites page of IntunePrepTool.");
-        if (pc.Capture is not { } capture) throw new ActionException("This server cannot open a window.", "Connect the client again under Settings, AI skills in IntunePrepTool.");
+        if (pc.Capture is not { } capture) throw new ActionException("This server cannot open a window.", "Connect the client again under Settings, Skills & MCP in IntunePrepTool.");
         try { foreach (var chosen in apps) PackageBuild.Validate(project, chosen, installTest: true); }
         catch (InvalidOperationException) { throw new ActionException("This package is not complete.", "Run ipt_validate."); }
         var file = project.FilePath!;
@@ -838,7 +842,7 @@ internal sealed class PackageActions(PackageInspector packages, ActionServices p
                 {
                     case CaptureState.Setup:
                         job.AskUser("the user sets up the app in Windows Sandbox",
-                            "Tell the user now: the app is ready in Windows Sandbox. Open it there, make the changes, close the app, and say here when that is done. Then end your turn and wait for the user; do not poll. After that call ipt_capture with step show.");
+                            "Tell the user now: the app is ready in Windows Sandbox. Open it there, make the changes, close the app but leave the Sandbox open, and say here when that is done. Then end your turn and wait for the user; do not poll. After that call ipt_capture with step show.");
                         break;
                     case CaptureState.Review when state.Proposed > 0:
                         job.AskUser($"{state.Proposed} changes are proposed in the list in Windows Sandbox",
@@ -858,7 +862,7 @@ internal sealed class PackageActions(PackageInspector packages, ActionServices p
             job.Working(preparing);
             lock (_captures) _captures[file] = (job, link);
             CaptureOutcome outcome;
-            try { outcome = await capture(new(file, digest, [.. apps.Select(a => a.Key)]), link, job.Stop.Token).ConfigureAwait(false); }
+            try { outcome = await capture(new(file, digest, [.. apps.Select(a => a.Key)], separate ? Root : null), link, job.Stop.Token).ConfigureAwait(false); }
             catch (OperationCanceledException)
             {
                 return new JsonObject { ["state"] = "cancelled", ["next"] = "The Sandbox can still be open. The user can finish there with its own buttons, or close it." };
@@ -870,14 +874,24 @@ internal sealed class PackageActions(PackageInspector packages, ActionServices p
             var result = new JsonObject { ["state"] = outcome.State == CaptureOutcome.Failed ? "failed" : "done", ["outcome"] = outcome.State };
             if (outcome.Apps is { Count: > 0 } added)
                 result["added"] = new JsonArray([.. added.Select(a => (JsonNode)new JsonObject { ["app"] = a.Key, ["registry"] = a.Registry, ["files"] = a.Files, ["newApp"] = a.IsNew })]);
+            if (outcome.Reason is CaptureProblem.SandboxClosed or CaptureProblem.Starting or CaptureProblem.Reading or CaptureProblem.Saving or CaptureProblem.Other) result["reason"] = outcome.Reason;
+            var own = outcome.Package is { } created && PackageFolder.Contains(Root, created) ? Relative(created) : null;
+            if (own is not null) result["path"] = own;
             result["next"] = outcome.State switch
             {
+                CaptureOutcome.Added when separate => "The changes are saved in this settings package; the first package did not change. Tell the user the numbers, and that the app itself is not in it: both have to be assigned in Intune. Then ipt_build and ipt_test with this path.",
                 CaptureOutcome.Added => "The changes are saved in the package. Tell the user the numbers, and that IntunePrepTool shows the details." +
                     (outcome.Apps?.FirstOrDefault(a => a.IsNew) is { } extra ? $" The package now also has a {extra.Key} app, because {(extra.Key.StartsWith("User", StringComparison.Ordinal) ? "settings of the user" : "settings of the computer")} need their own app: say so, it has to be uploaded and assigned too." : "") +
                     " Then ipt_build and ipt_test.",
                 CaptureOutcome.Changed => "The package was changed in the meantime. Start the capture again.",
                 CaptureOutcome.AlreadyOpen => "A capture of this package is open already. The user can finish it in the Sandbox.",
-                CaptureOutcome.Failed => "The window showed the reason. Ask the user before you try again.",
+                CaptureOutcome.Failed => outcome.Reason switch
+                {
+                    CaptureProblem.SandboxClosed => "Windows Sandbox was closed, or stopped answering, before the changes were saved. The package did not change. Tell the user to close only the app next time, not the Sandbox, and ask whether to start again.",
+                    CaptureProblem.Starting => "The capture could not start. The package did not change. Another open Windows Sandbox is a common cause. Ask the user before you try again.",
+                    CaptureProblem.Saving => "The changes were chosen but could not be saved in the package. Check that no other program uses the package folder, and ask the user before you try again.",
+                    _ => "The window showed the message. The package did not change. Ask the user before you try again."
+                },
                 _ => "The user stopped, or added nothing. The package did not change. Ask before you try again."
             };
             return result;
@@ -1018,7 +1032,7 @@ internal sealed class PackageActions(PackageInspector packages, ActionServices p
         if (changes.Count == 0) throw new ActionException("Nothing to change.", "Give set, remove or both.", "set", "remove");
         if (changes.Select(c => (c.Target is AssignmentTargetKind.UserGroup ? AssignmentTargetKind.DeviceGroup : c.Target, c.Group?.ToUpperInvariant())).Distinct().Count() != changes.Count)
             throw new ActionException("A target is given twice.", "Give each target once.", "set", "remove");
-        if (pc.AskAssignments is not { } ask) throw new ActionException("This server cannot open a window.", "Connect the client again under Settings, AI skills in IntunePrepTool.");
+        if (pc.AskAssignments is not { } ask) throw new ActionException("This server cannot open a window.", "Connect the client again under Settings, Skills & MCP in IntunePrepTool.");
         var request = new AssignmentRequest(tenant.Name, id, chosen.DisplayName, changes);
         return async job =>
         {
@@ -1085,7 +1099,7 @@ internal sealed class PackageActions(PackageInspector packages, ActionServices p
         var plan = Prepare(path, tenant, app, update);
         if (plan.Apps.FirstOrDefault(a => a.Blocker is not null) is { } blocked)
             throw new ActionException($"{blocked.App.Key}: {blocked.Blocker}", blocked.Fix);
-        if (pc.AskUser is not { } ask) throw new ActionException("This server cannot open the upload window.", "Connect the client again under Settings, AI skills in IntunePrepTool.");
+        if (pc.AskUser is not { } ask) throw new ActionException("This server cannot open the upload window.", "Connect the client again under Settings, Skills & MCP in IntunePrepTool.");
         var request = new ApprovalRequest(plan.Project.FilePath!, plan.Digest, plan.Tenant.Name, [.. plan.Apps.Select(a => a.App.Key)], update);
         return async job =>
         {

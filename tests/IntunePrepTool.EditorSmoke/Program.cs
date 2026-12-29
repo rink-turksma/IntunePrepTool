@@ -173,12 +173,12 @@ internal static partial class Program
     [STAThread]
     private static void Main(string[] args)
     {
-        if (args is ["--ai-skills", var appDirectory])
+        if (args is ["--ai-skills" or "--ai-access", var appDirectory])
         {
             try
             {
                 ApplicationConfiguration.Initialize();
-                CheckAiSkills(Path.GetFullPath(appDirectory));
+                CheckAiSkills(Path.GetFullPath(appDirectory), accessOnly: args[0] == "--ai-access");
             }
             catch (Exception ex)
             {
@@ -773,7 +773,7 @@ internal static partial class Program
                 host.Controls.Add(pane);
                 var navType = app.GetType("IntunePrepTool.App.Shell.NavItem", true)!;
                 string[] titles = ["Home", "New package", "Update existing package", "Package editor", "Build & test", "Upload",
-                    "Download", "Tools", "Prerequisites", "Customers", "Tenants", "Templates", "AI skills", "Appearance", "Help"];
+                    "Download", "Tools", "Prerequisites", "Customers", "Tenants", "Templates", "Skills & MCP", "Appearance", "Help"];
                 var items = Array.CreateInstance(navType, titles.Length);
                 for (int i = 0; i < titles.Length; i++)
                 {

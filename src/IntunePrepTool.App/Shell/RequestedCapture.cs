@@ -32,6 +32,7 @@ internal static class RequestedCapture
         using var single = new Mutex(false, "IntunePrepTool-capture-" + name);
         try { if (!single.WaitOne(0)) return new(CaptureOutcome.AlreadyOpen); }
         catch (AbandonedMutexException) { }
+        var saving = false;
         try
         {
             if (Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(request.Package))) != request.Digest) return new(CaptureOutcome.Changed);
@@ -46,23 +47,34 @@ internal static class RequestedCapture
             var targets = apps.Select(a => a.Target).ToList();
             using var form = new CaptureInSandboxForm(generated, services.Settings, CapturedChanges.View(project, targets), folder);
             if (show(form) != DialogResult.OK || form.Result is not { } changes || form.Session is not { } sandbox)
-                return new(form.Failed ? CaptureOutcome.Failed : CaptureOutcome.Stopped);
+                return form.Failed ? new(CaptureOutcome.Failed, Reason: form.Reason) : new(CaptureOutcome.Stopped);
+            saving = true;
             sandbox.Close();
             // The editor can have saved the package while the user was busy: add to what is there now.
             project = PackageProjectSerializer.Load(request.Package);
+            IReadOnlyList<CaptureOutcome.App> Count(IEnumerable<CapturedPart> added, bool isNew) =>
+                [.. added.Select(p => new CaptureOutcome.App(p.Target.Key, isNew && p.NewApp, p.Registry, p.Files))];
+            if (request.NewPackageFolder is { } parent)
+            {
+                var (settings, saved) = SettingsPackage.Create(project, changes, sandbox.ResultFolder, targets, parent,
+                    copy => WaitForm.Run(null, "Saving the settings package…", copy));
+                return new(CaptureOutcome.Added, Count(saved, false), settings.FilePath);
+            }
             // The user chose these changes and waits in the chat, so a missing app is added and reported there.
             var parts = CapturedChanges.Apply(project, changes, sandbox.ResultFolder, [.. targets.Where(project.Targets.Contains)], (_, _) => true,
                 copy => WaitForm.Run(null, "Adding the captured files to the package…", copy));
             if (parts.Count == 0) return new(CaptureOutcome.Stopped);
             PackageProjectSerializer.Save(project, request.Package);
-            return new(CaptureOutcome.Added, [.. parts.Select(p => new CaptureOutcome.App(p.Target.Key, p.NewApp, p.Registry, p.Files))]);
+            return new(CaptureOutcome.Added, Count(parts, true));
         }
         catch (OperationCanceledException) { return new(CaptureOutcome.Stopped); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidDataException or InvalidOperationException or NotSupportedException)
         {
+            var reason = saving ? CaptureProblem.Saving : CaptureProblem.Starting;
+            CaptureProblem.Log(reason, ex);
             new CaptureState(CaptureState.Problem, 0, int.MaxValue).Write(folder);
             MessageBox.Show(ex.Message, "Capture in Windows Sandbox", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-            return new(CaptureOutcome.Failed);
+            return new(CaptureOutcome.Failed, Reason: reason);
         }
         finally { single.ReleaseMutex(); }
     }

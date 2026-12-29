@@ -15,6 +15,7 @@ internal sealed class CaptureInSandboxForm : DialogForm
     private readonly (StatusIcon Icon, Label Title, Label Text)[] _steps;
     private readonly ModernButton _close = new("Cancel");
     private readonly ModernCheckBox _network;
+    private readonly ModernCheckBox _separate = new("Save as a separate settings package") { Margin = Padding.Empty };
     private readonly ModernButton _start = new("Start", ButtonVariant.Primary, Icons.Play);
     private readonly CancellationTokenSource _stop = new();
     private bool _running;
@@ -25,8 +26,14 @@ internal sealed class CaptureInSandboxForm : DialogForm
     public SandboxSession? Session { get; private set; }
     public SandboxCapture? Result { get; private set; }
 
+    /// <summary>The changes become a package of their own, for an app that something else installs and updates.</summary>
+    public bool Separate => _separate.Checked;
+
     /// <summary>Something went wrong; the user has read it here.</summary>
-    public bool Failed { get; private set; }
+    public bool Failed => Reason != null;
+
+    /// <summary>One of the codes of <see cref="CaptureProblem"/>.</summary>
+    public string? Reason { get; private set; }
 
     /// <param name="chat">The folder of a request of an AI client: the capture starts by itself and the user follows it in the chat.</param>
     public CaptureInSandboxForm(IReadOnlyList<GeneratedApp> apps, AppSettings settings, PackageArchitecture view, string? chat = null)
@@ -86,8 +93,11 @@ internal sealed class CaptureInSandboxForm : DialogForm
         footer.ColumnStyles.Add(new(SizeType.Percent, 100));
         footer.ColumnStyles.Add(new(SizeType.AutoSize));
         footer.ColumnStyles.Add(new(SizeType.AutoSize));
-        _network = new ModernCheckBox("Internet in the Sandbox") { Checked = settings.SandboxNetwork, Anchor = AnchorStyles.Left };
-        footer.Controls.Add(_network, 0, 0);
+        _network = new ModernCheckBox("Internet in the Sandbox") { Checked = settings.SandboxNetwork, Margin = new Padding(0, 0, 0, S(4)) };
+        var options = Ui.Stack();
+        options.Anchor = AnchorStyles.Left;
+        options.Controls.AddRange([_network, _separate]);
+        footer.Controls.Add(options, 0, 0);
         footer.Controls.Add(_start, 1, 0);
         footer.Controls.Add(_close, 2, 0);
         layout.Controls.Add(footer, 0, 2);
@@ -121,7 +131,7 @@ internal sealed class CaptureInSandboxForm : DialogForm
     private async Task RunAsync()
     {
         _running = true;
-        _start.Visible = _network.Visible = false;
+        _start.Visible = _network.Visible = _separate.Visible = false;
         _settings.SandboxNetwork = _network.Checked;
         _settings.Save();
         var step = 0;
@@ -146,8 +156,9 @@ internal sealed class CaptureInSandboxForm : DialogForm
                 Session.Channel.CheckAlive();
                 if (_chat != null && CaptureStep.Read(_chat) is { } wish && wish.Number > asked)
                 {
-                    asked = wish.Number;
-                    Session.Send(wish);
+                    // Windows can hold the shared folder for a moment. The work of the user must not end there: try again in the next round.
+                    try { Session.Send(wish); asked = wish.Number; }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { CaptureProblem.Log("send", ex); }
                 }
                 if (CaptureState.Read(Session.ResultFolder) is not { } state || state == last) continue;
                 last = state;
@@ -174,7 +185,8 @@ internal sealed class CaptureInSandboxForm : DialogForm
             _running = false;
             Session?.Dispose();
             Session = null;
-            Failed = true;
+            Reason = ex is SandboxClosedException ? CaptureProblem.SandboxClosed : step switch { 0 => CaptureProblem.Starting, 3 => CaptureProblem.Reading, _ => CaptureProblem.Other };
+            CaptureProblem.Log(Reason, ex);
             Step(step, StatusKind.Danger, ex.Message);
             Report(new(CaptureState.Problem));
             if (_chat != null) Activate();
