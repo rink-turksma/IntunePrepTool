@@ -21,6 +21,9 @@ internal sealed class AppServices
     public required PowerShellModuleScanner Modules { get; init; }
     public required PrerequisiteService Prerequisites { get; init; }
 
+    /// <summary>Editing session of the package library.</summary>
+    public LibraryEditing Library { get; } = new();
+
     /// <summary>A newer IntunePrepTool, once found (see <see cref="CheckForUpdateAsync"/>).</summary>
     public AvailableUpdate? Update { get; private set; }
 

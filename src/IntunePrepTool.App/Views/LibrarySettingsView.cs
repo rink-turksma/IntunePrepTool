@@ -96,9 +96,9 @@ internal sealed class LibrarySettingsView : AppView
         {
             using var picker = new FolderBrowserDialog
             {
-                Description = Network.Checked ? "Choose an existing shared library" : "Choose a local library or an empty folder",
+                Description = Network.Checked ? "Choose a shared library or an empty folder" : "Choose a local library or an empty folder",
                 UseDescriptionForTitle = true,
-                ShowNewFolderButton = Local.Checked
+                ShowNewFolderButton = true
             };
             if (picker.ShowDialog(FindForm()) == DialogResult.OK) Folder.Text = picker.SelectedPath;
         };
@@ -119,11 +119,10 @@ internal sealed class LibrarySettingsView : AppView
         _replacement = null;
         OpenLibrary.Text = "Open library";
         _message.Visible = false;
-        CreateLibrary.Visible = Local.Checked;
         OpenLibrary.Enabled = CreateLibrary.Enabled = !string.IsNullOrWhiteSpace(Folder.Text);
         Folder.PlaceholderText = Network.Checked ? @"\\server\share\Library" : @"C:\Packages\Library";
         _hint.Text = Network.Checked
-            ? "Open an existing library using a UNC path or mapped network drive. Shared libraries are read-only."
+            ? "Open an existing library or choose an empty folder to create one. Use a UNC path or mapped network drive. One person edits at a time, others can read."
             : "Open an existing library or choose an empty folder on this PC to create one.";
     }
 
@@ -142,7 +141,7 @@ internal sealed class LibrarySettingsView : AppView
         _identity.Text = $"{storage}    ·    Library ID   {saved.LibraryId:D}";
         var count = snapshot?.PackageIds.Count;
         _details.Text = failure ?? (snapshot == null ? "Checking connection…" :
-            $"{(saved.Mode == LibraryMode.NetworkShare ? "Read-only access" : "Read access confirmed")}    ·    Revision {snapshot.Revision}    ·    {count} {(count == 1 ? "package" : "packages")}    ·    Format {snapshot.SchemaVersion}");
+            $"Read access confirmed    ·    Revision {snapshot.Revision}    ·    {count} {(count == 1 ? "package" : "packages")}    ·    Format {snapshot.SchemaVersion}");
         _details.ForeColor = failure != null ? Theme.Warning : Theme.TextSecondary;
     }
 
@@ -169,7 +168,7 @@ internal sealed class LibrarySettingsView : AppView
     private async Task ConnectAsync(bool create = false, bool reconnect = false)
     {
         var previous = _settings.Library;
-        if (Busy || (reconnect && previous == null) || (create && Mode != LibraryMode.Local)) return;
+        if (Busy || (reconnect && previous == null)) return;
         var mode = reconnect ? previous!.Mode : Mode;
         var path = reconnect ? previous!.Folder : Folder.Text.Trim();
         var expected = reconnect ? previous!.LibraryId : _replacement;
@@ -185,7 +184,7 @@ internal sealed class LibrarySettingsView : AppView
         {
             LibrarySnapshot snapshot;
             if (create)
-                snapshot = await Task.Run(() => LibraryStore.CreateLocal(path));
+                snapshot = await Task.Run(() => LibraryStore.Create(path, mode));
             else
             {
                 using var read = new CancellationTokenSource(TimeSpan.FromSeconds(20));

@@ -649,11 +649,7 @@ internal sealed class PackageController(IShell shell)
             using var dialog = new UpdatePackageForm(
                 WaitForm.Run(shell.Window, "Opening the package", _ => PackageProjectSerializer.Load(picker.FileName)));
             if (dialog.ShowDialog(shell.Window) != DialogResult.OK || dialog.Result is not { } project) return;
-            Session.SetProject(project);
-            if (!string.IsNullOrWhiteSpace(project.CustomerName)) Session.CustomerName = project.CustomerName;
-            AddRecent(project.FilePath!);
-            ProjectOpened?.Invoke(this, EventArgs.Empty);
-            shell.SetStatus($"Created {project.FullName}. Review the copied source files before building.");
+            OpenCreated(project, $"Created {project.FullName}. Review the copied source files before building.");
         }
         catch (OperationCanceledException) { shell.SetStatus("Cancelled."); }
         catch (Exception ex)
@@ -663,25 +659,23 @@ internal sealed class PackageController(IShell shell)
     }
 
     /// <summary>
-    /// Adds a saved package to the local library: the open one, or (null) a file the user chooses. Returns true when it was added.
+    /// Adds a saved package to the library: the open one, or (null) a file the user chooses. Returns true when it was added.
     /// </summary>
     public bool AddToLibrary(PackageProject? project)
     {
         const string caption = "Add to library";
-        if (shell.Services.Settings.Library is not { Mode: LibraryMode.Local } library)
+        if (shell.Services.Settings.Library is not { } library)
         {
             var settings = new TaskDialogButton("Library settings");
             var page = new TaskDialogPage
             {
-                Caption = caption,
-                Heading = shell.Services.Settings.Library is null ? "Choose or create a library first" : "A library on a network share is read-only",
-                Text = shell.Services.Settings.Library is null ? "Use a folder on this PC." : "In this version you can only add packages to a library on this PC.",
-                Icon = TaskDialogIcon.Information,
-                Buttons = { settings, TaskDialogButton.Cancel }
+                Caption = caption, Heading = "Choose or create a library first", Text = "Use a folder on this PC or a network share.",
+                Icon = TaskDialogIcon.Information, Buttons = { settings, TaskDialogButton.Cancel }
             };
             if (TaskDialog.ShowDialog(shell.Window, page) == settings) shell.Commands.Execute(AppCommandId.LibrarySettings);
             return false;
         }
+        if (!EnsureEditing(library, caption)) return false;
         try
         {
             if (project is not null)
@@ -720,7 +714,9 @@ internal sealed class PackageController(IShell shell)
                     (problems.Count > 8 ? $"\n… and {problems.Count - 8} more" : ""), caption, MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return false;
             }
-            using var dialog = new AddToLibraryForm(library, package, shell.Services.Customers.GetAll().Select(c => c.Name));
+            var snapshot = WaitForm.Run(shell.Window, "Opening the library", _ => LibraryStore.Open(library.Folder, library.LibraryId, library.Mode));
+            using var dialog = new AddToLibraryForm(library, snapshot, package, shell.Services.Customers.GetAll().Select(c => c.Name),
+                shell.Services.Library.For(library));
             if (dialog.ShowDialog(shell.Window) != DialogResult.OK) return false;
             shell.SetStatus($"Added {package.FullName} to the library.");
             return true;
@@ -731,6 +727,60 @@ internal sealed class PackageController(IShell shell)
             MessageBox.Show(shell.Window, ex.Message, caption, MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
         return false;
+    }
+
+    /// <summary>A shared library has one editor at a time. A library on this PC needs no session.</summary>
+    private bool EnsureEditing(LibraryLocation library, string caption)
+    {
+        var editing = shell.Services.Library;
+        if (library.Mode == LibraryMode.Local || editing.CanSave(library)) return true;
+        var edit = new TaskDialogButton("Edit library");
+        var page = new TaskDialogPage
+        {
+            Caption = caption, Heading = "Edit the shared library?",
+            Text = "One person can edit a shared library at a time. Others can still read it. Choose Release in the Package Library when you are done.",
+            Buttons = { edit, TaskDialogButton.Cancel }, DefaultButton = edit
+        };
+        if (TaskDialog.ShowDialog(shell.Window, page) != edit) return false;
+        try
+        {
+            WaitForm.Run(shell.Window, "Opening the library for editing", _ => editing.Start(library));
+            return true;
+        }
+        catch (OperationCanceledException) { shell.SetStatus("Cancelled."); }
+        catch (LibraryStorageException ex)
+        {
+            MessageBox.Show(shell.Window, ex.Message, caption, MessageBoxButtons.OK, MessageBoxIcon.Information);
+        }
+        return false;
+    }
+
+    private void OpenCreated(PackageProject project, string status)
+    {
+        Session.SetProject(project);
+        if (!string.IsNullOrWhiteSpace(project.CustomerName)) Session.CustomerName = project.CustomerName;
+        AddRecent(project.FilePath!);
+        ProjectOpened?.Invoke(this, EventArgs.Empty);
+        shell.SetStatus(status);
+    }
+
+    /// <summary>Copies a version from the library to a normal package folder and opens it. The library itself does not change.</summary>
+    public void NewVersionFromLibrary(LibrarySnapshot library, Guid versionId)
+    {
+        if (!ConfirmDiscardChanges()) return;
+        try
+        {
+            var original = WaitForm.Run(shell.Window, "Checking the files in the library", token => LibraryPackages.Read(library, versionId, verify: true, token));
+            var folder = original.CustomerName is { Length: > 0 } name && shell.Services.Customers.Find(name)?.PackageFolder is { Length: > 0 } own ? own : DefaultFolder();
+            using var dialog = new UpdatePackageForm(original, folder, library.Folder);
+            if (dialog.ShowDialog(shell.Window) != DialogResult.OK || dialog.Result is not { } project) return;
+            OpenCreated(project, $"Created {project.FullName} from the library. Choose Add to library when it is ready.");
+        }
+        catch (OperationCanceledException) { shell.SetStatus("Cancelled."); }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or InvalidOperationException or UnauthorizedAccessException)
+        {
+            MessageBox.Show(shell.Window, ex.Message, "New version from the library", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
     }
 
     public void Open()

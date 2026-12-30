@@ -8,9 +8,11 @@ internal sealed class UpdatePackageForm : DialogForm
 {
     public PackageProject? Result { get; private set; }
 
-    public UpdatePackageForm(PackageProject original)
+    /// <param name="folder">Parent folder for a package without its own folder, such as one from the library.</param>
+    /// <param name="library">Folder of the library: a working copy never goes in there.</param>
+    public UpdatePackageForm(PackageProject original, string? folder = null, string? library = null)
     {
-        Text = "Update existing package";
+        Text = library is null ? "Update existing package" : "New version from the library";
         Icon = Theme.AppIcon;
         Font = Theme.Body;
         BackColor = Theme.Surface;
@@ -28,8 +30,8 @@ internal sealed class UpdatePackageForm : DialogForm
         stack.Controls.Add(Ui.Spacer(S(14)));
         var input = InputFrame.ForText(out var version, "", "New version");
         stack.Controls.Add(Ui.Field("New package version", input, width: S(490)));
-        var parent = Path.GetDirectoryName(Path.GetFullPath(original.FilePath!))!;
-        if (Path.GetFileName(parent).Equals(original.FullName, StringComparison.OrdinalIgnoreCase))
+        var parent = folder ?? Path.GetDirectoryName(Path.GetFullPath(original.FilePath!))!;
+        if (folder is null && Path.GetFileName(parent).Equals(original.FullName, StringComparison.OrdinalIgnoreCase))
             parent = Directory.GetParent(parent)?.FullName ?? parent;
         var browse = new ModernButton("Choose parent folder…", ButtonVariant.Secondary, Icons.Folder);
         var path = Ui.Caption("", S(490));
@@ -54,6 +56,11 @@ internal sealed class UpdatePackageForm : DialogForm
         {
             using var picker = new FolderBrowserDialog { InitialDirectory = parent, Description = "Parent folder for the new version" };
             if (picker.ShowDialog(this) != DialogResult.OK) return;
+            if (library != null && (picker.SelectedPath + Path.DirectorySeparatorChar).StartsWith(library + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+            {
+                MessageBox.Show(this, "Choose a folder outside the library.", Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
             parent = picker.SelectedPath;
             RefreshDestination();
         };

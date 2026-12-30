@@ -132,7 +132,7 @@ internal static partial class Program
             Click(view.OpenLibrary);
             Check(settings.Library?.LibraryId == replacement.LibraryId, "Explicit replacement failed.");
             view.Network.Checked = true;
-            Check(!view.CreateLibrary.Visible, "Shared creation must be disabled.");
+            Check(view.CreateLibrary.Visible, "A shared library cannot be created.");
             view.Folder.Text = root;
             Click(view.OpenLibrary);
             Check(settings.Library?.LibraryId == replacement.LibraryId && Shows("Select Local"), "Local path opened as shared.");
@@ -141,8 +141,8 @@ internal static partial class Program
             settings = JsonFileStore.Load<AppSettings>(profile);
             Visit();
             Check(settings.Library == new LibraryLocation(share, shareId, LibraryMode.NetworkShare) &&
-                view.Network.Checked && !view.CreateLibrary.Visible && lastExpectedId == shareId &&
-                Shows("Read-only access") && Shows("Revision 12"), "Missing saved share or read-only status.");
+                view.Network.Checked && lastExpectedId == shareId &&
+                Shows("others can read") && Shows("Revision 12"), "Missing saved share.");
             Layout(710, 510, "share");
             Check(Index(shareId).Search().Total == 2 && Shows("Local index updated"), "Missing index for the share.");
             online = false;

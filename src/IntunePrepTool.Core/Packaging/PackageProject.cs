@@ -144,6 +144,10 @@ public sealed class PackageProject
     public string Publisher { get; set; } = string.Empty;
     public string Description { get; set; } = string.Empty;
     public string? CustomerName { get; set; }
+
+    /// <summary>The library entry this working copy came from. Only a suggestion for where the next version belongs.</summary>
+    public Guid? LibraryPackageId { get; set; }
+
     public byte[]? CompanyPortalLogoPng { get; set; }
 
     /// <summary>

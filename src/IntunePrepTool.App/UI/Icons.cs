@@ -12,6 +12,7 @@ internal static class Icons
 {
     public const string Home = "\uE80F";
     public const string Add = "\uE710";
+    public const string Edit = "\uE70F";
     public const string Package = "\uE7B8";
     public const string Play = "\uE768";
     public const string Upload = "\uE898";

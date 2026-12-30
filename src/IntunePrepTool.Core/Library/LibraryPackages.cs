@@ -13,7 +13,12 @@ public sealed record LibraryFile(string Path, long Size, string Sha256);
 public sealed record LibraryVersionInfo(int SchemaVersion, Guid LibraryId, Guid PackageId, Guid VersionId, string Name, string Version,
     string? Publisher, string? Organization, DateTime AddedUtc, LibraryFile[] Files);
 
-/// <summary>Adds saved packages to a local library and reads them back. The original is never changed.</summary>
+/// <summary>Where an added package belongs. Neither value: a new entry.</summary>
+/// <param name="VersionOf">Entry that gets a new version.</param>
+/// <param name="VariantOf">Shared package that the new entry of an organization belongs to.</param>
+public sealed record LibraryTarget(Guid? VersionOf = null, Guid? VariantOf = null);
+
+/// <summary>Adds saved packages to a library and reads them back. The original is never changed.</summary>
 public static class LibraryPackages
 {
     public const string PackageFile = "package" + PackageProject.FileExtension;
@@ -43,26 +48,50 @@ public static class LibraryPackages
         _ => Array.Empty<string?>()
     }).Where(f => !string.IsNullOrWhiteSpace(f)).Cast<string>();
 
-    /// <summary>Copies a saved package with all its sources and publishes it as the first version of a new entry.</summary>
-    /// <param name="organization">Null = shared with all organizations.</param>
-    public static LibraryVersion Add(LibraryLocation library, string packageFile, string? organization,
-        CancellationToken token = default, IProgress<string>? progress = null)
+    /// <summary>The place that fits best: the entry it was copied from, otherwise the same name. Null = a new package.</summary>
+    public static LibraryTarget? Suggest(LibrarySnapshot library, PackageProject project, string? organization)
     {
-        if (library.Mode != LibraryMode.Local)
-            throw new LibraryStorageException(LibraryError.ReadOnly, "A library on a network share is read-only in this version. Use a local library.");
+        organization = Text(organization);
+        var entries = library.Summaries;
+        LibraryTarget? For(LibraryEntry entry)
+        {
+            if (LibraryStore.Same(entry.Organization, organization)) return new(VersionOf: entry.PackageId);
+            var shared = entry.Organization == null ? entry : library.Variants.TryGetValue(entry.PackageId, out var id) ? entries.GetValueOrDefault(id) : null;
+            if (shared == null) return null;
+            if (organization == null) return new(VersionOf: shared.PackageId);
+            var own = library.Variants.Where(v => v.Value == shared.PackageId).Select(v => entries.GetValueOrDefault(v.Key))
+                .FirstOrDefault(e => e != null && LibraryStore.Same(e.Organization, organization));
+            return own != null ? new(VersionOf: own.PackageId) : new(VariantOf: shared.PackageId);
+        }
+        if (project.LibraryPackageId is { } origin && entries.TryGetValue(origin, out var source) && For(source) is { } known) return known;
+        var named = entries.Values.Where(e => LibraryStore.Same(e.Name, project.Name)).ToArray();
+        return (named.FirstOrDefault(e => LibraryStore.Same(e.Organization, organization)) ?? named.FirstOrDefault(e => e.Organization == null)) is { } match ? For(match) : null;
+    }
+
+    /// <summary>Copies a saved package with all its sources and publishes it as one new version.</summary>
+    /// <param name="organization">Null = shared with all organizations.</param>
+    /// <param name="writer">Editing session. Required for a library on a share.</param>
+    public static LibraryVersion Add(LibraryLocation library, string packageFile, string? organization,
+        CancellationToken token = default, IProgress<string>? progress = null, LibraryTarget? target = null,
+        LibraryWriter? writer = null)
+    {
+        if (library.Mode != LibraryMode.Local && writer?.LibraryId != library.LibraryId)
+            throw new LibraryStorageException(LibraryError.ReadOnly, "Choose Edit library before you change a shared library.");
         organization = string.IsNullOrWhiteSpace(organization) ? null : organization.Trim();
         packageFile = Path.GetFullPath(packageFile);
         var original = BlockingIo.Run(() => File.ReadAllBytes(packageFile), token);
         var project = Parse(original);
-        var snapshot = LibraryStore.Open(library.Folder, library.LibraryId, LibraryMode.Local);
+        var snapshot = LibraryStore.Open(library.Folder, library.LibraryId, library.Mode);
         if (Inside(snapshot.Folder, packageFile))
             throw new LibraryStorageException(LibraryError.InvalidFolder, "This package is part of the library. Choose a package outside the library.");
         var problems = BlockingIo.Run(() => Problems(project), token);
         if (problems.Count > 0) throw new InvalidDataException("The package is not complete.\n" + string.Join('\n', problems));
 
-        var version = new LibraryVersion(Guid.NewGuid(), Guid.NewGuid(), project.Version.Trim(), DateTime.UtcNow);
+        var version = new LibraryVersion(target?.VersionOf ?? Guid.NewGuid(), Guid.NewGuid(), project.Version.Trim(), DateTime.UtcNow);
         var entry = new LibraryEntry(version.PackageId, project.Name.Trim(), version.Version, Text(project.Publisher), organization);
-        LibraryStore.CheckNew(snapshot, entry);
+        if (target?.VersionOf is { } existing && !snapshot.Summaries.ContainsKey(existing))
+            throw new LibraryStorageException(LibraryError.InvalidData, "The chosen package is no longer in the library. Refresh and try again.");
+        LibraryStore.Check(snapshot, entry, target?.VariantOf);
 
         var parent = Directory.CreateDirectory(Path.Combine(snapshot.Folder, LibraryStore.VersionsFolder)).FullName;
         SourceCopy.RemoveLeftovers(parent, token);
@@ -70,6 +99,7 @@ public static class LibraryPackages
         try
         {
             CopySources(project, staging, token, progress);
+            project.LibraryPackageId = null; // belongs to the catalog, not to the package
             File.WriteAllText(Path.Combine(staging, PackageFile), PackageProjectSerializer.Serialize(project));
             progress?.Report("Checking the copied files…");
             var files = Describe(staging, token);
@@ -78,14 +108,15 @@ public static class LibraryPackages
             if (!BlockingIo.Run(() => File.ReadAllBytes(packageFile), token).AsSpan().SequenceEqual(original))
                 throw new LibraryStorageException(LibraryError.Busy, "The package was saved again while it was being added. Try again.");
             token.ThrowIfCancellationRequested();
-            LibraryStore.Publish(snapshot.Folder, library.LibraryId, staging, entry, version);
+            LibraryStore.Publish(snapshot.Folder, library.LibraryId, staging, entry, version, target?.VariantOf, library.Mode, writer);
             return version;
         }
         finally { SourceCopy.RemoveStaging(staging, progress); }
     }
 
     /// <summary>Reads a version with full paths to its files in the library. For reading only: change a copy, never these files.</summary>
-    public static PackageProject Read(LibrarySnapshot library, Guid versionId) => LibraryStore.Access(() =>
+    /// <param name="verify">Also compares the content of every file with what was added.</param>
+    public static PackageProject Read(LibrarySnapshot library, Guid versionId, bool verify = false, CancellationToken token = default) => LibraryStore.Access(() =>
     {
         var known = library.Versions.FirstOrDefault(v => v.VersionId == versionId)
             ?? throw new LibraryStorageException(LibraryError.InvalidData, "This version is not in the library.");
@@ -95,11 +126,20 @@ public static class LibraryPackages
             throw LibraryStore.InvalidData();
         foreach (var file in info.Files)
             if (new FileInfo(Resolve(folder, file.Path)) is not { Exists: true } found || found.Length != file.Size)
-                throw new LibraryStorageException(LibraryError.InvalidData, $"A file of this version is missing or was changed: {file.Path}");
+                throw Changed(file.Path);
+        if (verify)
+        {
+            var added = info.Files.ToDictionary(f => f.Path, f => f.Sha256);
+            foreach (var file in Describe(folder, token).Where(f => f.Path != InfoFile))
+                if (!added.TryGetValue(file.Path, out var hash) || hash != file.Sha256) throw Changed(file.Path);
+        }
         var project = Parse(File.ReadAllBytes(Path.Combine(folder, PackageFile)));
         foreach (var app in project.Apps) app.SourceFolder = Text(app.SourceFolder) is { } source ? Resolve(folder, source) : null;
         MapFiles(project, path => Resolve(folder, path));
+        project.LibraryPackageId = known.PackageId;
         return project;
+
+        static LibraryStorageException Changed(string file) => new(LibraryError.InvalidData, $"A file of this version is missing or was changed: {file}");
     });
 
     private static PackageProject Parse(byte[] content)

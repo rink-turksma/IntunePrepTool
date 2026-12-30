@@ -3,6 +3,7 @@ extern alias desktop;
 using System.Diagnostics;
 using System.Text.Json;
 using IntunePrepTool.Core.Library;
+using desktop::IntunePrepTool.App.Shell;
 using desktop::IntunePrepTool.App.Views;
 
 internal static partial class Program
@@ -22,6 +23,7 @@ internal static partial class Program
             var failure = (LibraryError?)null;
             var reads = 0;
             var opened = false;
+            Guid? chosen = null;
             var uiThread = Environment.CurrentManagedThreadId;
             LibrarySnapshot Read(string path, Guid? expectedId, LibraryMode mode)
             {
@@ -47,19 +49,24 @@ internal static partial class Program
                 Application.DoEvents();
                 Check(!view.Busy, "Browser did not finish.");
             }
+            LibraryEditing? editing = null;
+            using var actions = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 44 };
             void Visit(LibraryLocation? location)
             {
                 view?.Dispose();
-                view = new PackageLibraryView(location, () => opened = true, Read, Index);
+                view = new PackageLibraryView(location, () => opened = true, Read, Index, add: editing == null ? null : () => false,
+                    newVersion: (_, version) => chosen = version, editing: editing);
                 form.Controls.Add(view);
+                actions.Controls.Clear();
+                foreach (var action in view.CreateHeaderActions()) actions.Controls.Add(action);
                 view.OnActivated();
                 Wait();
             }
             void Render(string key)
             {
                 Application.DoEvents();
-                foreach (var control in new Control[] { view.Organization, view.Publisher, view.ClearFilters,
-                    view.Settings, view.RefreshLibrary, view.Grid, view.Next, view.Previous }.Where(c => c.Visible))
+                foreach (var control in new Control[] { view.Editor, view.Organization, view.Publisher, view.ClearFilters,
+                    view.Settings, view.RefreshLibrary, view.Grid, view.Next, view.Previous, view.Versions, view.NewVersion }.Where(c => c.Visible))
                     Check(view.ClientRectangle.Contains(view.RectangleToClient(control.RectangleToScreen(control.ClientRectangle))),
                         "Clipped control " + control.Text);
                 if (Environment.GetEnvironmentVariable("IPT_RENDER_DIR") is not { } output) return;
@@ -68,10 +75,55 @@ internal static partial class Program
                 view.DrawToBitmap(image, view.ClientRectangle);
                 image.Save(Path.Combine(output, $"library-{key}.png"));
             }
-            foreach (var (location, count) in new[] { ((LibraryLocation?)null, 0), (local, 1), (share, 0) })
+            foreach (var (location, count) in new[] { ((LibraryLocation?)null, 0), (local, 1), (share, 1) })
             {
                 using var adding = new PackageLibraryView(location, () => { }, Read, Index, add: () => false);
-                Check(adding.CreateHeaderActions().Count() == count, "Add existing package is only for a local library.");
+                Check(adding.CreateHeaderActions().Count() == count, "Header buttons.");
+            }
+            // One editor of a shared library. The simulated share is the local folder; two PCs are two local records.
+            void CheckEditing()
+            {
+                var folder = new LibraryLocation(root, id, LibraryMode.Local);
+                string Pc(string name) => Path.Combine(temp.FullName, name);
+                using var session = editing = new LibraryEditing(_ => LibraryWriter.Acquire(folder, Pc("PC1")), _ => LibraryWriter.Current(folder));
+                void Until(Func<bool> done, string error)
+                {
+                    var timer = Stopwatch.StartNew();
+                    while (!(done() && !view.Busy) && timer.Elapsed < TimeSpan.FromSeconds(15)) { Application.DoEvents(); Thread.Sleep(10); }
+                    Check(done(), error);
+                }
+                form.ClientSize = new Size(920, 590);
+                form.Controls.Add(actions);
+                Visit(share);
+                Until(() => Shows("Nobody is editing") && view.Edit!.Enabled && !view.AddPackage!.Visible, "A free library is not shown.");
+                using (LibraryWriter.Acquire(folder, Pc("PC2")))
+                {
+                    view.RefreshLibrary.PerformClick();
+                    Until(() => Shows("is editing this library since"), "The other editor is not shown.");
+                    Render("browser-other-editor");
+                    view.Edit!.PerformClick();
+                    Until(() => view.Edit.Enabled && Shows("is editing this library since") && !view.AddPackage!.Visible && !session.CanSave(share), "Two editors at once.");
+                }
+                view.Edit!.PerformClick();
+                Until(() => Shows("You are editing") && view.Edit.Text == "Release" && view.AddPackage!.Visible, "Editing did not start.");
+                form.ClientSize = new Size(710, 550);
+                Render("browser-editing");
+                Directory.Move(root, root + " away");
+                Task.Run(session.Beat);
+                Until(() => Shows("does not respond") && !view.AddPackage!.Visible, "The lost connection is not shown.");
+                Directory.Move(root + " away", root);
+                Task.Run(session.Beat);
+                Until(() => Shows("You are editing") && view.AddPackage!.Visible, "The connection did not recover.");
+                view.Edit.PerformClick();
+                Until(() => Shows("Nobody is editing") && LibraryWriter.Current(folder) == null, "Release did not end the session.");
+                view.Edit.PerformClick();
+                Until(() => Shows("You are editing"), "Editing did not start again.");
+                var state = Path.Combine(root, "writer.json");
+                File.WriteAllText(state, File.ReadAllText(state).Replace("\"generation\": 3", "\"generation\": 4"));
+                Task.Run(session.Beat);
+                Until(() => Shows("another session replaced it") && view.Edit.Text == "Edit library" && !view.AddPackage!.Visible, "The replaced session is not shown.");
+                editing = null;
+                form.Controls.Remove(actions);
             }
             Visit(null);
             view.Settings.PerformClick();
@@ -84,12 +136,25 @@ internal static partial class Program
                 new LibraryEntry(Guid.NewGuid(), name, $"{i + 1}.2.0", i % 2 == 0 ? "North" : "West", org))).ToArray();
             File.WriteAllText(Path.Combine(root, "catalog-0.json"), JsonSerializer.Serialize(new
             {
-                schemaVersion = 1, libraryId = id, revision = 0, packageIds = entries.Select(e => e.PackageId), summaries = entries
+                schemaVersion = 1, libraryId = id, revision = 0, packageIds = entries.Select(e => e.PackageId), summaries = entries,
+                versions = entries.SelectMany((e, i) => new[] { "1.0", e.Version! }.Select((v, n) =>
+                    new LibraryVersion(e.PackageId, Guid.NewGuid(), v, new DateTime(2026, 12, 1 + n, 9, 0, 0, DateTimeKind.Utc)))),
+                variants = new[] { new LibraryVariant(entries[1].PackageId, entries[2].PackageId) }
             }, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase }));
             view.RefreshLibrary.PerformClick();
             Wait();
             var checks = reads;
             Check(view.Grid.ReadOnly && view.Grid.Rows.Count == 25 && Shows("1–25 of 28") && view.Next.Enabled, "First page.");
+            var newest = LibraryStore.Open(root).Versions.Where(v => v.PackageId == entries[0].PackageId).MaxBy(v => v.AddedUtc)!;
+            void Pick(string organization) => view.Grid.CurrentCell = view.Grid.Rows.Cast<DataGridViewRow>()
+                .First(r => Equals(r.Cells[0].Value, names[0]) && Equals(r.Cells[3].Value, organization)).Cells[0];
+            Pick("Contoso");
+            Check(view.Versions.Visible && view.Versions.Rows.Count == 2 && view.Versions[0, 0].Value?.ToString() == newest.Version &&
+                Shows("Only for Contoso"), "Versions of the first package.");
+            view.NewVersion.PerformClick();
+            Check(chosen == newest.VersionId, "New version uses another version than the selected one.");
+            Pick("Fabrikam");
+            Check(Shows("Variant of the shared package"), "The variant is not shown.");
             Render("browser");
             view.Next.PerformClick();
             Wait();
@@ -126,7 +191,7 @@ internal static partial class Program
             Check(!view.Grid.Visible && Shows("Simulated Unavailable"), "Unexpected local fallback.");
             form.ClientSize = new Size(710, 510);
             Visit(share);
-            Check(Shows("Offline") && Shows("Last sync") && view.Grid.Rows.Count == 25, "Missing offline data.");
+            Check(Shows("Offline") && Shows("Last sync") && view.Grid.Rows.Count == 25 && !view.Versions.Visible, "Missing offline data.");
             Render("browser-offline");
             foreach (var error in new[] { LibraryError.AccessDenied, LibraryError.DifferentLibrary })
             {
@@ -147,6 +212,7 @@ internal static partial class Program
                 Wait();
                 Check(view.Grid.Rows.Count == 25 && Shows("Connected"), "Recovery failed.");
             }
+            CheckEditing();
             Console.WriteLine("Library browser passed with 28 temporary packages, two widths and a simulated share.");
         }
         finally

@@ -110,7 +110,7 @@ public sealed class LibraryPackagesTests : IDisposable
         var same = Assert.Throws<LibraryStorageException>(() => LibraryPackages.Add(_library, Package("EDITOR"), " "));
         Assert.Equal((LibraryError.AlreadyPresent, "Editor 3.2 is already in the library as a shared package."), (same.Error, same.Message));
         var other = Assert.Throws<LibraryStorageException>(() => LibraryPackages.Add(_library, Package(version: "3.3"), "Contoso Noord"));
-        Assert.Contains("not available yet", other.Message);
+        Assert.Contains("Add this package as a new version", other.Message);
         var library = Open();
         Assert.Equal((3L, 3, 3), (library.Revision, library.PackageIds.Count, library.Versions.Count));
         Assert.Equal(3, Directory.GetDirectories(Path.Combine(Root, "versions")).Length);
@@ -227,5 +227,100 @@ public sealed class LibraryPackagesTests : IDisposable
         Assert.Equal(12, Open().Revision);
         Assert.Equal(Enumerable.Range(3, 10).Select(i => $"catalog-{i}.json").Order(StringComparer.Ordinal),
             Directory.GetFiles(Root, "catalog-*.json").Select(Path.GetFileName).Order(StringComparer.Ordinal));
+    }
+
+    private LibraryEntry Entry(Guid id) => Open().Summaries[id];
+
+    [Fact]
+    public void New_versions_share_one_entry_and_never_replace_a_version()
+    {
+        var first = LibraryPackages.Add(_library, Package(), null);
+        var target = LibraryPackages.Suggest(Open(), PackageProjectSerializer.Load(Package(version: "3.10")), null);
+        Assert.Equal(new LibraryTarget(VersionOf: first.PackageId), target);
+        var second = LibraryPackages.Add(_library, Package(version: "3.10"), null, target: target);
+        var older = LibraryPackages.Add(_library, Package(version: "2.9"), null, target: target);
+        Assert.All([second, older], v => Assert.Equal(first.PackageId, v.PackageId));
+        Assert.Equal("3.10", Entry(first.PackageId).Version); // not 3.2, and not the one added last
+        Assert.Equal(["3.10", "3.2", "2.9"], LibraryVersion.NewestFirst(Open().Versions).Select(v => v.Version));
+
+        var before = Tree(Root);
+        var error = Assert.Throws<LibraryStorageException>(() => LibraryPackages.Add(_library, Package(version: "3.2"), null, target: target));
+        Assert.Contains("3.2-r1", error.Message);
+        Assert.Throws<LibraryStorageException>(() => LibraryPackages.Add(_library, Package(version: "4"), "Contoso", target: target));
+        Assert.Throws<LibraryStorageException>(() => LibraryPackages.Add(_library, Package(version: "4"), null, target: new(VersionOf: Guid.NewGuid())));
+        Assert.Equal(before, Tree(Root));
+        LibraryPackages.Add(_library, Package(version: "3.10-r1"), null, target: target);
+        Assert.Equal("3.10-r1", Entry(first.PackageId).Version);
+        Assert.Single(Open().PackageIds);
+    }
+
+    [Fact]
+    public void A_renamed_version_keeps_its_entry_but_cannot_take_the_name_of_another()
+    {
+        var editor = LibraryPackages.Add(_library, Package(), null);
+        LibraryPackages.Add(_library, Package("Viewer"), null);
+        Assert.Throws<LibraryStorageException>(() => LibraryPackages.Add(_library, Package("Viewer", "9"), null, target: new(VersionOf: editor.PackageId)));
+        LibraryPackages.Add(_library, Package("Editor Pro", "4"), null, target: new(VersionOf: editor.PackageId));
+        Assert.Equal(("Editor Pro", "4"), (Entry(editor.PackageId).Name, Entry(editor.PackageId).Version));
+    }
+
+    [Fact]
+    public void A_variant_belongs_to_its_organization_and_the_shared_package()
+    {
+        var shared = LibraryPackages.Add(_library, Package(), null);
+        var project = PackageProjectSerializer.Load(Package("Editor Zuid", "3.2-r1"));
+        project.LibraryPackageId = shared.PackageId;
+        var target = LibraryPackages.Suggest(Open(), project, "Zuid");
+        Assert.Equal(new LibraryTarget(VariantOf: shared.PackageId), target);
+        Assert.Equal(new LibraryTarget(VersionOf: shared.PackageId), LibraryPackages.Suggest(Open(), project, null));
+        var variant = LibraryPackages.Add(_library, project.FilePath!, "Zuid", target: target);
+        Assert.Equal(shared.PackageId, Assert.Single(Open().Variants, v => v.Key == variant.PackageId).Value);
+        Assert.Equal("3.2", Entry(shared.PackageId).Version);
+        // The next version from the shared package lands in the variant that is there already.
+        Assert.Equal(new LibraryTarget(VersionOf: variant.PackageId), LibraryPackages.Suggest(Open(), project, "zuid"));
+        project.LibraryPackageId = variant.PackageId;
+        Assert.Equal(new LibraryTarget(VariantOf: shared.PackageId), LibraryPackages.Suggest(Open(), project, "Noord"));
+
+        // The same name is linked by itself. A variant of a variant, or a shared variant, does not exist.
+        var noord = LibraryPackages.Add(_library, Package(), "Noord");
+        Assert.Equal(shared.PackageId, Open().Variants[noord.PackageId]);
+        Assert.Throws<LibraryStorageException>(() => LibraryPackages.Add(_library, Package("Other"), "Oost", target: new(VariantOf: variant.PackageId)));
+        Assert.Throws<LibraryStorageException>(() => LibraryPackages.Add(_library, Package("Other"), null, target: new(VariantOf: shared.PackageId)));
+        Assert.Equal(3, Open().PackageIds.Count);
+    }
+
+    [Fact]
+    public void A_shared_package_added_later_finds_its_variants()
+    {
+        var own = LibraryPackages.Add(_library, Package(), "Zuid");
+        Assert.Empty(Open().Variants);
+        var shared = LibraryPackages.Add(_library, Package(), null);
+        Assert.Equal(shared.PackageId, Open().Variants[own.PackageId]);
+    }
+
+    [Fact]
+    public void A_working_copy_can_change_without_touching_the_library()
+    {
+        var version = LibraryPackages.Add(_library, Package(), null);
+        var before = Tree(Root);
+        var parent = _temp.CreateSubdirectory("Work").FullName;
+        var copy = PackageUpdate.Create(LibraryPackages.Read(Open(), version.VersionId, verify: true), "4.0", parent);
+        var msi = Assert.Single(copy.Components.OfType<MsiComponent>());
+        Assert.StartsWith(parent, msi.MsiPath);
+        File.WriteAllText(msi.MsiPath, "new installer");
+        PackageProjectSerializer.Save(copy, copy.FilePath!);
+        Assert.Equal(before, Tree(Root));
+
+        var loaded = PackageProjectSerializer.Load(copy.FilePath!);
+        Assert.Equal(version.PackageId, loaded.LibraryPackageId);
+        var added = LibraryPackages.Add(_library, copy.FilePath!, null, target: LibraryPackages.Suggest(Open(), loaded, null));
+        Assert.Equal(version.PackageId, added.PackageId);
+        string Installer(LibraryVersion v) => File.ReadAllText(LibraryPackages.Read(Open(), v.VersionId, verify: true).Components.OfType<MsiComponent>().Single().MsiPath);
+        Assert.Equal(("installer", "new installer"), (Installer(version), Installer(added)));
+
+        // Same size, other content: only the full check notices.
+        File.WriteAllText(Path.Combine(LibraryStore.VersionFolder(Root, version.VersionId), "sources", "System x64", "setup.msi"), "INSTALLER");
+        LibraryPackages.Read(Open(), version.VersionId);
+        Assert.Contains("setup.msi", Assert.Throws<LibraryStorageException>(() => LibraryPackages.Read(Open(), version.VersionId, verify: true)).Message);
     }
 }

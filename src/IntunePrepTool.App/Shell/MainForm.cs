@@ -188,7 +188,7 @@ internal sealed class MainForm : Form, IShell
         // Start
         Commands.Handle(AppCommandId.Home, () => ShowView(new HomeView(this, _packages)));
         Commands.Handle(AppCommandId.PackageLibrary, () => ShowView(new PackageLibraryView(Services.Settings.Library,
-            () => Commands.Execute(AppCommandId.LibrarySettings), add: () => _packages.AddToLibrary(null))));
+            () => Commands.Execute(AppCommandId.LibrarySettings), add: () => _packages.AddToLibrary(null), newVersion: _packages.NewVersionFromLibrary, editing: Services.Library)));
         Commands.Handle(AppCommandId.Reload, Reload);
         Commands.Handle(AppCommandId.Exit, Close);
 
@@ -531,6 +531,8 @@ internal sealed class MainForm : Form, IShell
     protected override void OnFormClosed(FormClosedEventArgs e)
     {
         base.OnFormClosed(e);
+        // Others can edit the library at once. Without an answer this PC closes the session next time.
+        Task.Run(Services.Library.Dispose).Wait(TimeSpan.FromSeconds(5));
         // Also ends a test that an AI tool started: its Windows Sandbox closes with it.
         if (Views.LocalAiServer.Running) Task.Run(Views.LocalAiServer.StopAsync).Wait(TimeSpan.FromSeconds(10));
     }

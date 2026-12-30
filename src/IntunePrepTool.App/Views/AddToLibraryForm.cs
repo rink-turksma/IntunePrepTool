@@ -4,26 +4,32 @@ using IntunePrepTool.Core.Packaging;
 
 namespace IntunePrepTool.App.Views;
 
-/// <summary>Add one saved package to the local library: shared, or only for one organization.</summary>
+/// <summary>Add one saved package to the library: for whom, and as a new package, a new version or a variant.</summary>
 internal sealed class AddToLibraryForm : DialogForm
 {
     private const string Shared = "Shared with all organizations";
     private readonly LibraryLocation _library;
+    private readonly LibrarySnapshot _snapshot;
     private readonly PackageProject _project;
+    private LibraryTarget?[] _targets = [];
     private readonly string[] _organizations;
     private readonly Label _state = Ui.Secondary(string.Empty, S(320));
+    private readonly LibraryWriter? _writer;
     private CancellationTokenSource? _cts;
 
     internal readonly ModernComboBox Scope = new() { AccessibleName = "Available for" };
+    internal readonly ModernComboBox Place = new() { AccessibleName = "Add as" };
     internal readonly InfoBar Message = new() { Visible = false, Dock = DockStyle.Top };
     internal readonly ModernButton Add = new("Add to library", ButtonVariant.Primary, Icons.Add);
     internal readonly ModernButton Cancel = new("Cancel");
 
     public LibraryVersion? Result { get; private set; }
 
-    public AddToLibraryForm(LibraryLocation library, PackageProject project, IEnumerable<string> organizations)
+    public AddToLibraryForm(LibraryLocation library, LibrarySnapshot snapshot, PackageProject project, IEnumerable<string> organizations, LibraryWriter? writer = null)
     {
+        _writer = writer;
         _library = library;
+        _snapshot = snapshot;
         _project = project;
         _organizations = organizations.Order(StringComparer.CurrentCultureIgnoreCase).ToArray();
         Text = "Add to library  ·  IntunePrepTool";
@@ -33,8 +39,8 @@ internal sealed class AddToLibraryForm : DialogForm
         Font = Theme.Body;
         BackColor = Theme.Canvas;
         Icon = Theme.AppIcon;
-        ClientSize = new Size(S(620), S(470));
-        MinimumSize = new Size(S(560), S(470));
+        ClientSize = new Size(S(620), S(560));
+        MinimumSize = new Size(S(560), S(560));
         Padding = new Padding(S(24), S(18), S(24), S(16));
 
         var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 4 };
@@ -57,6 +63,8 @@ internal sealed class AddToLibraryForm : DialogForm
         Scope.Items.AddRange([Shared, .. _organizations.Select(o => "Only for " + o)]);
         Scope.Width = S(440);
         card.Add(Ui.Field("Available for", Scope, "The list comes from Settings → Organizations. This does not restrict who can open the library.", S(500)), stretch: false);
+        Place.Width = S(440);
+        card.Add(Ui.Field("Add as", Place, "A version in the library never changes. A changed package gets its own version number.", S(500)), stretch: false);
         layout.Controls.Add(card, 0, 1);
         layout.Controls.Add(new Panel { Dock = DockStyle.Fill, Margin = Padding.Empty }.With(p => p.Controls.Add(Message)), 0, 2);
 
@@ -83,15 +91,39 @@ internal sealed class AddToLibraryForm : DialogForm
             e.Cancel = true;
             _cts.Cancel();
         };
-        // A package of one organization never becomes shared by accident. Without an organization the user decides.
-        Scope.SelectedIndex = Array.FindIndex(_organizations, o => o.Equals(project.CustomerName?.Trim(), StringComparison.OrdinalIgnoreCase)) is >= 0 and var own ? own + 1 : -1;
+        // A package of one organization never becomes shared by accident. Without an organization a next version follows
+        // the entry it came from. Otherwise the user decides.
+        var origin = project.LibraryPackageId is { } id ? snapshot.Summaries.GetValueOrDefault(id) : null;
+        var owner = project.CustomerName?.Trim() is { Length: > 0 } customer ? customer : origin?.Organization;
+        Scope.SelectedIndex = owner is null ? (origin is null ? -1 : 0) :
+            Array.FindIndex(_organizations, o => o.Equals(owner, StringComparison.OrdinalIgnoreCase)) is >= 0 and var own ? own + 1 : -1;
         ScopeChanged();
+    }
+
+    private void FillPlaces()
+    {
+        Place.Items.Clear();
+        _targets = [];
+        Place.Enabled = Scope.SelectedIndex >= 0;
+        if (Scope.SelectedIndex < 0) return;
+        var organization = Organization;
+        var entries = _snapshot.Summaries.Values.OrderBy(e => e.Name, StringComparer.CurrentCultureIgnoreCase).ToArray();
+        var choices = new List<(LibraryTarget? Target, string Text)> { (null, "New package") };
+        choices.AddRange(entries.Where(e => string.Equals(e.Organization ?? "", organization ?? "", StringComparison.OrdinalIgnoreCase))
+            .Select(e => ((LibraryTarget?)new LibraryTarget(VersionOf: e.PackageId), $"New version of {e.Name}  ·  now {e.Version ?? "unknown"}")));
+        if (organization != null)
+            choices.AddRange(entries.Where(e => e.Organization == null)
+                .Select(e => ((LibraryTarget?)new LibraryTarget(VariantOf: e.PackageId), $"Variant of the shared package {e.Name}  ·  now {e.Version ?? "unknown"}")));
+        _targets = choices.Select(c => c.Target).ToArray();
+        Place.Items.AddRange(choices.Select(c => (object)c.Text).ToArray());
+        Place.SelectedIndex = Math.Max(0, Array.IndexOf(_targets, LibraryPackages.Suggest(_snapshot, _project, organization)));
     }
 
     private string? Organization => Scope.SelectedIndex > 0 ? _organizations[Scope.SelectedIndex - 1] : null;
 
     private void ScopeChanged()
     {
+        FillPlaces();
         Add.Enabled = Scope.SelectedIndex >= 0;
         Message.Visible = false;
         if (Scope.SelectedIndex >= 0 && _project.CustomerName?.Trim() is { Length: > 0 } name && !name.Equals(Organization, StringComparison.OrdinalIgnoreCase))
@@ -103,12 +135,13 @@ internal sealed class AddToLibraryForm : DialogForm
     {
         if (_cts is not null || _project.FilePath is not { } file || Scope.SelectedIndex < 0) return;
         var organization = Organization;
+        var target = _targets[Place.SelectedIndex];
         var stop = _cts = new CancellationTokenSource();
-        Message.Visible = Scope.Enabled = Add.Enabled = false;
+        Message.Visible = Scope.Enabled = Place.Enabled = Add.Enabled = false;
         try
         {
             var progress = new Progress<string>(text => { if (_cts is not null) _state.Text = text; });
-            Result = await Task.Run(() => LibraryPackages.Add(_library, file, organization, stop.Token, progress));
+            Result = await Task.Run(() => LibraryPackages.Add(_library, file, organization, stop.Token, progress, target, _writer));
             _cts = null;
             DialogResult = DialogResult.OK;
         }
@@ -123,7 +156,7 @@ internal sealed class AddToLibraryForm : DialogForm
             stop.Dispose();
             if (!IsDisposed)
             {
-                Scope.Enabled = Add.Enabled = true;
+                Scope.Enabled = Place.Enabled = Add.Enabled = true;
                 _state.Text = string.Empty;
             }
         }

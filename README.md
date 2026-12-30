@@ -11,24 +11,29 @@ both are stored in the `.iptpkg` file for the upload.
 
 Open **Settings → Library**. Choose **Local** or **Network share**, then browse or enter the folder path.
 
-- For a new local library, choose an existing empty folder and select **Create library**. The manifest `library.json` points to the first catalog, `catalog-0.json`. Both files share a library ID, schema version 1 and revision 0.
-- For an existing library, select **Open library**. Network shares are read-only and accept a UNC path or mapped network drive. Opening a folder never creates library files.
+- For a new library, choose an existing empty folder and select **Create library**. The manifest `library.json` points to the first catalog, `catalog-0.json`. Both files share a library ID, schema version 1 and revision 0.
+- For an existing library, select **Open library**. A network share accepts a UNC path or mapped network drive. Opening a folder never creates library files.
 - **Saved library** shows the last successfully selected folder, its ID and connection status. **Check connection** verifies that the folder still holds the same library. If it has been replaced, review the new ID using **Open library** and select **Use replacement** only if you intend to switch.
 
 Choose **Package Library** below **Home** to browse the saved location. Search across name, version, publisher and organization, combine the two filters or click a column heading to change the sort order. The table shows 25 entries per page. Versions come from the catalog. Device inventory is planned.
 
-**Add a package to a local library** with **Add existing package** in the Package Library, or **Add to library** in the package editor. Choose **Shared with all organizations** or **Only for** one organization from **Settings → Organizations**.
+**Add a package to the library** with **Add existing package** in the Package Library, or **Add to library** in the package editor. Choose **Shared with all organizations** or **Only for** one organization from **Settings → Organizations**.
 
 - The package, all its Win32 apps, actions, dependencies and source files are copied to `versions\<ID>` in the library with relative paths and a SHA-256 list (`version.json`). Your own package does not change.
 - Tenant app IDs and assignments are copied with the package. The latest `.intunewin` is not.
 - The package must be complete. Missing files are listed, and nothing is added.
-- A package can be in the library once as shared and once per organization. Adding another version of an entry is planned. So is adding to a network share.
+- **Add as** suggests where the package belongs: a new package, a new version of an entry, or a variant of a shared package for one organization. Packages with the same name are linked automatically.
+- A version in the library never changes. A changed package needs its own version number, such as `3.2-r1`.
+
+Select a package to see its versions, and its variants or the shared package it belongs to. **New version…** checks the files of the selected version, copies it to a normal package folder and opens it in the editor. Add it to the library when it is ready.
+
+**A library on a network share has one editor at a time**, for all users, windows and PCs. Choose **Edit library** to start and **Release** when you are done. Closing IntunePrepTool also releases it. Others can still read the library and see who is editing, on which PC and when that session was last seen. If the share stops responding, saving pauses until the connection is back. After a crash, only the same Windows user on the same PC can continue. Taking over from another PC is planned. Everyone who edits needs write access to the share.
 
 **Refresh** checks the saved library ID and updates the local index. If a network share is unavailable, **Offline · Read-only** shows the last synchronized data and timestamp when available. Access denied or a different library ID blocks cached results until a successful check. Use **Library settings** to review or change the location.
 
 Opening or checking a library updates a separate SQLite index for each Windows user and library under `%LOCALAPPDATA%\IntunePrepTool\Library\<LibraryId>\index.db`. **Saved library** shows the last successful update. The catalog is authoritative. **Check connection** can rebuild a missing or damaged index from the active catalog without opening package files. The index stores IDs and optional name, version, publisher and organization fields.
 
-The design covers shared and customer-specific packages, version history, configurable tenant zones and separate Test and Production groups per package and tenant. Each promotion will require choosing a zone and either Test or Production. Planned network shares will allow one writer across the desktop app and MCP clients, with emergency takeover. The library will distinguish assigned versions from versions reported by devices. Planned MCP imports cover a single installer or a folder of installers. **Settings → Organizations** is the former **Customers** page. The form, folders and saved data are unchanged.
+The design covers shared and customer-specific packages, version history, configurable tenant zones and separate Test and Production groups per package and tenant. Each promotion will require choosing a zone and either Test or Production. MCP clients will follow the same rule of one editor, with an emergency takeover for administrators. The library will distinguish assigned versions from versions reported by devices. Planned MCP imports cover a single installer or a folder of installers. **Settings → Organizations** is the former **Customers** page. The form, folders and saved data are unchanged.
 
 ## Run
 

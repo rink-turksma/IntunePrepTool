@@ -28,7 +28,7 @@ internal static partial class Program
 
             AddToLibraryForm Open()
             {
-                var form = new AddToLibraryForm(location, project, organizations) { ShowInTaskbar = false, StartPosition = FormStartPosition.Manual, Location = new Point(20, 20) };
+                var form = new AddToLibraryForm(location, LibraryStore.Open(root, location.LibraryId), project, organizations) { ShowInTaskbar = false, StartPosition = FormStartPosition.Manual, Location = new Point(20, 20) };
                 form.Show();
                 Application.DoEvents();
                 return form;
@@ -37,7 +37,7 @@ internal static partial class Program
             void Render(Form form, string key)
             {
                 Application.DoEvents();
-                foreach (var control in new Control[] { form.Controls[0], ((AddToLibraryForm)form).Scope, ((AddToLibraryForm)form).Add, ((AddToLibraryForm)form).Cancel })
+                foreach (var control in new Control[] { form.Controls[0], ((AddToLibraryForm)form).Scope, ((AddToLibraryForm)form).Place, ((AddToLibraryForm)form).Add, ((AddToLibraryForm)form).Cancel })
                     Check(form.ClientRectangle.Contains(form.RectangleToClient(control.RectangleToScreen(control.ClientRectangle))), "Clipped: " + control.Text);
                 if (Environment.GetEnvironmentVariable("IPT_RENDER_DIR") is not { Length: > 0 } output) return;
                 Directory.CreateDirectory(output);
@@ -68,13 +68,41 @@ internal static partial class Program
             Check(entry is { Name: "Editor & tools", Version: "3.2", Organization: "Fabrikam" }, "Wrong entry: " + entry);
             using (var form = Open())
             {
+                Check(form.Place.Text.StartsWith("New version of Editor & tools"), "The existing entry is not suggested: " + form.Place.Text);
                 AddAndWait(form);
                 Check(form.Result is null && form.Message.Visible && form.Add.Enabled, "The same package was added twice.");
                 Render(form, "add-twice");
             }
+            project.Version = "3.3";
+            PackageProjectSerializer.Save(project, file);
+            using (var form = Open())
+            {
+                form.Scope.SelectedIndex = 0;
+                Check(form.Place.Text == "New package", "A shared package is not a version of the one for Fabrikam.");
+                AddAndWait(form);
+                Check(form.Result is not null, "The shared package was not added.");
+            }
+            using (var form = Open())
+            {
+                form.Scope.SelectedIndex = 3;
+                Check(form.Place.Text.StartsWith("Variant of the shared package Editor & tools"), "The variant is not suggested: " + form.Place.Text);
+                Render(form, "add-variant");
+                form.Scope.SelectedIndex = 2;
+                AddAndWait(form);
+                Check(form.Result is not null, "The new version was not added.");
+            }
+            var library = LibraryStore.Open(root, location.LibraryId);
+            Check(library is { PackageIds.Count: 2, Versions.Count: 3, Variants.Count: 1 }, "Wrong entries, versions or variants.");
             project.CustomerName = null;
             using (var form = Open())
                 Check(form.Scope.SelectedIndex < 0 && !form.Add.Enabled, "Without an organization the user has to choose.");
+            foreach (var known in library.Summaries.Values)
+            {
+                project.LibraryPackageId = known.PackageId;
+                using var form = Open();
+                Check(form.Scope.Text == (known.Organization is { } o ? "Only for " + o : "Shared with all organizations") && form.Place.Text.StartsWith("New version of"),
+                    "A next version does not follow its entry.");
+            }
             Console.WriteLine("Add to library passed with a temporary library.");
         }
         finally
