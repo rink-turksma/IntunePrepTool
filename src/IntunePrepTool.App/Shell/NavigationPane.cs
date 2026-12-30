@@ -26,7 +26,7 @@ internal sealed class NavigationPane : Control
     private static readonly int HeaderHeight = S(84);
     private static readonly int ItemHeight = S(40);
     private static readonly int SectionHeight = S(34);
-    private int _sectionHeight = SectionHeight;
+    private bool _compact;
 
     private readonly List<NavItem> _items = [];
     private readonly ToolTip _toolTip = new();
@@ -69,32 +69,45 @@ internal sealed class NavigationPane : Control
 
     private void LayoutItems()
     {
+        var items = _items.Where(i => !i.Footer).ToList();
         var footer = _items.Where(i => i.Footer).ToList();
-        var fy = Height - S(12) - footer.Count * (ItemHeight + S(2));
-        var sections = _items.Where(i => !i.Footer && i.Section != null).Select(i => i.Section).Distinct().Count();
-        var rows = Math.Max(1, _items.Count - footer.Count);
-        int RowHeight() => (fy - HeaderHeight - sections * _sectionHeight - S(10)) / rows - S(2);
-        // Low windows: first the rows get lower, then the section headers.
-        _sectionHeight = SectionHeight;
-        if (RowHeight() < S(26)) _sectionHeight = S(24);
-        var rowHeight = Math.Clamp(RowHeight(), S(20), ItemHeight);
-        var y = HeaderHeight;
+        var sections = items.Where(i => i.Section != null).Select(i => i.Section).Distinct().Count();
+        var rows = Math.Max(1, items.Count);
+
+        int sectionHeight = SectionHeight, footerHeight = ItemHeight, gap = S(2), header = HeaderHeight;
+        int FooterTop() => Height - (_compact ? S(6) : S(12)) - footer.Count * (footerHeight + gap);
+        int RowHeight() => (FooterTop() - header - sections * sectionHeight - (_compact ? S(4) : S(10))) / rows - gap;
+
+        // Low windows: first the rows get lower, then the section headers, then the header, Help and the space between rows.
+        _compact = false;
+        if (RowHeight() < S(26)) sectionHeight = S(24);
+        if (RowHeight() < S(22))
+        {
+            _compact = true;
+            header = S(54);
+            footerHeight = S(22);
+            gap = S(1);
+        }
+
+        var rowHeight = Math.Clamp(RowHeight(), S(18), ItemHeight);
+        var y = header;
         string? section = null;
-        foreach (var item in _items.Where(i => !i.Footer))
+        foreach (var item in items)
         {
             if (item.Section != section)
             {
                 section = item.Section;
-                if (section is not null) y += _sectionHeight;
+                if (section is not null) y += sectionHeight;
             }
             item.Bounds = new Rectangle(S(8), y, Width - S(16), rowHeight);
-            y += rowHeight + S(2);
+            y += rowHeight + gap;
         }
 
+        var fy = FooterTop();
         foreach (var item in footer)
         {
-            item.Bounds = new Rectangle(S(8), fy, Width - S(16), ItemHeight);
-            fy += ItemHeight + S(2);
+            item.Bounds = new Rectangle(S(8), fy, Width - S(16), footerHeight);
+            fy += footerHeight + gap;
         }
     }
 
@@ -113,9 +126,10 @@ internal sealed class NavigationPane : Control
         }
 
         // Brand
-        Painting.DrawBrand(g, new Rectangle(S(20), S(24), S(36), S(36)));
-        TextRenderer.DrawText(g, "IntunePrepTool", Theme.SectionTitle, new Point(S(64), S(24)), Theme.NavTextSelected, TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
-        TextRenderer.DrawText(g, VersionText, Theme.Caption, new Point(S(65), S(46)), Theme.NavSection, TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
+        var top = _compact ? S(10) : S(24);
+        Painting.DrawBrand(g, new Rectangle(S(20), top, S(36), S(36)));
+        TextRenderer.DrawText(g, "IntunePrepTool", Theme.SectionTitle, new Point(S(64), top), Theme.NavTextSelected, TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
+        TextRenderer.DrawText(g, VersionText, Theme.Caption, new Point(S(65), top + S(22)), Theme.NavSection, TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
 
         // Sections and items
         string? section = null;
@@ -135,7 +149,7 @@ internal sealed class NavigationPane : Control
         if (footer.Count > 0)
         {
             using var pen = new Pen(Theme.NavDivider);
-            var y = footer[0].Bounds.Y - S(8);
+            var y = footer[0].Bounds.Y - (_compact ? S(2) : S(8));
             g.DrawLine(pen, S(16), y, Width - S(16), y);
         }
         foreach (var item in footer)

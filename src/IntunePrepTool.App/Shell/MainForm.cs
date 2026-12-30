@@ -148,6 +148,7 @@ internal sealed class MainForm : Form, IShell
         bool HasProject() => Services.Session.HasProject;
 
         yield return new NavItem { Key = "home", Text = "Home", Glyph = Icons.Home, Click = () => Commands.Execute(AppCommandId.Home) };
+        yield return new NavItem { Key = "package-library", Text = "Package Library", Glyph = Icons.Library, Click = () => Commands.Execute(AppCommandId.PackageLibrary) };
         yield return new NavItem { Key = "new", Text = "New package", Glyph = Icons.Add, Click = () => Commands.Execute(AppCommandId.NewPackageWizard) };
         yield return new NavItem { Key = "update", Text = "Update existing package", Glyph = Icons.Refresh, Click = () => Commands.Execute(AppCommandId.UpdateExistingPackage) };
         yield return new NavItem { Key = "editor", Text = "Package editor", Glyph = Icons.Package, Click = () => Commands.Execute(AppCommandId.PackageEditor), IsEnabled = HasProject };
@@ -169,8 +170,9 @@ internal sealed class MainForm : Form, IShell
                 return count == 0 ? null : (count, summary.MissingRequired > 0 ? Theme.Danger : Color.FromArgb(0xC2, 0x7A, 0x00));
             }
         };
-        yield return new NavItem { Key = "customers", Text = "Customers", Glyph = Icons.People, Section = "Settings", Click = () => Commands.Execute(AppCommandId.Customers) };
+        yield return new NavItem { Key = "customers", Text = "Organizations", Glyph = Icons.People, Section = "Settings", Click = () => Commands.Execute(AppCommandId.Customers) };
         yield return new NavItem { Key = "tenants", Text = "Tenants", Glyph = Icons.Cloud, Section = "Settings", Click = () => Commands.Execute(AppCommandId.Tenants) };
+        yield return new NavItem { Key = "library-settings", Text = "Library", Glyph = Icons.Library, Section = "Settings", Click = () => Commands.Execute(AppCommandId.LibrarySettings) };
         yield return new NavItem { Key = "templates", Text = "Templates", Glyph = Icons.Document, Section = "Settings", Click = () => Commands.Execute(AppCommandId.Templates) };
         yield return new NavItem { Key = "ai-skills", Text = "AI: skills & MCP", Glyph = Icons.Link, Section = "Settings", Click = () => Commands.Execute(AppCommandId.AiSkills) };
         yield return new NavItem { Key = "appearance", Text = "Appearance", Glyph = Icons.Palette, Section = "Settings", Click = () => Commands.Execute(AppCommandId.Appearance) };
@@ -185,6 +187,8 @@ internal sealed class MainForm : Form, IShell
 
         // Start
         Commands.Handle(AppCommandId.Home, () => ShowView(new HomeView(this, _packages)));
+        Commands.Handle(AppCommandId.PackageLibrary, () => ShowView(new PackageLibraryView(Services.Settings.Library,
+            () => Commands.Execute(AppCommandId.LibrarySettings), add: () => _packages.AddToLibrary(null))));
         Commands.Handle(AppCommandId.Reload, Reload);
         Commands.Handle(AppCommandId.Exit, Close);
 
@@ -196,6 +200,11 @@ internal sealed class MainForm : Form, IShell
         Commands.Handle(AppCommandId.SavePackageAs, () => _packages.SaveAs(), HasProject);
         Commands.Handle(AppCommandId.ClosePackage, CloseProject, HasProject);
         Commands.Handle(AppCommandId.PackageEditor, ShowPackageEditor, HasProject);
+        Commands.Handle(AppCommandId.AddToLibrary, () => _packages.AddToLibrary(session.Project), HasProject);
+        Commands.Handle(AppCommandId.AddExistingToLibrary, () =>
+        {
+            if (_packages.AddToLibrary(null)) Commands.Execute(AppCommandId.PackageLibrary);
+        });
 
         // Build commands need an open package.
         Commands.Handle(AppCommandId.GenerateScripts, _packages.GenerateScripts, HasProject);
@@ -212,6 +221,7 @@ internal sealed class MainForm : Form, IShell
 
         // Settings
         Commands.Handle(AppCommandId.Prerequisites, ShowPrerequisites);
+        Commands.Handle(AppCommandId.LibrarySettings, () => ShowView(new LibrarySettingsView(Services.Settings)));
         Commands.Handle(AppCommandId.Templates, () => ShowView(new TemplatesView(this)));
         Commands.Handle(AppCommandId.AiSkills, () => ShowView(new AiSkillsView()));
         Commands.Handle(AppCommandId.Appearance, () => ShowView(new AppearanceView(this)));

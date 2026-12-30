@@ -92,7 +92,7 @@ internal sealed class CustomersView : AppView
         Reload(select: _shell.Services.Session.CustomerName);
     }
 
-    public override string Title => "Customers";
+    public override string Title => "Organizations";
     public override string Subtitle => "Choose one folder per customer. Package source, Downloads and Building Blocks are created in it automatically.";
     public override string? NavKey => "customers";
 

@@ -7,6 +7,29 @@ or several (**multi**). Each Win32 app is System or User, 32-bit or 64-bit, with
 You set the **install order and the Intune dependencies** between the apps in the package editor, also afterwards;
 both are stored in the `.iptpkg` file for the upload.
 
+## Package Library · in development
+
+Open **Settings → Library**. Choose **Local** or **Network share**, then browse or enter the folder path.
+
+- For a new local library, choose an existing empty folder and select **Create library**. The manifest `library.json` points to the first catalog, `catalog-0.json`. Both files share a library ID, schema version 1 and revision 0.
+- For an existing library, select **Open library**. Network shares are read-only and accept a UNC path or mapped network drive. Opening a folder never creates library files.
+- **Saved library** shows the last successfully selected folder, its ID and connection status. **Check connection** verifies that the folder still holds the same library. If it has been replaced, review the new ID using **Open library** and select **Use replacement** only if you intend to switch.
+
+Choose **Package Library** below **Home** to browse the saved location. Search across name, version, publisher and organization, combine the two filters or click a column heading to change the sort order. The table shows 25 entries per page. Versions come from the catalog. Device inventory is planned.
+
+**Add a package to a local library** with **Add existing package** in the Package Library, or **Add to library** in the package editor. Choose **Shared with all organizations** or **Only for** one organization from **Settings → Organizations**.
+
+- The package, all its Win32 apps, actions, dependencies and source files are copied to `versions\<ID>` in the library with relative paths and a SHA-256 list (`version.json`). Your own package does not change.
+- Tenant app IDs and assignments are copied with the package. The latest `.intunewin` is not.
+- The package must be complete. Missing files are listed, and nothing is added.
+- A package can be in the library once as shared and once per organization. Adding another version of an entry is planned. So is adding to a network share.
+
+**Refresh** checks the saved library ID and updates the local index. If a network share is unavailable, **Offline · Read-only** shows the last synchronized data and timestamp when available. Access denied or a different library ID blocks cached results until a successful check. Use **Library settings** to review or change the location.
+
+Opening or checking a library updates a separate SQLite index for each Windows user and library under `%LOCALAPPDATA%\IntunePrepTool\Library\<LibraryId>\index.db`. **Saved library** shows the last successful update. The catalog is authoritative. **Check connection** can rebuild a missing or damaged index from the active catalog without opening package files. The index stores IDs and optional name, version, publisher and organization fields.
+
+The design covers shared and customer-specific packages, version history, configurable tenant zones and separate Test and Production groups per package and tenant. Each promotion will require choosing a zone and either Test or Production. Planned network shares will allow one writer across the desktop app and MCP clients, with emergency takeover. The library will distinguish assigned versions from versions reported by devices. Planned MCP imports cover a single installer or a folder of installers. **Settings → Organizations** is the former **Customers** page. The form, folders and saved data are unchanged.
+
 ## Run
 
 Requirements: Windows 10/11, .NET 10 SDK (or Visual Studio 2026).
@@ -77,7 +100,8 @@ An example with **Create, build and test**: *Update Demo with Demo-2.msi and tes
 - Files outside those folders never go into a build that a client starts. Use **Create package directory** in the editor for such a package.
 - Answers hold names, versions, relative paths and short messages. Scripts, arguments, registry values, notes and output of installers stay on your PC. The full output of a test is in `test-log.txt` next to the build.
 - Existing packages and versions are never overwritten. Nothing is installed on your PC itself.
-- Starting another Sandbox test for a build invalidates its previous pass. If the test stops or times out, run `ipt_test` again. The AI upload window checks for a current passing result again when you choose **Upload**.
+- Starting `ipt_test` invalidates previous passes for the selected builds. If the test stops or times out, run it again. Before saving results, IntunePrepTool rechecks the saved package, original inputs, generated Sandbox folders and build outputs for all selected apps. If it detects a change, it discards the results and keeps the local logs. Check the files, run `ipt_build`, then run `ipt_test` again. The AI upload window checks for a current passing result again when you choose **Upload**.
+- The package and detection script are checked by content. For other files the check uses paths, sizes and modification times to avoid reading large installers again. Keep the generated source folder unchanged between building and testing.
 - **Also ask for uploads** is a separate level. Only a build that passed in Windows Sandbox can be offered. The tenant and apps are fixed, assignments saved in the package are not used until you open them, and nothing is sent before you choose Upload in the window. The client gets the outcome and the app ID, never a token. For assignments the client gives group names; IntunePrepTool looks them up, and assignments that are not mentioned stay as they are, with all their settings.
 - Codex, Claude Code and Copilot CLI ask you before a tool that changes something, unless you turn that off in the client.
 - Limits: 8 MiB per package file, 64 apps and 1,024 actions. A summary shows up to 12 apps, 16 actions per app and 16 issues, and says when it is shortened.

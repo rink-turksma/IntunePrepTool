@@ -26,9 +26,7 @@ public static class BuildFingerprint
 
     private static string Collect(PackageProject project, Win32AppDefinition app, CancellationToken token)
     {
-        var sources = new SortedDictionary<string, Source>(StringComparer.OrdinalIgnoreCase);
-        var root = project.SourceFolderFor(app.Target);
-        if (root != null) AddTree(new DirectoryInfo(root));
+        var sources = SourceTree(project.SourceFolderFor(app.Target), token);
         var generator = new ScriptGenerator();
         foreach (var component in app.Components)
         {
@@ -40,6 +38,18 @@ public static class BuildFingerprint
                     if (!string.IsNullOrWhiteSpace(file)) sources[Path.GetFullPath(file)] = Describe(file);
         }
         return Digest(new { project.Name, project.Version, project.CustomerName, app.Key, app.DisplayName, app.DetectNewerVersion, Scripts = 2, project.Publisher, app.Components, sources = sources.Values });
+    }
+
+    // The Sandbox reads the generated tree, which can change independently of the original inputs.
+    // Keep this snapshot separate from the persisted build fingerprint for existing packages.
+    public static string TestSource(string folder, CancellationToken token) =>
+        BlockingIo.Run(() => Digest(SourceTree(folder, token).Values), token);
+
+    private static SortedDictionary<string, Source> SourceTree(string? root, CancellationToken token)
+    {
+        var sources = new SortedDictionary<string, Source>(StringComparer.OrdinalIgnoreCase);
+        if (root != null) AddTree(new DirectoryInfo(root));
+        return sources;
 
         void AddTree(DirectoryInfo directory)
         {

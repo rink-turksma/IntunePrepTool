@@ -173,6 +173,23 @@ internal static partial class Program
     [STAThread]
     private static void Main(string[] args)
     {
+        if (args is ["--library-add"]) { CheckLibraryAdd(); return; }
+        if (args is ["--navigation"]) { CheckNavigation(Assembly.Load("IntunePrepTool")); return; }
+        if (args is ["--library-settings" or "--library-browser"])
+        {
+            try
+            {
+                ApplicationConfiguration.Initialize();
+                if (args[0] == "--library-browser") CheckLibraryBrowser();
+                else CheckLibrarySettings();
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine(ex);
+                Environment.ExitCode = 1;
+            }
+            return;
+        }
         if (args is ["--ai-skills" or "--ai-access", var appDirectory])
         {
             try
@@ -284,6 +301,7 @@ internal static partial class Program
         if (Environment.GetEnvironmentVariable("IPT_CONTENT_TOOL") is { Length: > 0 } tool)
             CheckRealBuild(tool);
         CheckRepeatedVariants(Assembly.Load("IntunePrepTool"));
+        CheckNavigation(Assembly.Load("IntunePrepTool"));
         var project = new PackageProject { Name = "MSI Demo" };
         var component = (MsiComponent)project.AddComponent(ComponentKind.Msi, InstallContext.System);
         var app = Assembly.Load("IntunePrepTool");
@@ -769,23 +787,7 @@ internal static partial class Program
                         throw new InvalidOperationException("Assignment columns misaligned.");
                 }
                 host.ClientSize = new Size(240, 630);
-                var pane = (Control)Activator.CreateInstance(app.GetType("IntunePrepTool.App.Shell.NavigationPane", true)!, "Version 2.0")!;
-                host.Controls.Add(pane);
-                var navType = app.GetType("IntunePrepTool.App.Shell.NavItem", true)!;
-                string[] titles = ["Home", "New package", "Update existing package", "Package editor", "Build & test", "Upload",
-                    "Download", "Tools", "Prerequisites", "Customers", "Tenants", "Templates", "AI: skills & MCP", "Appearance", "Help"];
-                var items = Array.CreateInstance(navType, titles.Length);
-                for (int i = 0; i < titles.Length; i++)
-                {
-                    var item = Activator.CreateInstance(navType)!;
-                    navType.GetProperty("Key")!.SetValue(item, titles[i]);
-                    navType.GetProperty("Text")!.SetValue(item, titles[i]);
-                    navType.GetProperty("Glyph")!.SetValue(item, i == 2 ? "\uE72C" : "\uE8B7");
-                    navType.GetProperty("Section")!.SetValue(item, i switch { 4 => "Package", 6 => "Sources", 8 => "Settings", _ => null });
-                    navType.GetProperty("Footer")!.SetValue(item, i == titles.Length - 1);
-                    items.SetValue(item, i);
-                }
-                pane.GetType().GetMethod("SetItems")!.Invoke(pane, [items]);
+                host.Controls.Add(CreateNavigation(app));
                 Render(host, "brand");
             }
             component.MsiPath = Path.Combine(folder, "example.msi");

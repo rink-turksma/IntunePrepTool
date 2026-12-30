@@ -1,4 +1,5 @@
 using IntunePrepTool.Core.Prerequisites;
+using IntunePrepTool.Core.Library;
 
 namespace IntunePrepTool.Core.Configuration;
 
@@ -34,6 +35,8 @@ public sealed class AppSettings
 
     /// <summary>Word template for the package documentation (null = the standard template).</summary>
     public string? DocumentTemplate { get; set; }
+
+    public LibraryLocation? Library { get; set; }
 
     /// <summary>The last choice in the test window: Windows Sandbox instead of this PC.</summary>
     public bool TestInSandbox { get; set; }

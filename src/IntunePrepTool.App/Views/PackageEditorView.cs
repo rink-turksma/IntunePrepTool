@@ -111,11 +111,14 @@ internal sealed class PackageEditorView : AppView
     {
         var save = new ModernButton("Save", ButtonVariant.Secondary, Icons.Save);
         save.Click += (_, _) => _shell.Commands.Execute(AppCommandId.SavePackage);
+        var library = new ModernButton("Add to library", ButtonVariant.Secondary, Icons.Library);
+        library.Click += (_, _) => _shell.Commands.Execute(AppCommandId.AddToLibrary);
+        _toolTip.SetToolTip(library, "Copy the saved package with all its sources to the Package Library");
         var close = new ModernButton(string.Empty, ButtonVariant.Subtle, Icons.Cancel);
         close.Click += (_, _) => _shell.Commands.Execute(AppCommandId.ClosePackage);
         _toolTip.SetToolTip(close, "Close package");
         close.AccessibleName = "Close package";
-        return [save, close];
+        return [library, save, close];
     }
 
     public override void OnActivated()

@@ -1,9 +1,11 @@
+using IntunePrepTool.App.Commands;
 using IntunePrepTool.App.UI;
 using IntunePrepTool.App.Wizard;
 using IntunePrepTool.App.Views;
 using IntunePrepTool.Core.Building;
 using IntunePrepTool.Core.Sandbox;
 using IntunePrepTool.Core.Documentation;
+using IntunePrepTool.Core.Library;
 using IntunePrepTool.Core.Packaging;
 using IntunePrepTool.Core.Packaging.Components;
 using IntunePrepTool.Core.Persistence;
@@ -658,6 +660,77 @@ internal sealed class PackageController(IShell shell)
         {
             MessageBox.Show(shell.Window, ex.Message, "Update existing package", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
+    }
+
+    /// <summary>
+    /// Adds a saved package to the local library: the open one, or (null) a file the user chooses. Returns true when it was added.
+    /// </summary>
+    public bool AddToLibrary(PackageProject? project)
+    {
+        const string caption = "Add to library";
+        if (shell.Services.Settings.Library is not { Mode: LibraryMode.Local } library)
+        {
+            var settings = new TaskDialogButton("Library settings");
+            var page = new TaskDialogPage
+            {
+                Caption = caption,
+                Heading = shell.Services.Settings.Library is null ? "Choose or create a library first" : "A library on a network share is read-only",
+                Text = shell.Services.Settings.Library is null ? "Use a folder on this PC." : "In this version you can only add packages to a library on this PC.",
+                Icon = TaskDialogIcon.Information,
+                Buttons = { settings, TaskDialogButton.Cancel }
+            };
+            if (TaskDialog.ShowDialog(shell.Window, page) == settings) shell.Commands.Execute(AppCommandId.LibrarySettings);
+            return false;
+        }
+        try
+        {
+            if (project is not null)
+            {
+                // The library gets what is on disk, so that has to be what the user sees.
+                if (project.IsDirty || project.FilePath is null)
+                {
+                    var save = new TaskDialogButton("Save and continue");
+                    var page = new TaskDialogPage
+                    {
+                        Caption = caption, Heading = $"Save {project.FullName} first?", Text = "The library gets the saved package.",
+                        Buttons = { save, TaskDialogButton.Cancel }, DefaultButton = save
+                    };
+                    if (TaskDialog.ShowDialog(shell.Window, page) != save || !Save() || project.IsDirty || project.FilePath is null) return false;
+                }
+            }
+            else
+            {
+                using var picker = new OpenFileDialog
+                {
+                    Title = "Select the package to add",
+                    Filter = "IntunePrepTool package (*.iptpkg)|*.iptpkg",
+                    InitialDirectory = Session.Project?.FilePath is { } path ? Path.GetDirectoryName(path) : DefaultFolder()
+                };
+                if (picker.ShowDialog(shell.Window) != DialogResult.OK) return false;
+                // The open package can have changes that are not in the file yet.
+                if (Session.Project is { IsDirty: true, FilePath: { } open } && string.Equals(Path.GetFullPath(open), Path.GetFullPath(picker.FileName), StringComparison.OrdinalIgnoreCase))
+                    return AddToLibrary(Session.Project);
+                project = WaitForm.Run(shell.Window, "Opening the package", _ => PackageProjectSerializer.Load(picker.FileName));
+            }
+            var package = project;
+            var problems = WaitForm.Run(shell.Window, "Checking the package", _ => LibraryPackages.Problems(package));
+            if (problems.Count > 0)
+            {
+                MessageBox.Show(shell.Window, $"{package.FullName} is not complete yet.\n\n" + string.Join('\n', problems.Take(8)) +
+                    (problems.Count > 8 ? $"\n… and {problems.Count - 8} more" : ""), caption, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return false;
+            }
+            using var dialog = new AddToLibraryForm(library, package, shell.Services.Customers.GetAll().Select(c => c.Name));
+            if (dialog.ShowDialog(shell.Window) != DialogResult.OK) return false;
+            shell.SetStatus($"Added {package.FullName} to the library.");
+            return true;
+        }
+        catch (OperationCanceledException) { shell.SetStatus("Cancelled."); }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or System.Text.Json.JsonException or UnauthorizedAccessException)
+        {
+            MessageBox.Show(shell.Window, ex.Message, caption, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+        return false;
     }
 
     public void Open()

@@ -9,6 +9,7 @@ internal static class CommandDefinitions
 
         // Start
         r.Add(new(AppCommandId.Home, "&Home") { ShortcutKeys = Keys.Control | Keys.H });
+        r.Add(new(AppCommandId.PackageLibrary, "Package Library"));
         r.Add(new(AppCommandId.Reload, "&Refresh / Reload") { ShortcutKeys = Keys.F5 });
         r.Add(new(AppCommandId.Exit, "E&xit") { ShortcutKeys = Keys.Alt | Keys.F4 });
 
@@ -23,6 +24,9 @@ internal static class CommandDefinitions
         {
             PlannedDescription = "Open an existing package, clone it to a new version folder, replace the source files and rebuild. Replaces 'Update MSI package' and 'Update EXE package' from 1.x."
         });
+
+        r.Add(new(AppCommandId.AddToLibrary, "Add package to &library..."));
+        r.Add(new(AppCommandId.AddExistingToLibrary, "Add existing package to library..."));
 
         // Build
         r.Add(new(AppCommandId.GenerateScripts, "&Generate install.ps1 / uninstall.ps1") { ShortcutKeys = Keys.Control | Keys.G,
@@ -67,13 +71,14 @@ internal static class CommandDefinitions
             PlannedDescription = "Create detection.ps1 and remediate.ps1 for an Intune Remediation that keeps a Winget app up to date." });
 
         // Settings
-        r.Add(new(AppCommandId.Customers, "&Customers...") {
+        r.Add(new(AppCommandId.Customers, "&Organizations...") {
             PlannedDescription = "Manage customers: one folder per customer with Packages, Downloads and BuildingBlocks subfolders. Import from the 1.x config_customerinfo.csv." });
         r.Add(new(AppCommandId.Tenants, "&Tenants (App registrations)...") {
             PlannedDescription = "Add tenants with an Entra ID app registration for uploading. Authentication uses a certificate in the current user's certificate store; no secrets." });
         r.Add(new(AppCommandId.Prerequisites, "&Prerequisites...") {
             PlannedDescription = "Check and install the required tools: Winget, Chocolatey, Orca, the Win32 Content Prep Tool, required PowerShell modules and the libwebp image converter." });
 
+        r.Add(new(AppCommandId.LibrarySettings, "Library"));
         r.Add(new(AppCommandId.Templates, "&Templates"));
         r.Add(new(AppCommandId.AiSkills, "AI: skills & MCP"));
         r.Add(new(AppCommandId.Appearance, "&Appearance"));

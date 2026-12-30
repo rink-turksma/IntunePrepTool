@@ -5,6 +5,7 @@ internal enum AppCommandId
 {
     // Start
     Home,
+    PackageLibrary,
     Reload,
     Exit,
 
@@ -16,6 +17,8 @@ internal enum AppCommandId
     ClosePackage,
     PackageEditor,
     UpdateExistingPackage,
+    AddToLibrary,
+    AddExistingToLibrary,
 
     // Build
     GenerateScripts,
@@ -49,6 +52,7 @@ internal enum AppCommandId
     Customers,
     Tenants,
     Prerequisites,
+    LibrarySettings,
     Templates,
     AiSkills,
     Appearance,

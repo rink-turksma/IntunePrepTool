@@ -386,7 +386,7 @@ internal sealed class PackageActions(PackageInspector packages, ActionServices p
         var none = customerName?.Trim().Equals("none", StringComparison.OrdinalIgnoreCase) == true && pc.Customers.Find("none") is null;
         if (!none && !string.IsNullOrWhiteSpace(customerName))
             customer = pc.Customers.Find(customerName.Trim()) ??
-                throw new ActionException("Unknown customer.", "Use the exact name from Settings, Customers in IntunePrepTool.", "customer");
+                throw new ActionException("Unknown customer.", "Use the exact name from Settings, Organizations in IntunePrepTool.", "customer");
         else if (!none && pc.Customers.GetAll().Count > 0) throw new ActionException("Choose the customer.", "Ask the user for the customer name. When it is for no customer, give customer \"none\".", "customer");
         // Provisioning an MSIX for all users needs a 64-bit process.
         var target = input.File is { } given && KindOf(given) == ComponentKind.Msix ? new(InstallContext.System, PackageArchitecture.X64) : PackageProject.DefaultVariant;
@@ -714,10 +714,10 @@ internal sealed class PackageActions(PackageInspector packages, ActionServices p
     private static string DetectionOf(string archive) => Path.GetFullPath(Path.Combine(Path.GetDirectoryName(archive)!, "..", "source", "detection.ps1"));
 
     /// <summary>none, current or outdated: whether the last build still matches the package and its files.</summary>
-    private static string BuildState(PackageProject project, Win32AppDefinition app)
+    private static string BuildState(PackageProject project, Win32AppDefinition app, CancellationToken token = default)
     {
         if (project.FindApp(app.Target) is not { LastIntuneWin: { } file, LastBuildFingerprint: { } fingerprint }) return "none";
-        try { return BuildFingerprint.Complete(BuildFingerprint.Inputs(project, app), file, DetectionOf(file)) == fingerprint ? "current" : "outdated"; }
+        try { return BuildFingerprint.Complete(BuildFingerprint.Inputs(project, app, token), file, DetectionOf(file), token) == fingerprint ? "current" : "outdated"; }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or KeyNotFoundException or ArgumentException) { return "outdated"; }
     }
 
@@ -767,10 +767,12 @@ internal sealed class PackageActions(PackageInspector packages, ActionServices p
         };
     }
 
+    private sealed record TestTarget(Win32AppDefinition App, PackageApp Entry, string Folder, string Source, string Snapshot);
+
     /// <summary>Tests the last build of each app in its own new Windows Sandbox. Never on this PC.</summary>
     public Func<JobList.Job, Task<JsonObject>> Test(string path, string? app)
     {
-        var (project, _) = Load(path);
+        var (project, digest) = Load(path);
         var apps = Choose(project, app);
         if (!pc.SandboxAvailable()) throw new ActionException("Windows Sandbox is not installed. Nothing was tested.", "Install it on the Prerequisites page of IntunePrepTool. Packages are never tested on this PC itself.");
         foreach (var chosen in apps)
@@ -778,38 +780,75 @@ internal sealed class PackageActions(PackageInspector packages, ActionServices p
                 throw new ActionException(state == "none" ? $"{chosen.Key} has no build." : $"{chosen.Key} changed after the last build.", "Run ipt_build first.");
         return async job =>
         {
-            var results = new JsonArray();
-            var passed = true;
-            foreach (var chosen in apps)
+            var token = job.Stop.Token;
+            var leases = new List<FileStream>();
+            var pending = new List<(TestTarget Target, DateTime Started, SandboxOutcome Outcome, JsonObject Result)>();
+            try
             {
-                job.Stage = $"testing {chosen.Key} in Windows Sandbox";
-                var entry = project.FindApp(chosen.Target)!;
-                var folder = BuildTest.FolderOf(entry.LastIntuneWin!);
-                var log = Path.Combine(folder, "test-log.txt");
-                var started = DateTime.UtcNow;
-                await using var attempt = BuildTest.Begin(entry.LastIntuneWin!);
-                SandboxOutcome outcome;
-                await using (var writer = new StreamWriter(log, append: false) { AutoFlush = true })
-                    outcome = await pc.Test(new SandboxApp(chosen.DisplayName, chosen.Context, Path.Combine(folder, "source")), new LogWriter(writer), job.Stop.Token).ConfigureAwait(false);
-                job.Stop.Token.ThrowIfCancellationRequested();
-                passed &= outcome.Result.Success;
-                var result = new JsonObject
+                // Snapshot all selected folders before the first guest starts. Keep each lease until
+                // the whole batch is checked: files of app 1 can change while app 2 is being tested.
+                var targets = new List<TestTarget>();
+                foreach (var chosen in apps)
                 {
-                    ["app"] = chosen.Key, ["passed"] = outcome.Result.Success, ["result"] = outcome.Result.Text,
-                    ["steps"] = new JsonArray([.. outcome.Steps.Select(s => (JsonNode)new JsonObject { ["step"] = s.Name, ["exitCode"] = s.ExitCode, ["seconds"] = s.Seconds })])
+                    var entry = project.FindApp(chosen.Target)!;
+                    leases.Add(BuildTest.Begin(entry.LastIntuneWin!));
+                    var folder = BuildTest.FolderOf(entry.LastIntuneWin!);
+                    var source = Path.Combine(folder, "source");
+                    targets.Add(new(chosen, entry, folder, source, Snapshot(source)));
+                }
+                foreach (var target in targets)
+                {
+                    var chosen = target.App;
+                    job.Stage = $"testing {chosen.Key} in Windows Sandbox";
+                    var log = Path.Combine(target.Folder, "test-log.txt");
+                    var started = DateTime.UtcNow;
+                    SandboxOutcome outcome;
+                    await using (var writer = new StreamWriter(log, append: false) { AutoFlush = true })
+                        outcome = await pc.Test(new SandboxApp(chosen.DisplayName, chosen.Context, target.Source), new LogWriter(writer), token).ConfigureAwait(false);
+                    token.ThrowIfCancellationRequested();
+                    var result = new JsonObject
+                    {
+                        ["app"] = chosen.Key, ["passed"] = outcome.Result.Success, ["result"] = outcome.Result.Text,
+                        ["steps"] = new JsonArray([.. outcome.Steps.Select(s => (JsonNode)new JsonObject { ["step"] = s.Name, ["exitCode"] = s.ExitCode, ["seconds"] = s.Seconds })])
+                    };
+                    if (outcome.Restart) result["restart"] = true;
+                    if (!outcome.Result.Success) result["log"] = Relative(log);
+                    pending.Add((target, started, outcome, result));
+                    if (!outcome.Result.Success) break;
+                }
+
+                job.Stage = "checking the tested builds";
+                foreach (var target in targets)
+                    if (Snapshot(target.Source) != target.Snapshot || BuildState(project, target.App, token) != "current")
+                        throw Changed();
+                if (packages.Load(path).Digest != digest) throw Changed();
+                token.ThrowIfCancellationRequested();
+                foreach (var (target, started, outcome, result) in pending)
+                {
+                    await BuildTest.SaveAsync(target.Entry.LastIntuneWin!, target.Entry.LastBuildFingerprint,
+                        outcome.Result.Success, started, result["steps"]!.DeepClone(), outcome.Restart).ConfigureAwait(false);
+                }
+                var passed = pending.All(p => p.Outcome.Result.Success);
+                return new JsonObject
+                {
+                    ["state"] = "done", ["passed"] = passed, ["version"] = project.Version,
+                    ["tests"] = new JsonArray([.. pending.Select(p => (JsonNode)p.Result)]),
+                    ["next"] = passed ? "The build is ready for an upload." : "Fix the package and build it again before an upload. The log can contain output of the installer."
                 };
-                if (outcome.Restart) result["restart"] = true;
-                if (!outcome.Result.Success) result["log"] = Relative(log);
-                // The upload can check later that exactly this build passed.
-                await BuildTest.SaveAsync(entry.LastIntuneWin!, entry.LastBuildFingerprint, outcome.Result.Success, started, result["steps"]!.DeepClone(), outcome.Restart).ConfigureAwait(false);
-                results.Add(result);
-                if (!outcome.Result.Success) break;
             }
-            return new JsonObject
+            finally
             {
-                ["state"] = "done", ["passed"] = passed, ["version"] = project.Version, ["tests"] = results,
-                ["next"] = passed ? "The build is ready for an upload." : "Fix the package and build it again before an upload. The log can contain output of the installer."
-            };
+                foreach (var lease in leases) lease.Dispose();
+            }
+
+            string Snapshot(string source)
+            {
+                try { return BuildFingerprint.TestSource(source, token); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { throw Changed(); }
+            }
+
+            static ActionException Changed() => new("The package, its sources or a build changed or became unavailable during the test. No test result was saved.",
+                "Check the files, then run ipt_build and ipt_test again.");
         };
     }
 

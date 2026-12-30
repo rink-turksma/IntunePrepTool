@@ -299,6 +299,85 @@ public sealed class ActionTests : IAsyncLifetime
         Assert.Contains("changed", PackageActions.Run(() => { _actions.Test(path, null); return []; }).Data.GetRawText());
     }
 
+    [Theory]
+    [InlineData("package")]
+    [InlineData("removed package")]
+    [InlineData("installer")]
+    [InlineData("generated")]
+    [InlineData("detection")]
+    [InlineData("archive")]
+    public async Task A_change_during_a_sandbox_test_invalidates_the_pass(string change)
+    {
+        var path = Create();
+        await RunAsync(() => _actions.Build(path, null));
+        await RunAsync(() => _actions.Test(path, null), "test");
+        var project = Open(path);
+        var archive = project.Apps.Single().LastIntuneWin!;
+        var folder = BuildTest.FolderOf(archive);
+        var file = change switch
+        {
+            "package" or "removed package" => Path.Combine(_root, path),
+            "installer" => ((MsiComponent)project.Components.Single()).MsiPath,
+            "generated" => Path.Combine(folder, "source", "install.ps1"),
+            "detection" => Path.Combine(folder, "source", "detection.ps1"),
+            _ => archive
+        };
+        var original = File.ReadAllBytes(file);
+        var modified = File.GetLastWriteTimeUtc(file);
+        _test = _ =>
+        {
+            if (change == "removed package") File.Delete(file);
+            else File.AppendAllText(file, " "); // Even a valid, re-saved project invalidates the running test.
+            return Task.FromResult(Outcome(0, 0));
+        };
+        var rejected = await RunAsync(() => _actions.Test(path, null), "test", failed: true);
+        Assert.Equal("failed", rejected.GetProperty("state").GetString());
+        Assert.False(rejected.TryGetProperty("passed", out _));
+        Assert.Contains("ipt_build", rejected.GetProperty("next").GetString());
+        Assert.Contains("ipt_test", rejected.GetProperty("next").GetString());
+        Assert.Empty(Directory.GetFiles(folder, "test-result.json*"));
+        Assert.True(File.Exists(Path.Combine(folder, "test-log.txt")));
+
+        // Even restoring the old build must not bring back its previous pass.
+        File.WriteAllBytes(file, original);
+        File.SetLastWriteTimeUtc(file, modified);
+        Assert.False(Ok(() => _actions.PlanUpload(path, null, null, false)).GetProperty("ready").GetBoolean());
+        Assert.True(PackageActions.Run(() => { _actions.Publish(path, null, null, false); return []; }).Failed);
+        Assert.Empty(_asked);
+        _test = _ => Task.FromResult(Outcome(0, 0));
+        await RunAsync(() => _actions.Test(path, null), "test");
+        Assert.True(Ok(() => _actions.PlanUpload(path, null, null, false)).GetProperty("ready").GetBoolean());
+    }
+
+    [Fact]
+    public async Task Changes_to_the_first_app_during_the_second_test_block_the_whole_batch()
+    {
+        var path = Create();
+        var project = Open(path);
+        var target = project.AddApp(project.Targets[0]).Target;
+        var second = (MsiComponent)project.AddComponent(ComponentKind.Msi, target);
+        Msi("other.msi", $"Other|5|{Code2}|x");
+        second.MsiPath = Path.Combine(_root, "other.msi");
+        second.ProductCode = Code2;
+        PackageProjectSerializer.Save(project, project.FilePath!);
+        await RunAsync(() => _actions.Build(path, null));
+        var firstRun = await RunAsync(() => _actions.Test(path, null), "test");
+        Assert.Equal(2, firstRun.GetProperty("tests").GetArrayLength());
+        Assert.True(firstRun.GetProperty("passed").GetBoolean());
+        _tested.Clear();
+        _test = _ =>
+        {
+            if (_tested.Count == 2)
+                File.Delete(Path.Combine(_tested[0].SourceFolder, "install.ps1"));
+            return Task.FromResult(Outcome(0, 0));
+        };
+        var rejected = await RunAsync(() => _actions.Test(path, null), "test", failed: true);
+        Assert.Equal(2, _tested.Count);
+        Assert.Contains("ipt_build", rejected.GetProperty("next").GetString());
+        foreach (var app in Open(path).Apps)
+            Assert.Empty(Directory.GetFiles(BuildTest.FolderOf(app.LastIntuneWin!), "test-result.json*"));
+    }
+
     [Fact]
     public async Task A_retest_blocks_publication_until_a_new_success_even_if_cancelled()
     {

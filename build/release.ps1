@@ -120,6 +120,9 @@ else {
         Invoke-Checked 'Upload request window' { dotnet run --project tests\IntunePrepTool.EditorSmoke --no-build @common -- --upload-request }
         Invoke-Checked 'Existing app registration' { dotnet run --project tests\IntunePrepTool.EditorSmoke --no-build @common -- --existing-tenant }
         Invoke-Checked 'AI: skills & MCP page' { dotnet run --project tests\IntunePrepTool.EditorSmoke --no-build @common -- --ai-skills $desktop }
+        Invoke-Checked 'Library settings' { dotnet run --project tests\IntunePrepTool.EditorSmoke --no-build @common -- --library-settings }
+        Invoke-Checked 'Add to library' { dotnet run --project tests\IntunePrepTool.EditorSmoke --no-build @common -- --library-add }
+        Invoke-Checked 'Package Library' { dotnet run --project tests\IntunePrepTool.EditorSmoke --no-build @common -- --library-browser }
     }
     finally { $env:IPT_RENDER_DIR = $null }
 }
