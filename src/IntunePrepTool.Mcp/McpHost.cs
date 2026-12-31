@@ -57,6 +57,8 @@ internal static class McpHost
         Define("ipt_library_import", "One step from an installer to the Package Library: makes the package, or a new version of the library package with the same name and its settings, builds it and adds it. Nothing is installed or uploaded. Safe to repeat: the same installer is never added twice. " +
             "Fields as in ipt_create and ipt_library_add. name: the exact library name for a new version. When something is missing the answer says what to ask. Returns a job number.", true, 1,
             ("file", "path"), ("organization", "label"), ("shared", "flag"), ("name", "label"), ("version", "label"), ("publisher", "label"), App, ("arguments", "command"), ("uninstall", "command"), ("files", "files"), ("action", "short")),
+        Define("ipt_library_import_folder", "ipt_library_import for every installer in a folder below the package folder, for one destination. preview shows what would happen; use it first when the user has not seen the list. Returns counts and only what needs attention, or a job number. Call again with the same folder to go on or retry: finished files are skipped.", true, 1,
+            ("folder", "path"), ("organization", "label"), ("shared", "flag"), ("subfolders", "flag"), ("preview", "flag")),
         Define("ipt_status", "Wait up to 20 seconds for a job and get its stage or result. cancel stops it.", true, 1, ("job", "number"), ("cancel", "flag"))
     ];
 
@@ -176,6 +178,7 @@ internal static class McpHost
                 "ipt_capture" => actions!.Capture(Text("path")!, Text("app"), Flag("separate")),
                 "ipt_test" => actions!.Test(Text("path")!, Text("app")),
                 "ipt_change_assignments" => actions!.ChangeAssignments(Text("path")!, Text("tenant"), Text("app"), Targeted("set"), Targeted("remove")),
+                "ipt_library_import_folder" => actions!.LibraryImportFolder(Text("folder")!, Text("organization"), Flag("shared"), Flag("subfolders"), Flag("preview")),
                 "ipt_library_import" => actions!.LibraryImport(Given(), Text("organization"), Flag("shared"), Text("name"), Text("version"), Text("publisher"), Text("app"), Text("action")),
                 "ipt_library_add" => actions!.LibraryAdd(Text("path")!, Text("organization"), Flag("shared")),
                 "ipt_exe_uninstall" => actions!.ExeUninstall(Text("path")!, Text("app"), Text("uninstall")),

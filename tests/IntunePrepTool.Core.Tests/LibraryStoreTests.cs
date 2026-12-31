@@ -179,4 +179,39 @@ public sealed class LibraryStoreTests : IDisposable
         if (OperatingSystem.IsWindows())
             Fails(LibraryError.InvalidFolder, () => LibraryStore.CreateLocal(@"\\example.invalid\test\library"));
     }
+
+    /// <summary>The steps of "Back up, move and repair a library" in the README, by hand.</summary>
+    [Fact]
+    public void A_damaged_library_can_be_repaired_as_the_readme_says()
+    {
+        var id = LibraryStore.CreateLocal(Root).LibraryId;
+        var location = new LibraryLocation(Root, id, LibraryMode.Local);
+        foreach (var name in new[] { "Zone A", "Zone B", "Zone C" }) LibraryZones.Add(location, name);
+        using var elsewhere = new TemporaryFolder();
+        var index = new LibraryIndex(id, elsewhere.Path);
+        index.Synchronize(LibraryStore.Open(Root));
+        void Point(int revision) => File.WriteAllText(Manifest, $$"""{ "schemaVersion": 1, "libraryId": "{{id}}", "revision": {{revision}}, "catalog": "catalog-{{revision}}.json" }""");
+
+        // library.json is gone: the catalog with the highest number has everything.
+        File.WriteAllText(Manifest, "{ dam");
+        Fails(LibraryError.InvalidData, () => LibraryStore.Open(Root));
+        Point(3);
+        Assert.Equal(3, LibraryStore.Open(Root, id).Zones.Count);
+
+        // The newest catalog is damaged: the one before it, under a number that was never used.
+        File.WriteAllText(Path.Combine(Root, "catalog-3.json"), "{ dam");
+        Fails(LibraryError.InvalidData, () => LibraryStore.Open(Root));
+        var good = File.ReadAllText(Path.Combine(Root, "catalog-2.json"));
+        File.WriteAllText(Path.Combine(Root, "catalog-4.json"), good.Replace("\"revision\":2", "\"revision\":4"));
+        Point(4);
+        Assert.Equal(["Zone A", "Zone B"], LibraryStore.Open(Root, id).Zones.Select(z => z.Name));
+        Assert.Equal(4, index.Synchronize(LibraryStore.Open(Root)).Revision);
+        Assert.Equal(5, LibraryZones.Add(location, "Zone D").Revision);
+    }
+
+    private sealed class TemporaryFolder : IDisposable
+    {
+        public string Path { get; } = Directory.CreateTempSubdirectory("ipt index ").FullName;
+        public void Dispose() => Directory.Delete(Path, true);
+    }
 }

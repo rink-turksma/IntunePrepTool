@@ -97,6 +97,9 @@ public static class LibraryStore
         Converters = { new JsonStringEnumConverter() }
     };
 
+    /// <summary>Everyone reads the whole catalog, also over a slow connection. Without the spaces it is much smaller.</summary>
+    private static readonly JsonSerializerOptions Compact = new(Json) { WriteIndented = false };
+
     private static string CatalogName(long revision) =>
         "catalog-" + revision.ToString(CultureInfo.InvariantCulture) + ".json";
 
@@ -148,14 +151,15 @@ public static class LibraryStore
         if (variants.Values.Any(variants.ContainsKey)) throw InvalidData();
         var zones = catalog.Zones ?? [];
         var tenants = catalog.Tenants ?? [];
+        var known = tenants.Where(t => t != null).Select(t => t.TenantId).ToHashSet();
         if (zones.Any(z => z == null || z.ZoneId == Guid.Empty || string.IsNullOrWhiteSpace(z.Name)) || zones.DistinctBy(z => z.ZoneId).Count() != zones.Length ||
             tenants.Any(t => t == null || t.TenantId == Guid.Empty || string.IsNullOrWhiteSpace(t.Name) || t.ZoneId is { } id && zones.All(z => z.ZoneId != id)) ||
             tenants.DistinctBy(t => t.TenantId).Count() != tenants.Length) throw InvalidData();
         var targets = catalog.Targets ?? [];
-        if (targets.Any(t => t?.Items == null || t.Items.Contains(null!) || !Enum.IsDefined(t.Audience) || !ids.Contains(t.PackageId) || tenants.All(x => x.TenantId != t.TenantId)) ||
+        if (targets.Any(t => t?.Items == null || t.Items.Contains(null!) || !Enum.IsDefined(t.Audience) || !ids.Contains(t.PackageId) || !known.Contains(t.TenantId)) ||
             targets.DistinctBy(t => (t.PackageId, t.TenantId, t.Audience, t.AppKey)).Count() != targets.Length) throw InvalidData();
         var apps = catalog.Apps ?? [];
-        if (apps.Any(a => a == null || string.IsNullOrWhiteSpace(a.AppKey) || string.IsNullOrWhiteSpace(a.AppId) || !ids.Contains(a.PackageId) || tenants.All(x => x.TenantId != a.TenantId)) ||
+        if (apps.Any(a => a == null || string.IsNullOrWhiteSpace(a.AppKey) || string.IsNullOrWhiteSpace(a.AppId) || !ids.Contains(a.PackageId) || !known.Contains(a.TenantId)) ||
             apps.DistinctBy(a => (a.TenantId, a.AppId.ToUpperInvariant())).Count() != apps.Length) throw InvalidData();
         return new LibrarySnapshot(root, manifest.LibraryId, manifest.SchemaVersion, manifest.Revision, Array.AsReadOnly(catalog.PackageIds))
             { Summaries = entries.AsReadOnly(), Versions = Array.AsReadOnly(versions), Variants = variants.AsReadOnly(),
@@ -485,7 +489,7 @@ public static class LibraryStore
         {
             using (stream)
             {
-                JsonSerializer.Serialize(stream, value, Json);
+                JsonSerializer.Serialize(stream, value, value is Catalog ? Compact : Json);
                 stream.Flush(flushToDisk: true);
             }
             SourceCopy.MoveWithRetry(() => File.Move(temp, target, overwrite: replace), CancellationToken.None);

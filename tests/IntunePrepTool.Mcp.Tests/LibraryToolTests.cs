@@ -367,6 +367,166 @@ public sealed class LibraryToolTests : IAsyncLifetime
         Assert.Equal("True", Text(await Import(Access(), second), "added"));
     }
 
+    private async Task<JsonElement> Folder(AiLibrary access, string folder, string? organization = null, bool shared = false, bool subfolders = false, bool preview = false, bool failed = false, Action<JobList.Job>? started = null)
+    {
+        Func<JobList.Job, Task<JsonObject>>? work = null;
+        var (data, error) = PackageActions.Run(() =>
+        {
+            work = Actions(access).LibraryImportFolder(folder, organization, shared, subfolders, preview);
+            return [];
+        });
+        if (!error) (data, error) = await _jobs.StartAsync("library_import_folder", job =>
+        {
+            started?.Invoke(job);
+            return work!(job);
+        }, CancellationToken.None);
+        Assert.True(failed == error, data.GetRawText());
+        Clean(data);
+        return data;
+    }
+
+    private static string Counts(JsonElement data) => string.Join(' ', new[] { "installers", "newPackages", "newVersions", "alreadyInLibrary", "needInput", "failed" }.Select(n => data.GetProperty(n).GetInt32()));
+
+    private void Inbox()
+    {
+        Drop("December/a-editor.msi", $"Editor|1.0|{CodeA}");
+        Drop("December/b-editor.msi", $"Editor|2.0|{CodeB}");
+        Drop("December/c-tool.exe", "MZ|Tool|3.1|");
+        Drop("December/d-setup.exe", "MZ|Setup|1.0|inno");
+        Drop("December/e-broken.msi", "x");
+        Drop("December/readme.txt", "x");
+        Drop("December/script.ps1", "Write-Output 'SECRET'");
+        Drop("December/fix.mst", "x");
+        Drop("December/deeper/viewer.msi", $"Viewer|1.0|{CodeA}");
+        Drop("December/with cab/office.msi", $"Office|1.0|{CodeA}");
+        Drop("December/with cab/data1.cab", "x");
+    }
+
+    [Fact]
+    public async Task A_folder_goes_in_with_one_call_and_only_what_needs_attention_comes_back()
+    {
+        Inbox();
+        var plan = await Folder(Access(), "December", preview: true);
+        Assert.Equal("5 2 0 0 2 1", Counts(plan));
+        Assert.Equal((0, 0), (Open().Versions.Count, Files().Length));
+
+        var done = await Folder(Access(), "December/");
+        Assert.Equal("5 1 1 0 2 1", Counts(done));
+        Assert.Equal(["Editor 1.0", "Editor 2.0"], done.GetProperty("added").EnumerateArray().Select(a => a.GetString()));
+        Assert.Equal(["December/c-tool.exe", "December/d-setup.exe"], done.GetProperty("questions").EnumerateArray().Select(q => Text(q, "file")));
+        Assert.Contains("arguments", Text(done.GetProperty("questions")[0], "why"));
+        Assert.Contains("Setup 1.0/Setup 1.0.iptpkg", Text(done.GetProperty("questions")[1], "next"));
+        Assert.Equal("December/e-broken.msi", Text(done.GetProperty("failures")[0], "file"));
+        Assert.Contains("1 PowerShell", Text(done, "notes"));
+        Assert.Contains("1 .mst", Text(done, "notes"));
+        Assert.InRange(done.GetRawText().Length, 1, 1700);
+
+        // The same call again adds nothing, and asks the same.
+        var revision = Open().Revision;
+        Assert.Equal("5 0 0 2 2 1", Counts(await Folder(Access(), "December")));
+        Assert.Equal(revision, Open().Revision);
+        // One answer, and the subfolders as well.
+        await Import(Access(), "December/d-setup.exe", uninstall: "d-setup.exe /uninstall");
+        var all = await Folder(Access(), "December", subfolders: true);
+        Assert.Equal("7 1 0 3 2 1", Counts(all));
+        Assert.Contains(".cab", Text(all.GetProperty("questions")[1], "why"));
+        // Packages and their own files are not installers to import.
+        Assert.Equal("7 0 0 4 2 1", Counts(await Folder(Access(), ".", subfolders: true)));
+        Assert.Equal((3, 4), (Open().PackageIds.Count, Open().Versions.Count));
+    }
+
+    [Fact]
+    public async Task A_folder_that_was_stopped_goes_on_where_it_was()
+    {
+        for (var i = 1; i <= 4; i++) Drop($"Four/app{i}.msi", $"App {(char)('A' + i)}|{i}.0|{CodeA}");
+        var builds = 0;
+        var stop = (JobList.Job?)null;
+        _tool = new Hooked(new IntunePrepTool.Core.Tests.FakeIntuneWinBuilder(), () => { if (++builds == 3) stop!.Stop.Cancel(); });
+        var cancelled = await Folder(Access(), "Four", started: job => stop = job);
+        Assert.Equal(("cancelled", 2), (Text(cancelled, "state"), cancelled.GetProperty("notHandled").GetInt32()));
+        Assert.Equal(2, Open().Versions.Count);
+        Assert.Equal("4 2 0 2 0 0", Counts(await Folder(Access(), "Four")));
+
+        // Someone starts editing: the rest is not even tried.
+        Drop("Four/app5.msi", $"App X|1.0|{CodeB}");
+        Drop("Four/app6.msi", $"App Y|1.0|{CodeB}");
+        using (LibraryWriter.Acquire(_library, Path.Combine(_base, "other pc")))
+        {
+            var busy = await Folder(Access(), "Four", failed: true);
+            Assert.Equal(("4", "2"), (Text(busy, "alreadyInLibrary"), Text(busy, "notHandled")));
+            Assert.Contains("editing", Text(busy, "error"));
+        }
+        Assert.Equal("6 2 0 4 0 0", Counts(await Folder(Access(), "Four")));
+    }
+
+    private sealed class Hooked(IntunePrepTool.Core.Building.IIntuneWinBuilder inner, Action before) : IntunePrepTool.Core.Building.IIntuneWinBuilder
+    {
+        public Task<string> BuildAsync(string sourceFolder, string setupFile, string outputFolder, IProgress<string>? progress = null, CancellationToken cancellationToken = default)
+        {
+            before();
+            cancellationToken.ThrowIfCancellationRequested();
+            return inner.BuildAsync(sourceFolder, setupFile, outputFolder, progress, cancellationToken);
+        }
+    }
+
+    [Fact]
+    public async Task A_folder_stays_below_the_package_folder_and_needs_a_destination()
+    {
+        Drop("Inbox/v1.msi", $"Editor|1.0|{CodeA}");
+        foreach (var folder in new[] { "..", "../library", "Inbox/..", "missing", "/", "C:\\", "Inbox//x", "" }) await Folder(Access(), folder, failed: true);
+        Assert.Contains("shared", Text(await Folder(Access(all: true), "Inbox", failed: true), "fields"));
+        await Folder(Access(add: false), "Inbox", failed: true);
+        Assert.Equal("1 1 0 0 0 0", Counts(await Folder(Access(all: true), "Inbox", organization: "Contoso")));
+        Assert.Equal("Contoso", Open().Summaries.Values.Single().Organization);
+        Directory.CreateDirectory(Path.Combine(_root, "Empty"));
+        Assert.Equal("0 0 0 0 0 0", Counts(await Folder(Access(), "Empty")));
+    }
+
+    /// <summary>The whole way: an installer from an AI client, the rollout by the user, and the answer to "what do my tenants have".</summary>
+    [Fact]
+    public async Task From_an_installer_to_two_audiences_in_a_simulated_tenant()
+    {
+        await Import(Access(), Drop("v1.msi", $"Editor|1.0|{CodeA}"));
+        var package = Open().PackageIds[0];
+        var zone = LibraryZones.Add(_library, "Zone A").Zones[0].ZoneId;
+        var tenant = Guid.NewGuid();
+        LibraryZones.SetTenant(_library, new(tenant, "Demo tenant", null, zone));
+        AppAssignment Group(string id) => new() { GroupId = id, GroupName = "SG " + id };
+        LibraryTargets.Set(_library, new(package, tenant, LibraryAudience.Test, null, [Group("t1")]));
+        LibraryTargets.Set(_library, new(package, tenant, LibraryAudience.Production, null, [Group("p1")]));
+        var fake = new IntunePrepTool.Core.Tests.FakeIntune { Published = [] };
+        var http = new HttpClient(fake);
+        var directory = new Core.Upload.IntuneDirectory(http, "token");
+        async Task RollOut(LibraryAudience audience)
+        {
+            var library = Open();
+            var version = LibraryVersion.NewestFirst(library.Versions).First();
+            var reading = await LibraryPromotion.ReadAsync(library, package, tenant, ["Demo tenant"], directory, [], [], default);
+            var plan = LibraryPromotion.Plan(library, version.VersionId, zone, audience, [.. LibraryPackages.Apps(library, version.VersionId, []).Select(a => (a.AppKey, a.Name, a.DependsOn))], [reading]);
+            // The tool is not there: only what is in the library is sent.
+            using var build = new LibraryBuild(library, version.VersionId, new JsonCustomerRepository(Path.Combine(_base, "customers.json")), null);
+            var result = await LibraryRollout.RunAsync(_library, null, plan, tenant, build,
+                _ => Task.FromResult(new RolloutTenant(directory, new Core.Upload.IntuneUploader(http, "token") { PollInterval = TimeSpan.Zero }, [], [], ["Demo tenant"])), null, default);
+            Assert.True(result.State == RolloutState.Done, result.Message);
+        }
+        (string, string) Status()
+        {
+            var app = Ask(() => Actions(Access()).LibraryStatusOf("Editor", null)).GetProperty("packages")[0].GetProperty("tenants")[0].GetProperty("apps")[0];
+            return (Text(app, "test"), Text(app, "production"));
+        }
+        await RollOut(LibraryAudience.Test);
+        Assert.Equal(("1.0", "Not assigned"), Status());
+        await RollOut(LibraryAudience.Production);
+        Assert.Equal(("1.0", "1.0"), Status());
+        await Import(Access(), Drop("v2.msi", $"Editor|2.0|{CodeB}"));
+        await RollOut(LibraryAudience.Test);
+        Assert.Equal(("2.0", "1.0"), Status());
+        // The tenants of a package do not get in the way of a new version, and nobody got two of them.
+        Assert.Equal((2, 3), (fake.Apps.Count, LibraryRollout.Operations(_library).Count));
+        Assert.Single(fake.Assignments["app-1"]);
+        Assert.Single(fake.Assignments["app-2"]);
+    }
+
     [Fact]
     public void The_permission_survives_the_command_line_and_nothing_else_is_accepted()
     {

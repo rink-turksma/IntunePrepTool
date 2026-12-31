@@ -7,7 +7,7 @@ or several (**multi**). Each Win32 app is System or User, 32-bit or 64-bit, with
 You set the **install order and the Intune dependencies** between the apps in the package editor, also afterwards;
 both are stored in the `.iptpkg` file for the upload.
 
-## Package Library · in development
+## Package Library
 
 Open **Settings → Library**. Choose **Local** or **Network share**, then browse or enter the folder path.
 
@@ -47,7 +47,24 @@ Select a package to see its versions, and its variants or the shared package it 
 
 Opening or checking a library updates a separate SQLite index for each Windows user and library under `%LOCALAPPDATA%\IntunePrepTool\Library\<LibraryId>\index.db`. **Saved library** shows the last successful update. The catalog is authoritative. **Check connection** can rebuild a missing or damaged index from the active catalog without opening package files. The index stores IDs and optional name, version, publisher and organization fields.
 
-The design covers shared and customer-specific packages, version history, configurable tenant zones and separate Test and Production groups per package and tenant. Each promotion will require choosing a zone and either Test or Production. MCP clients will follow the same rule of one editor and cannot take over a session. The library will distinguish assigned versions from versions reported by devices. MCP clients can import a single installer. Importing a folder of installers is planned. **Settings → Organizations** is the former **Customers** page. The form, folders and saved data are unchanged.
+**Settings → Organizations** is the former **Customers** page. The form, folders and saved data are unchanged.
+
+### Back up, move and repair a library
+
+- **Back up** the whole folder of the library. Do it while nobody is editing: choose **Release** first. Everything is in it, except the packages in your own package folder.
+- **Move:** copy the whole folder, then choose the new place in **Settings → Library** with **Open library** on every PC. Remove or rename the old folder. A copy has the same ID, so two copies that both stay in use would drift apart without a warning.
+- **The PC of the editor crashed:** choose **Edit library** on that same PC and with the same Windows account. On another PC, use **Take over…** after you checked that nobody is working in it. Whatever was not finished is not in the library, and what is left of it is removed the next time a package is added.
+- **`library.json` is damaged or missing:** the content is still there. Make a copy of the folder first. Find the `catalog-<number>.json` with the highest number, and write a new `library.json` with the `libraryId` and `revision` from that catalog:
+
+  ```json
+  { "schemaVersion": 1, "libraryId": "<libraryId>", "revision": <number>, "catalog": "catalog-<number>.json" }
+  ```
+
+- **The newest catalog is damaged:** the library keeps the last ten. Copy the newest good one to a number that was not used yet, for example `catalog-41.json` to `catalog-43.json` when 42 is damaged. Change `"revision"` in the copy to that number too, and point `library.json` to it. With an old number, PCs that have seen a later one refuse the library. A version that was added after the good catalog is no longer in the list, and its folder is removed the next time a package is added. Keep a copy of that folder when you need it.
+- **A version says that a file was changed or is missing:** put back that file from a backup. `version.json` has the hash of every file. Or add the package again with its own version number.
+- **A rollout was interrupted:** open **Promote…** and choose **Review**. It reads what Intune has now and only proposes what is left. The folder `operations` shows who started what and when. `Started` without an end means that it was interrupted.
+
+Loading times, measured on a local disk: with 300 packages, 1,200 versions and 20 tenants opening takes about 0.03 seconds and saving 0.1. With 1,000 packages, 6,000 versions, 60 tenants and 30,000 readings that is 0.3 and 1 second, and every PC reads 28 MB to open it. On a slow connection the size counts most.
 
 ## Run
 
@@ -117,6 +134,7 @@ An example with **Create, build and test**: *Update Demo with Demo-2.msi and tes
 | `ipt_library_status` | Versions of a package, and which version is assigned to Test and Production per tenant, as last read in **Versions in tenants…** Does not contact Intune | library |
 | `ipt_library_add` | Adds a saved package with its files, .intunewin and detection script to the library, as a new package, version or variant | library, and yes |
 | `ipt_library_import` | From one installer to the library in one step: makes the package or a new version, builds it and adds it. Asks for what is missing | library, and yes |
+| `ipt_library_import_folder` | The same for every installer in a folder, optionally with subfolders. `preview` only shows what would happen | library, and yes |
 
 - **EXE:** Inno Setup, NSIS and WiX Burn are recognized and get their usual silent arguments; a WinGet manifest next to the file is used when it is there. For other installers the client has to give the arguments. **MSIX** becomes a 64-bit System app unless you ask for a User app. **PowerShell** can be a `.ps1` or code from the client; the upload window tells you when a request contains script code.
 - Paths are relative to the chosen folder. Links, other drives and parent folders are refused. An MSI can also be in the Downloads folder of the customer.
@@ -128,6 +146,7 @@ An example with **Create, build and test**: *Update Demo with Demo-2.msi and tes
 - **Also ask for uploads** is a separate level. Only a build that passed in Windows Sandbox can be offered. The tenant and apps are fixed, assignments saved in the package are not used until you open them, and nothing is sent before you choose Upload in the window. The client gets the outcome and the app ID, never a token. For assignments the client gives group names; IntunePrepTool looks them up, and assignments that are not mentioned stay as they are, with all their settings.
 - **Package Library:** a separate choice per client, off by default and only shown when a library is chosen in **Settings → Library**. Choose **Search library** or **Search and add to library**, and which organizations the client may see. It does not get the names of other organizations and their tenants. The permission is for that one library: after you switch to another library, the client loses access until you choose again. Adding uses the same steps as the editor, with one editor at a time. A client never takes over from someone else, never changes a version, and cannot choose groups or roll out. If it is not clear for whom a package is, the client has to ask you.
 - **One prompt from an installer to the library:** *IntunePrepTool: package Inbox\Editor.msi and add it to the library.* When the library has a package with the same name, the newest version is the base, so its actions and settings stay. A name that only differs in version number or architecture is a question, not a second package. The same installer is never added twice, also when the client repeats the call; the same version with another installer is refused. For an EXE the client has to find out the silent arguments and the uninstall command first, and then continues with the same package. The import installs, tests and uploads nothing. The package stays in the package folder with the same `.intunewin` as in the library, so you can still test it.
+- **A folder of installers:** *IntunePrepTool: add all installers in Inbox\December to the library.* The answer has counts and only lists what needs attention: a question, a file that cannot be read, or scripts, `.mst` and `.msp` files that were not used. Each finished package is saved at once. After Cancel, an error or closing the client, repeat the same prompt: it skips what is in the library and goes on with the rest. An MSI with `.cab` files next to it has to be imported on its own. One call takes at most 200 installers for one destination, from a folder below the package folder.
 - Codex, Claude Code and Copilot CLI ask you before a tool that changes something, unless you turn that off in the client.
 - Limits: 8 MiB per package file, 64 apps and 1,024 actions. A summary shows up to 12 apps, 16 actions per app and 16 issues, and says when it is shortened.
 

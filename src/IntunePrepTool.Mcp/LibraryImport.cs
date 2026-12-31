@@ -15,7 +15,8 @@ namespace IntunePrepTool.Mcp;
 /// </summary>
 internal sealed partial class PackageActions
 {
-    public Func<JobList.Job, Task<JsonObject>> LibraryImport(ActionInput input, string? organization, bool shared, string? name, string? version, string? publisher, string? app, string? action)
+    public Func<JobList.Job, Task<JsonObject>> LibraryImport(ActionInput input, string? organization, bool shared, string? name, string? version, string? publisher, string? app, string? action,
+        bool preview = false)
     {
         var (location, content) = OpenLibrary();
         if (!library!.Add) throw new ActionException("This client may only search the library.", "The user can allow more under Settings, AI: skills & MCP.");
@@ -53,6 +54,15 @@ internal sealed partial class PackageActions
                 if (Holds(content, same.VersionId, hash, file, kind))
                     return new JsonObject { ["state"] = "done", ["added"] = false, ["result"] = "already in the library", ["name"] = entry!.Name, ["version"] = same.Version, ["next"] = "Nothing to do: this installer is in that version." };
                 throw new ActionException($"The library has {entry!.Name} {same.Version} already, with another installer or script.", $"A version never changes. Ask the user whether this one gets its own version, such as {number}-r1, and give version.", "version");
+            }
+
+            if (preview)
+            {
+                // The same questions as a real import, so nothing comes as a surprise.
+                if (versions.Length == 0) Prepare(input, customer, InstallContext.System);
+                var plan = new JsonObject { ["state"] = "done", ["added"] = false, ["name"] = entry?.Name ?? product, ["version"] = number, ["result"] = versions.Length > 0 ? "new version" : "new package" };
+                if (versions.Length == 0 && kind == ComponentKind.Exe) plan["needs"] = new JsonArray("uninstall");
+                return plan;
             }
 
             job.Stage = "making the package";
@@ -111,6 +121,100 @@ internal sealed partial class PackageActions
             if (versions.Length > 0) answer["previous"] = versions[0].Version;
             if (notes.Count > 0) answer["notes"] = notes;
             answer["next"] = "Not tested yet: ipt_test can test this path, which has the same .intunewin. Nothing changed in Intune.";
+            return answer;
+        });
+    }
+
+    private const int MaxInstallers = 200, MaxListed = 25;
+
+    /// <summary>
+    /// Every installer in a folder, one after the other. What is in the library stays there when a later one fails or the job stops;
+    /// the same call again skips it and goes on with the rest.
+    /// </summary>
+    public Func<JobList.Job, Task<JsonObject>> LibraryImportFolder(string folder, string? organization, bool shared, bool subfolders, bool preview)
+    {
+        var (_, content) = OpenLibrary();
+        if (!library!.Add) throw new ActionException("This client may only search the library.", "The user can allow more under Settings, AI: skills & MCP.");
+        var destination = Destination(content, organization, shared);
+        if (pc.Builder() is null) throw new ActionException("The .intunewin cannot be created.", Fixes["contentPrepTool"]);
+        var place = PackageFolder.FindFolder(Root, folder) ?? throw new ActionException("This folder was not found.", "Use a relative path in the package folder. Copy installers from elsewhere into it first.", "folder");
+        return job => Task.Run(async () =>
+        {
+            var ct = job.Stop.Token;
+            job.Stage = "looking for installers";
+            var files = PackageFolder.Files(place, subfolders, 5000, ct) ?? throw new ActionException("There are too many files in this folder.", "Choose a smaller folder, or leave out subfolders.", "folder");
+            var installers = files.Where(f => KindOf(f.Name) is { } kind && kind != ComponentKind.PowerShellScript).ToArray();
+            if (installers.Length > MaxInstallers) throw new ActionException($"There are {installers.Length} installers. One call takes at most {MaxInstallers}.", "Choose a smaller folder.", "folder");
+            var cabinets = files.Where(f => f.Extension.Equals(".cab", StringComparison.OrdinalIgnoreCase)).Select(f => f.DirectoryName).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            List<string> packages = [], versions = [];
+            List<JsonObject> questions = [], failures = [];
+            var (present, handled) = (0, 0);
+            string? stopped = null;
+            foreach (var file in installers)
+            {
+                if (ct.IsCancellationRequested) break;
+                var relative = Relative(file.FullName);
+                job.Part = $"{handled + 1} of {installers.Length}, {packages.Count + versions.Count} {(preview ? "to add" : "added")}";
+                void Ask(string why, string? next) => questions.Add(new JsonObject { ["file"] = relative, ["why"] = why, ["next"] = next });
+                try
+                {
+                    if (KindOf(file.Name) == ComponentKind.Msi && cabinets.Contains(file.DirectoryName))
+                    {
+                        Ask("There are .cab files next to this MSI. It may need them.", "Use ipt_library_import for this file, with the .cab files that belong to it in files.");
+                        handled++;
+                        continue;
+                    }
+                    var done = await LibraryImport(new(relative), destination, destination is null, null, null, null, null, null, preview)(job).ConfigureAwait(false);
+                    var label = $"{done["name"]} {done["version"]}";
+                    if (done["needs"] is not null) Ask("The uninstall of this EXE is not known.", preview ? "The import makes the package and then waits: ipt_exe_uninstall finds the uninstall in Windows Sandbox." : $"The package is ready at {done["path"]}. Run ipt_exe_uninstall for it, then ipt_library_import for this file.");
+                    else if (done["result"]!.ToString() == "already in the library") present++;
+                    else (done["result"]!.ToString() == "new version" ? versions : packages).Add(label);
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; }
+                catch (Exception ex) when (ex is not OutOfMemoryException)
+                {
+                    // The library itself is the problem: the other files would only fail for the same reason.
+                    if (ex is LibraryStorageException { Error: not LibraryError.AlreadyPresent } problem)
+                    {
+                        stopped = OfLibrary(problem).Message;
+                        break;
+                    }
+                    var failure = Failure(ex);
+                    // A file that cannot be read is no question: there is nothing the user can answer.
+                    if (failure["fields"] is JsonArray fields && fields.Any(f => f!.ToString() != "file")) Ask(failure["error"]!.ToString(), failure["next"]?.ToString());
+                    else failures.Add(new JsonObject { ["file"] = relative, ["error"] = failure["error"]!.ToString() });
+                }
+                handled++;
+            }
+            job.Part = null;
+
+            JsonArray List<T>(IReadOnlyList<T> items, Func<T, JsonNode?> text)
+            {
+                var list = new JsonArray([.. items.Take(MaxListed).Select(text)]);
+                if (items.Count > MaxListed) list.Add($"and {items.Count - MaxListed} more");
+                return list;
+            }
+            var left = installers.Length - handled;
+            var answer = new JsonObject
+            {
+                ["state"] = left > 0 && stopped is null ? "cancelled" : stopped is not null ? "failed" : "done", ["preview"] = preview, ["installers"] = installers.Length,
+                ["newPackages"] = packages.Count, ["newVersions"] = versions.Count, ["alreadyInLibrary"] = present, ["needInput"] = questions.Count, ["failed"] = failures.Count
+            };
+            if (left > 0) answer["notHandled"] = left;
+            if (stopped is not null) answer["error"] = stopped;
+            if (packages.Count + versions.Count > 0) answer[preview ? "wouldAdd" : "added"] = List([.. packages, .. versions], p => p);
+            if (questions.Count > 0) answer["questions"] = List(questions, q => q);
+            if (failures.Count > 0) answer["failures"] = List(failures, f => f);
+            // Never silently left out.
+            var scripts = files.Count(f => KindOf(f.Name) == ComponentKind.PowerShellScript);
+            var extras = files.Count(f => f.Extension.ToLowerInvariant() is ".mst" or ".msp");
+            var notes = new JsonArray();
+            if (scripts > 0) notes.Add($"{scripts} PowerShell script(s) were not imported. Use ipt_library_import for a script that has to be a package.");
+            if (extras > 0) notes.Add($"{extras} .mst or .msp file(s) were not used. Import an MSI that needs one with ipt_library_import and files, or add it in IntunePrepTool.");
+            if (notes.Count > 0) answer["notes"] = notes;
+            answer["next"] = preview ? "Nothing was made or added. Show the user the list and ask whether to go on without preview."
+                : left > 0 ? "Call again with the same folder to go on: what is in the library already is skipped."
+                : questions.Count > 0 ? "Ask the user the questions together, then import those files one by one." : "Not tested yet. Nothing changed in Intune.";
             return answer;
         });
     }

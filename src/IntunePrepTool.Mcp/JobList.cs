@@ -19,7 +19,11 @@ internal sealed class JobList(TimeSpan wait) : IAsyncDisposable
         public Task<JsonObject> Work { get; set; } = null!;
 
         /// <summary>What happens now, in our own words: never output of a script.</summary>
-        public string Stage { get; set; } = "starting";
+        public string Stage { get => Part is null ? _stage : $"{Part}: {_stage}"; set => _stage = value; }
+        private string _stage = "starting";
+
+        /// <summary>Which part of a larger job is running.</summary>
+        public string? Part { get; set; }
 
         /// <summary>What the client should do while the job runs.</summary>
         public string Next { get; private set; } = Poll;
