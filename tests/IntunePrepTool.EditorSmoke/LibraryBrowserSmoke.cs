@@ -24,6 +24,10 @@ internal static partial class Program
             var reads = 0;
             var opened = false;
             Guid? chosen = null;
+            LibraryEntry? grouped = null;
+            Guid? promoted = null;
+            LibraryHolder? asked = null;
+            string? reason = null;
             var uiThread = Environment.CurrentManagedThreadId;
             LibrarySnapshot Read(string path, Guid? expectedId, LibraryMode mode)
             {
@@ -55,7 +59,8 @@ internal static partial class Program
             {
                 view?.Dispose();
                 view = new PackageLibraryView(location, () => opened = true, Read, Index, add: editing == null ? null : () => false,
-                    newVersion: (_, version) => chosen = version, editing: editing);
+                    newVersion: (_, version) => chosen = version, editing: editing, groups: (_, entry) => { grouped = entry; return false; }, status: (_, _) => false,
+                    promote: (_, _, version) => promoted = version) { AskReason = holder => { asked = holder; return reason; } };
                 form.Controls.Add(view);
                 actions.Controls.Clear();
                 foreach (var action in view.CreateHeaderActions()) actions.Controls.Add(action);
@@ -66,7 +71,7 @@ internal static partial class Program
             {
                 Application.DoEvents();
                 foreach (var control in new Control[] { view.Editor, view.Organization, view.Publisher, view.ClearFilters,
-                    view.Settings, view.RefreshLibrary, view.Grid, view.Next, view.Previous, view.Versions, view.NewVersion }.Where(c => c.Visible))
+                    view.Settings, view.RefreshLibrary, view.Grid, view.Next, view.Previous, view.Versions, view.NewVersion, view.Groups, view.TenantStatus, view.Promote }.Where(c => c.Visible))
                     Check(view.ClientRectangle.Contains(view.RectangleToClient(control.RectangleToScreen(control.ClientRectangle))),
                         "Clipped control " + control.Text);
                 if (Environment.GetEnvironmentVariable("IPT_RENDER_DIR") is not { } output) return;
@@ -85,7 +90,8 @@ internal static partial class Program
             {
                 var folder = new LibraryLocation(root, id, LibraryMode.Local);
                 string Pc(string name) => Path.Combine(temp.FullName, name);
-                using var session = editing = new LibraryEditing(_ => LibraryWriter.Acquire(folder, Pc("PC1")), _ => LibraryWriter.Current(folder));
+                using var session = editing = new LibraryEditing(_ => LibraryWriter.Acquire(folder, Pc("PC1")), _ => LibraryWriter.Current(folder),
+                    (_, seen, reason) => LibraryWriter.TakeOver(folder, seen, reason, Pc("PC1")));
                 void Until(Func<bool> done, string error)
                 {
                     var timer = Stopwatch.StartNew();
@@ -104,8 +110,9 @@ internal static partial class Program
                     view.Edit!.PerformClick();
                     Until(() => view.Edit.Enabled && Shows("is editing this library since") && !view.AddPackage!.Visible && !session.CanSave(share), "Two editors at once.");
                 }
+                Check(!view.TakeOver!.Visible || asked == null, "Unexpected question.");
                 view.Edit!.PerformClick();
-                Until(() => Shows("You are editing") && view.Edit.Text == "Release" && view.AddPackage!.Visible, "Editing did not start.");
+                Until(() => Shows("You are editing") && !view.TakeOver.Visible && view.Edit.Text == "Release" && view.AddPackage!.Visible, "Editing did not start.");
                 form.ClientSize = new Size(710, 550);
                 Render("browser-editing");
                 Directory.Move(root, root + " away");
@@ -118,10 +125,40 @@ internal static partial class Program
                 Until(() => Shows("Nobody is editing") && LibraryWriter.Current(folder) == null, "Release did not end the session.");
                 view.Edit.PerformClick();
                 Until(() => Shows("You are editing"), "Editing did not start again.");
-                var state = Path.Combine(root, "writer.json");
-                File.WriteAllText(state, File.ReadAllText(state).Replace("\"generation\": 3", "\"generation\": 4"));
-                Task.Run(session.Beat);
-                Until(() => Shows("another session replaced it") && view.Edit.Text == "Edit library" && !view.AddPackage!.Visible, "The replaced session is not shown.");
+                // Someone else takes over. This window sees who and why, and can take over in turn.
+                using (LibraryWriter.TakeOver(folder, LibraryWriter.Current(folder), "Forgot to release", Pc("PC2")))
+                {
+                    Task.Run(session.Beat);
+                    Until(() => Shows("was taken over") && view.Edit.Text == "Edit library" && !view.AddPackage!.Visible, "The replaced session is not shown.");
+                    view.RefreshLibrary.PerformClick();
+                    Until(() => Shows("Reason: Forgot to release") && view.TakeOver.Visible, "The reason is not shown.");
+                    Render("browser-taken-over");
+                    view.TakeOver.PerformClick();
+                    Check(asked is { Generation: 4 } && !session.CanSave(share), "Cancel took over.");
+                    reason = "Agreed by phone";
+                    view.TakeOver.PerformClick();
+                    Until(() => Shows("You are editing") && session.For(share)!.Generation == 5, "The takeover failed.");
+                }
+                Task.Run(session.Stop);
+                Until(() => LibraryWriter.Current(folder) == null, "Release after a takeover.");
+                File.WriteAllText(Path.Combine(root, "writer.json"), "{ damaged");
+                view.RefreshLibrary.PerformClick();
+                Until(() => Shows("cannot be read") && view.TakeOver.Visible, "A damaged file is not explained.");
+                view.TakeOver.PerformClick();
+                Until(() => Shows("You are editing") && asked == null, "A damaged file cannot be replaced.");
+                view.Edit.PerformClick();
+                Until(() => Shows("Nobody is editing"), "Release after a damaged file.");
+                foreach (var holder in new[] { null, new LibraryHolder("anna", "PC-12", DateTime.UtcNow.AddHours(-3), DateTime.UtcNow.AddHours(-1), 4, "adding Editor 3.2") })
+                {
+                    using var dialog = new TakeOverForm(holder) { ShowInTaskbar = false, StartPosition = FormStartPosition.Manual, Location = new Point(20, 20) };
+                    dialog.Show();
+                    Application.DoEvents();
+                    Check(!dialog.Go.Enabled, "Take over without a reason.");
+                    dialog.Reason.Text = "The PC has crashed";
+                    Check(!dialog.Go.Enabled, "Take over without a confirmation.");
+                    dialog.Confirm.Checked = true;
+                    Check(dialog.Go.Enabled && dialog.ClientRectangle.Contains(dialog.RectangleToClient(dialog.Go.RectangleToScreen(dialog.Go.ClientRectangle))), "Take over is not available.");
+                }
                 editing = null;
                 form.Controls.Remove(actions);
             }
@@ -153,6 +190,10 @@ internal static partial class Program
                 Shows("Only for Contoso"), "Versions of the first package.");
             view.NewVersion.PerformClick();
             Check(chosen == newest.VersionId, "New version uses another version than the selected one.");
+            view.Groups.PerformClick();
+            Check(grouped?.PackageId == entries[0].PackageId, "Targets of another package.");
+            view.Promote.PerformClick();
+            Check(promoted == newest.VersionId, "Promote uses another version than the selected one.");
             Pick("Fabrikam");
             Check(Shows("Variant of the shared package"), "The variant is not shown.");
             Render("browser");

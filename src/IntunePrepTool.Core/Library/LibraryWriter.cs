@@ -1,10 +1,18 @@
 namespace IntunePrepTool.Core.Library;
 
 /// <summary>Who is editing a library now. The times are those of that PC.</summary>
-public sealed record LibraryHolder(string User, string Computer, DateTime SinceUtc, DateTime SeenUtc)
+/// <param name="Activity">What that session is doing now, such as adding a package.</param>
+/// <param name="TakeoverReason">Why this session replaced another one, if it did.</param>
+public sealed record LibraryHolder(string User, string Computer, DateTime SinceUtc, DateTime SeenUtc, long Generation,
+    string? Activity = null, string? TakeoverReason = null)
 {
-    public string Describe() => $"{User} on {Computer} is editing this library since {SinceUtc.ToLocalTime():g}. Last seen {SeenUtc.ToLocalTime():g}.";
+    public string Describe() => $"{User} on {Computer} is editing this library since {SinceUtc.ToLocalTime():g}. Last seen {SeenUtc.ToLocalTime():g}." +
+        (Activity is { Length: > 0 } ? $" Busy with: {Activity}." : "");
 }
+
+/// <summary>One file per takeover in the folder "takeovers". Whoever may write there may take over.</summary>
+public sealed record LibraryTakeover(int SchemaVersion, Guid LibraryId, DateTime AtUtc, string Reason, long Generation, string User, string Computer,
+    long? PreviousGeneration, string? PreviousUser, string? PreviousComputer, DateTime? PreviousSinceUtc, DateTime? PreviousSeenUtc, string? PreviousActivity);
 
 public enum WriterState
 {
@@ -28,12 +36,15 @@ public sealed class LibraryWriter : IDisposable
 
     /// <summary>The generation rises with every new session, so an old session can never be mistaken for a later one.</summary>
     private sealed record Session(int SchemaVersion, Guid LibraryId, long Generation, Guid? SessionId = null, string? User = null,
-        string? Computer = null, DateTime? SinceUtc = null, DateTime? SeenUtc = null);
+        string? Computer = null, DateTime? SinceUtc = null, DateTime? SeenUtc = null, string? Activity = null, string? TakeoverReason = null);
 
     /// <summary>Kept on this PC: proves that a session on the share was ours, also after a crash.</summary>
     private sealed record OwnSessions(int SchemaVersion, Guid[] Sessions);
 
     private const string OwnFile = "session.json";
+    public const string TakeoversFolder = "takeovers";
+    public const int MinimumReason = 5;
+    private string? _activity;
     private readonly object _gate = new();
     private readonly LibraryLocation _library;
     private readonly string _own;
@@ -52,7 +63,7 @@ public sealed class LibraryWriter : IDisposable
     public static LibraryHolder? Current(LibraryLocation library) => LibraryStore.Access(() => Holder(LibraryStore.Root(library.Folder, library.Mode)));
 
     internal static LibraryHolder? Holder(string root) => Read(root) is { SessionId: not null } s
-        ? new(s.User ?? "Someone", s.Computer ?? "another PC", s.SinceUtc ?? default, s.SeenUtc ?? default) : null;
+        ? new(s.User ?? "Someone", s.Computer ?? "another PC", s.SinceUtc ?? default, s.SeenUtc ?? default, s.Generation, s.Activity, s.TakeoverReason) : null;
 
     private static Session? Read(string root)
     {
@@ -61,10 +72,74 @@ public sealed class LibraryWriter : IDisposable
     }
 
     /// <summary>Starts editing. Fails with <see cref="LibraryError.Busy"/> when someone else, or another window here, is editing.</summary>
-    public static LibraryWriter Acquire(LibraryLocation library) => Acquire(library,
-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "IntunePrepTool", "Library"));
+    public static LibraryWriter Acquire(LibraryLocation library) => Acquire(library, LocalRoot);
 
-    internal static LibraryWriter Acquire(LibraryLocation library, string localRoot) => LibraryStore.Access(() =>
+    private static string LocalRoot => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "IntunePrepTool", "Library");
+
+    internal static LibraryWriter Acquire(LibraryLocation library, string localRoot) => Begin(library, localRoot, (root, own) =>
+    {
+        var current = Read(root);
+        if (current != null && (current.LibraryId != library.LibraryId || current.Generation < 0)) throw LibraryStore.InvalidData();
+        // Only this PC can know that its previous session has ended: nobody holds session.lock any more.
+        if (current?.SessionId is { } holder && !own.Contains(holder))
+            throw new LibraryStorageException(LibraryError.Busy, Holder(root)!.Describe());
+        return New(library.LibraryId, (current?.Generation ?? 0) + 1);
+    });
+
+    /// <summary>
+    /// Replaces the session of someone else, whose PC may still be running: that session can no longer save. Only for a person who
+    /// saw who is editing and gave a reason. Needs write access to the folder "takeovers" of the library.
+    /// </summary>
+    /// <param name="seen">The holder that was shown. Null when writer.json could not be read.</param>
+    public static LibraryWriter TakeOver(LibraryLocation library, LibraryHolder? seen, string reason) => TakeOver(library, seen, reason, LocalRoot);
+
+    internal static LibraryWriter TakeOver(LibraryLocation library, LibraryHolder? seen, string reason, string localRoot)
+    {
+        reason = reason.Trim();
+        if (reason.Length < MinimumReason) throw new ArgumentException("Enter a reason.", nameof(reason));
+        return Begin(library, localRoot, (root, _) =>
+        {
+            Session? current = null;
+            var readable = true;
+            try { current = Read(root); }
+            catch (LibraryStorageException ex) when (ex.Error == LibraryError.InvalidData) { readable = false; }
+            if (readable ? seen == null || current?.SessionId == null || current.Generation != seen.Generation : seen != null)
+                throw new LibraryStorageException(LibraryError.Busy, "The editing session has changed in the meantime. " +
+                    (readable && Holder(root) is { } now ? now.Describe() : "Refresh and look again."));
+
+            var folder = Directory.CreateDirectory(Path.Combine(root, TakeoversFolder)).FullName;
+            // Without a readable number, continue after the highest one that was recorded. The session ID is what counts.
+            var generation = 1 + Math.Max(current?.Generation ?? 0, Takeovers(folder).Select(t => t.Generation).DefaultIfEmpty().Max());
+            var session = New(library.LibraryId, generation) with { TakeoverReason = reason };
+            LibraryStore.WriteNew(folder, $"{session.SinceUtc:yyyyMMdd-HHmmss}-{generation}.json", new LibraryTakeover(LibraryStore.CurrentSchema, library.LibraryId,
+                session.SinceUtc!.Value, reason, generation, session.User!, session.Computer!,
+                current?.Generation, current?.User, current?.Computer, current?.SinceUtc, current?.SeenUtc, current?.Activity));
+            return session;
+        });
+    }
+
+    /// <summary>Everything that was recorded, oldest first. Unreadable files are skipped.</summary>
+    public static IReadOnlyList<LibraryTakeover> Takeovers(LibraryLocation library) => LibraryStore.Access(() =>
+        Takeovers(Path.Combine(LibraryStore.Root(library.Folder, library.Mode), TakeoversFolder)));
+
+    private static List<LibraryTakeover> Takeovers(string folder)
+    {
+        var found = new List<LibraryTakeover>();
+        if (!Directory.Exists(folder)) return found;
+        foreach (var file in Directory.EnumerateFiles(folder, "*.json").Order(StringComparer.Ordinal))
+            try { found.Add(LibraryStore.Read<LibraryTakeover>(folder, Path.GetFileName(file), LibraryError.InvalidData)); }
+            catch (LibraryStorageException) { }
+        return found;
+    }
+
+    private static Session New(Guid libraryId, long generation)
+    {
+        var now = DateTime.UtcNow;
+        return new(LibraryStore.CurrentSchema, libraryId, generation, Guid.NewGuid(), Environment.UserName, Environment.MachineName, now, now);
+    }
+
+    /// <param name="choose">Under the lock: decides on the new session, or throws.</param>
+    private static LibraryWriter Begin(LibraryLocation library, string localRoot, Func<string, Guid[], Session> choose) => LibraryStore.Access(() =>
     {
         var root = LibraryStore.Root(library.Folder, library.Mode);
         var own = Directory.CreateDirectory(Path.Combine(localRoot, library.LibraryId.ToString("D"))).FullName;
@@ -79,15 +154,8 @@ public sealed class LibraryWriter : IDisposable
         {
             using var held = LibraryStore.Lock(root);
             LibraryStore.Open(root, library.LibraryId, library.Mode);
-            var current = Read(root);
-            if (current != null && (current.LibraryId != library.LibraryId || current.Generation < 0)) throw LibraryStore.InvalidData();
-            // Only this PC can know that its previous session has ended: nobody holds session.lock any more.
             var known = OwnIds(own);
-            if (current?.SessionId is { } holder && !known.Contains(holder))
-                throw new LibraryStorageException(LibraryError.Busy, Holder(root)!.Describe());
-            var now = DateTime.UtcNow;
-            var session = new Session(LibraryStore.CurrentSchema, library.LibraryId, (current?.Generation ?? 0) + 1, Guid.NewGuid(),
-                Environment.UserName, Environment.MachineName, now, now);
+            var session = choose(root, known);
             // First here, so that a crash between the two leaves nothing that this PC cannot take back.
             WriteOwn(own, [session.SessionId!.Value, .. known]);
             LibraryStore.StillHeld(held);
@@ -139,7 +207,7 @@ public sealed class LibraryWriter : IDisposable
                 using var held = LibraryStore.Lock(_library.Folder);
                 Verify(_library.Folder);
                 LibraryStore.StillHeld(held);
-                LibraryStore.WriteNew(_library.Folder, FileName, _session with { SeenUtc = DateTime.UtcNow }, replace: true);
+                LibraryStore.WriteNew(_library.Folder, FileName, _session with { SeenUtc = DateTime.UtcNow, Activity = _activity }, replace: true);
                 return true;
             });
             Change(WriterState.Active);
@@ -154,6 +222,13 @@ public sealed class LibraryWriter : IDisposable
             lock (_gate)
                 if (State is WriterState.Active or WriterState.Disconnected) State = state;
         }
+    }
+
+    /// <summary>Tells others what this session is doing, so nobody takes over in the middle of it without knowing.</summary>
+    internal void Doing(string? activity)
+    {
+        _activity = activity;
+        Beat();
     }
 
     /// <summary>Ends the session. False: the library did not respond; this PC closes the session the next time it edits.</summary>

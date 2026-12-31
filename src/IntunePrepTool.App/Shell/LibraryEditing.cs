@@ -8,13 +8,16 @@ internal sealed class LibraryEditing : IDisposable
     private static readonly TimeSpan Interval = TimeSpan.FromSeconds(30);
     private readonly Func<LibraryLocation, LibraryWriter> _acquire;
     private readonly Func<LibraryLocation, LibraryHolder?> _holder;
+    private readonly Func<LibraryLocation, LibraryHolder?, string, LibraryWriter> _takeOver;
     private readonly SynchronizationContext? _ui = SynchronizationContext.Current;
     private readonly System.Threading.Timer _timer;
     private volatile LibraryWriter? _writer;
     private int _beating;
 
-    public LibraryEditing(Func<LibraryLocation, LibraryWriter>? acquire = null, Func<LibraryLocation, LibraryHolder?>? holder = null)
+    public LibraryEditing(Func<LibraryLocation, LibraryWriter>? acquire = null, Func<LibraryLocation, LibraryHolder?>? holder = null,
+        Func<LibraryLocation, LibraryHolder?, string, LibraryWriter>? takeOver = null)
     {
+        _takeOver = takeOver ?? LibraryWriter.TakeOver;
         _acquire = acquire ?? (library => LibraryWriter.Acquire(library));
         _holder = holder ?? LibraryWriter.Current;
         _timer = new(_ => Beat(), null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
@@ -32,10 +35,15 @@ internal sealed class LibraryEditing : IDisposable
     public LibraryHolder? Other(LibraryLocation library) => CanSave(library) ? null : _holder(library);
 
     /// <summary>Not on the UI thread.</summary>
-    public void Start(LibraryLocation library)
+    public void Start(LibraryLocation library) => Start(() => _acquire(library));
+
+    /// <summary>Not on the UI thread. Only after the user confirmed it and gave a reason.</summary>
+    public void TakeOver(LibraryLocation library, LibraryHolder? seen, string reason) => Start(() => _takeOver(library, seen, reason));
+
+    private void Start(Func<LibraryWriter> begin)
     {
         Stop();
-        _writer = _acquire(library);
+        _writer = begin();
         _timer.Change(Interval, Interval);
         Notify();
     }

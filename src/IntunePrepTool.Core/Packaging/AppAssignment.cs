@@ -109,6 +109,10 @@ public sealed class AppAssignment
     [JsonIgnore]
     public bool Edited { get; set; }
 
+    /// <summary>Comes from an Intune policy set and can only be changed there.</summary>
+    [JsonIgnore]
+    public bool FromPolicySet => string.Equals(Source?["source"]?.ToString(), "policySets", StringComparison.OrdinalIgnoreCase);
+
     private bool AsInIntune => Source is not null && !Edited;
 
     public bool IsGroup => Target is AssignmentTargetKind.DeviceGroup or AssignmentTargetKind.UserGroup;

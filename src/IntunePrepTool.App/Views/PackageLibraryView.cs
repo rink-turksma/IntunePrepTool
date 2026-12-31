@@ -38,8 +38,11 @@ internal sealed class PackageLibraryView : AppView
     private readonly LibraryEditing? _editing;
     private LibraryHolder? _other;
     private string? _problem;
-    private bool _switching;
-    internal ModernButton? Edit, AddPackage;
+    private bool _switching, _unreadable;
+    internal ModernButton? Edit, AddPackage, TakeOver;
+    /// <summary>Asks for the reason. Null = cancelled.</summary>
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+    internal Func<LibraryHolder?, string?> AskReason { get; init; } = _ => null;
     internal readonly Label Editor = new()
     {
         AutoSize = true, Dock = DockStyle.Fill, Visible = false, Font = Theme.Caption, ForeColor = Theme.TextSecondary,
@@ -58,7 +61,12 @@ internal sealed class PackageLibraryView : AppView
         Dock = DockStyle.Top, Font = Theme.Caption, ForeColor = Theme.TextSecondary, AutoEllipsis = true, UseMnemonic = false
     };
     internal readonly ActionTable Versions = new("Versions", ("Version", 110), ("Added", 110)) { Dock = DockStyle.Fill, Margin = Padding.Empty };
-    internal readonly ModernButton NewVersion = new("New version…", ButtonVariant.Secondary, Icons.Add);
+    internal readonly ModernButton Groups = new("Targets & groups…", ButtonVariant.Secondary, Icons.People);
+    internal readonly ModernButton TenantStatus = new("Versions in tenants…", ButtonVariant.Secondary, Icons.Cloud);
+    private readonly Func<LibrarySnapshot, LibraryEntry, bool>? _groups, _tenantStatus;
+    internal readonly ModernButton NewVersion = new("New version…");
+    internal readonly ModernButton Promote = new("Promote…", ButtonVariant.Primary);
+    private readonly Action<LibrarySnapshot, LibraryEntry, Guid>? _promote;
     internal readonly ModernButton Next = new("Next");
     internal readonly ModernButton Previous = new("Previous");
     internal readonly ActionTable Grid = new("Packages", ("Package", 300), ("Version", 125), ("Publisher", 190), ("Organization", 185))
@@ -73,8 +81,12 @@ internal sealed class PackageLibraryView : AppView
     internal PackageLibraryView(LibraryLocation? location, Action settings,
         Func<string, Guid?, LibraryMode, LibrarySnapshot>? open = null, Func<Guid, LibraryIndex>? index = null,
         Func<bool>? add = null, Action<LibrarySnapshot, Guid>? newVersion = null,
-        LibraryEditing? editing = null)
+        LibraryEditing? editing = null, Func<LibrarySnapshot, LibraryEntry, bool>? groups = null,
+        Func<LibrarySnapshot, LibraryEntry, bool>? status = null, Action<LibrarySnapshot, LibraryEntry, Guid>? promote = null)
     {
+        _promote = promote;
+        _tenantStatus = status;
+        _groups = groups;
         _editing = editing;
         if (editing != null) editing.Changed += EditingChanged;
         _add = add;
@@ -171,6 +183,13 @@ internal sealed class PackageLibraryView : AppView
         {
             Edit = new ModernButton("Edit library", ButtonVariant.Secondary, Icons.Edit);
             Edit.Click += async (_, _) => await ToggleEditingAsync();
+            TakeOver = new ModernButton("Take over…", ButtonVariant.Subtle, Icons.Warning);
+            TakeOver.Click += async (_, _) =>
+            {
+                if (_editing.For(_location) is null or { State: WriterState.Lost } && (_other != null || _unreadable) && AskReason(_other) is { } reason)
+                    await SwitchAsync(() => _editing.TakeOver(_location, _other, reason));
+            };
+            yield return TakeOver;
             yield return Edit;
         }
         if (_add != null)
@@ -187,17 +206,26 @@ internal sealed class PackageLibraryView : AppView
 
     private async Task ToggleEditingAsync()
     {
-        if (_editing == null || _location == null || _switching) return;
-        _switching = true;
+        if (_editing == null || _location == null) return;
         var release = _editing.For(_location) is { State: WriterState.Active or WriterState.Disconnected };
+        var ended = true;
+        await SwitchAsync(() =>
+        {
+            if (release) ended = _editing.Stop();
+            else _editing.Start(_location);
+        });
+        if (ended || IsDisposed) return;
+        _problem = "The share did not respond. This PC closes the session the next time you edit the library.";
+        ShowEditing();
+    }
+
+    private async Task SwitchAsync(Action change)
+    {
+        if (_switching) return;
+        _switching = true;
         _problem = null;
         ShowEditing();
-        try
-        {
-            if (!release) await Task.Run(() => _editing.Start(_location));
-            else if (!await Task.Run(_editing.Stop))
-                _problem = "The share did not respond. This PC closes the session the next time you edit the library.";
-        }
+        try { await Task.Run(change); }
         catch (LibraryStorageException ex) { _problem = ex.Message; }
         finally { _switching = false; }
         if (!IsDisposed) OnActivated();
@@ -217,13 +245,15 @@ internal sealed class PackageLibraryView : AppView
             Edit.Text = _switching ? "One moment…" : mine ? "Release" : "Edit library";
             Edit.Enabled = !_switching && (mine || _snapshot != null);
         }
+        if (TakeOver is { IsDisposed: false }) TakeOver.Visible = !mine && !_switching && _snapshot != null && (_other != null || _unreadable);
         if (AddPackage is { IsDisposed: false }) AddPackage.Visible = state == WriterState.Active && !_switching;
         Editor.ForeColor = _problem != null || state is WriterState.Disconnected or WriterState.Lost ? Theme.Warning : Theme.TextSecondary;
         Editor.Text = _problem ?? state switch
         {
             WriterState.Active => $"You are editing this library since {_editing.For(_location)!.SinceUtc.ToLocalTime():g}. Others can read it. Choose Release when you are done.",
             WriterState.Disconnected => "The share does not respond. Nothing can be saved until the connection is back.",
-            WriterState.Lost => "Your editing session has ended because another session replaced it. Nothing more was saved.",
+            WriterState.Lost => "Your editing session was taken over. Nothing was saved after that. " + (_other?.Describe() ?? "Nobody is editing this library now.") +
+                (_other?.TakeoverReason is { } reason ? $" Reason: {reason}" : ""),
             _ when _snapshot == null => "Read-only.",
             _ => _other?.Describe() ?? "Read-only. Nobody is editing this library."
         };
@@ -237,9 +267,23 @@ internal sealed class PackageLibraryView : AppView
         _details.Padding = new Padding(S(16), 0, 0, 0);
         _detailsTitle.Height = S(24);
         DetailsScope.Height = S(54);
-        var footer = new Panel { Dock = DockStyle.Bottom, Height = S(48), Padding = new Padding(0, S(12), 0, 0) };
-        footer.Controls.Add(NewVersion);
+        var footer = new Panel { Dock = DockStyle.Bottom, Height = S(126), Padding = new Padding(0, S(12), 0, 0) };
+        footer.Controls.AddRange([NewVersion, Promote, Groups, TenantStatus]);
         NewVersion.Location = new Point(0, S(12));
+        Promote.Location = new Point(NewVersion.PreferredSize.Width + S(8), S(12));
+        Promote.Click += (_, _) =>
+        {
+            if (_snapshot != null && Grid.Index >= 0 && Grid.Index < _entries.Count && Versions.Index >= 0 && Versions.Index < _versions.Length)
+                _promote?.Invoke(_snapshot, _entries[Grid.Index], _versions[Versions.Index].VersionId);
+        };
+        Groups.Location = new Point(0, S(50));
+        TenantStatus.Location = new Point(0, S(88));
+        void Show(Func<LibrarySnapshot, LibraryEntry, bool>? window)
+        {
+            if (_snapshot != null && Grid.Index >= 0 && Grid.Index < _entries.Count && window?.Invoke(_snapshot, _entries[Grid.Index]) == true && !IsDisposed) OnActivated();
+        }
+        Groups.Click += (_, _) => Show(_groups);
+        TenantStatus.Click += (_, _) => Show(_tenantStatus);
         // The last one added is docked first.
         _details.Controls.AddRange([Versions, footer, DetailsScope, _detailsTitle]);
         NewVersion.Click += (_, _) =>
@@ -265,6 +309,9 @@ internal sealed class PackageLibraryView : AppView
             : "Shared with all organizations" + (variants.Length > 0 ? $"\nVariants: {string.Join(", ", variants)}" : "");
         Versions.Reload(_versions.Select(v => new[] { v.Version, v.AddedUtc.ToLocalTime().ToString("d") }), 0);
         NewVersion.Visible = _newVersion != null;
+        Groups.Visible = _groups != null;
+        Promote.Visible = _promote != null;
+        TenantStatus.Visible = _tenantStatus != null;
     }
 
     private void Status(StatusKind kind, string text)
@@ -332,11 +379,16 @@ internal sealed class PackageLibraryView : AppView
                 return cache.Filters();
             }, token);
             _other = null;
+            _unreadable = false;
             // Another library was chosen in the settings: do not keep the previous one occupied.
             if (_editing != null && _editing.For(_location) == null) await Task.Run(_editing.Stop, token);
             if (snapshot != null && _editing != null && _location.Mode == LibraryMode.NetworkShare)
                 try { _other = await Task.Run(() => _editing.Other(_location), token); }
-                catch (LibraryStorageException ex) { _problem = ex.Message; }
+                catch (LibraryStorageException ex)
+                {
+                    _unreadable = ex.Error == LibraryError.InvalidData;
+                    _problem = _unreadable ? "It is not clear who is editing: writer.json cannot be read. Nothing can be saved until someone takes over." : ex.Message;
+                }
             if (token.IsCancellationRequested) return;
             Organization.Items.AddRange(["All organizations", "No organization", .. options.Organizations]);
             Publisher.Items.AddRange(["All publishers", .. options.Publishers]);

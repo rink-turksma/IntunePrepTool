@@ -12,6 +12,9 @@ public sealed record EntraGroup(string Id, string DisplayName, string? Descripti
     public override string ToString() => DisplayName;
 }
 
+/// <summary>Another app that an app in Intune replaces or needs.</summary>
+public sealed record AppRelation(bool Supersedes, string TargetId, string Name);
+
 /// <summary>An Intune assignment filter (device filter) for Windows.</summary>
 public sealed record AssignmentFilter(string Id, string DisplayName, string? Rule)
 {
@@ -49,6 +52,16 @@ public sealed class IntuneDirectory(HttpClient http, string accessToken)
             })
             .OrderBy(g => g.DisplayName, StringComparer.CurrentCultureIgnoreCase)
             .ToList();
+    }
+
+    /// <summary>The current name of each group, or null when the tenant has no such group. Other errors are thrown.</summary>
+    public async Task<IReadOnlyDictionary<string, string?>> FindGroupsAsync(IEnumerable<string> ids, CancellationToken ct)
+    {
+        var names = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+        foreach (var id in ids.Distinct(StringComparer.OrdinalIgnoreCase))
+            try { names[id] = (await _graph.GetAsync($"groups/{Uri.EscapeDataString(id)}?$select=id,displayName", ct).ConfigureAwait(false))["displayName"]?.ToString() ?? id; }
+            catch (GraphException ex) when (ex.Status == System.Net.HttpStatusCode.NotFound) { names[id] = null; }
+        return names;
     }
 
     /// <summary>Intune assignment filters for Windows devices (platform windows10AndLater, managed devices).</summary>
@@ -167,14 +180,37 @@ public sealed class IntuneDirectory(HttpClient http, string accessToken)
         return new StepResult(ok, lines, ok ? null : "The assignments returned by Intune do not match the requested list.");
     }
 
+    /// <summary>Name and version of an app now, or null when it is no longer in Intune.</summary>
+    public async Task<TenantApp?> FindAppAsync(string appId, CancellationToken ct)
+    {
+        try
+        {
+            var app = await _graph.GetAsync($"deviceAppManagement/mobileApps/{Uri.EscapeDataString(appId)}", ct).ConfigureAwait(false);
+            return new TenantApp(appId, app["displayName"]?.ToString() ?? "(no name)", app["displayVersion"]?.ToString(), app["publisher"]?.ToString());
+        }
+        catch (GraphException ex) when (ex.Status == System.Net.HttpStatusCode.NotFound) { return null; }
+    }
+
+    /// <summary>The apps that this app replaces or depends on. Not the apps that refer to this one.</summary>
+    public async Task<IReadOnlyList<AppRelation>> ReadRelationsAsync(string appId, CancellationToken ct)
+    {
+        var page = await _graph.GetAsync($"deviceAppManagement/mobileApps/{Uri.EscapeDataString(appId)}/relationships", ct).ConfigureAwait(false);
+        if (page["value"] is not JsonArray rows || page["@odata.nextLink"] is not null) throw new InvalidDataException("Intune returned an incomplete list of relationships.");
+        return rows.OfType<JsonObject>().Where(r => r["targetType"]?.ToString() != "parent").Select(r => new AppRelation(
+            r["@odata.type"]?.ToString().Contains("Supersedence", StringComparison.OrdinalIgnoreCase) == true, r["targetId"]?.ToString() ?? "",
+            $"{r["targetDisplayName"] ?? r["targetId"]} {r["targetDisplayVersion"]}".Trim())).ToArray();
+    }
+
     /// <summary>The current assignments of an app, with the names of groups and filters. Nothing changes in Intune.</summary>
-    public async Task<IReadOnlyList<AppAssignment>> ReadAssignmentsAsync(string appId, IReadOnlyList<AssignmentFilter> filters, CancellationToken ct)
+    /// <param name="policySets">Also those that come from a policy set. They cannot be changed here.</param>
+    public async Task<IReadOnlyList<AppAssignment>> ReadAssignmentsAsync(string appId, IReadOnlyList<AssignmentFilter> filters, CancellationToken ct,
+        bool policySets = false)
     {
         var (rows, problem) = await ReadRowsAsync(appId, ct).ConfigureAwait(false);
         if (problem is not null) throw new InvalidDataException(problem);
         var result = new List<AppAssignment>();
         var names = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var row in rows.Where(r => !FromPolicySet(r)))
+        foreach (var row in rows.Where(r => policySets || !FromPolicySet(r)))
         {
             var target = row["target"]!.AsObject();
             var type = target["@odata.type"]?.ToString() ?? string.Empty;

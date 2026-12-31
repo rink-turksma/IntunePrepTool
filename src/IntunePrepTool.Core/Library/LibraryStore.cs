@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using IntunePrepTool.Core.Building;
 using IntunePrepTool.Core.Prerequisites;
 
@@ -23,6 +24,13 @@ public sealed record LibraryVersion(Guid PackageId, Guid VersionId, string Versi
 /// <summary>An entry of one organization that belongs to a shared package.</summary>
 public sealed record LibraryVariant(Guid PackageId, Guid SharedPackageId);
 
+/// <summary>A group of tenants that get packages together. The order in the catalog is the order for the user.</summary>
+public sealed record LibraryZone(Guid ZoneId, string Name);
+
+/// <summary>A tenant that the library knows. The ID counts, the name is only for display. No certificates or app registrations.</summary>
+/// <param name="Organization">The one organization this tenant belongs to: decides which variants it can get.</param>
+public sealed record LibraryTenant(Guid TenantId, string Name, string? Organization = null, Guid? ZoneId = null);
+
 public sealed record LibrarySnapshot(string Folder, Guid LibraryId, int SchemaVersion, long Revision,
     IReadOnlyList<Guid> PackageIds)
 {
@@ -30,6 +38,17 @@ public sealed record LibrarySnapshot(string Folder, Guid LibraryId, int SchemaVe
     public IReadOnlyDictionary<Guid, LibraryEntry> Summaries { get; internal init; } = new Dictionary<Guid, LibraryEntry>();
 
     public IReadOnlyList<LibraryVersion> Versions { get; internal init; } = [];
+
+    /// <summary>In the order of the user.</summary>
+    public IReadOnlyList<LibraryZone> Zones { get; internal init; } = [];
+    public IReadOnlyList<LibraryTenant> Tenants { get; internal init; } = [];
+
+    /// <summary>Groups for Test and Production. Read them with <see cref="LibraryTargets"/>.</summary>
+    public IReadOnlyList<LibraryTargetSet> Targets { get; internal init; } = [];
+
+    /// <summary>Apps in Intune that belong to a package, as they were last read. See <see cref="LibraryStatus"/>.</summary>
+    public IReadOnlyList<LibraryTenantApp> Apps { get; internal init; } = [];
+    internal IDictionary<string, JsonElement>? Unknown { get; init; }
 
     /// <summary>Entry of an organization → the shared package it is a variant of.</summary>
     public IReadOnlyDictionary<Guid, Guid> Variants { get; internal init; } = new Dictionary<Guid, Guid>();
@@ -54,7 +73,13 @@ public static class LibraryStore
     private const string ManifestName = "library.json";
     private sealed record Manifest(int SchemaVersion, Guid LibraryId, long Revision, string Catalog);
     private sealed record Catalog(int SchemaVersion, Guid LibraryId, long Revision, Guid[] PackageIds,
-        LibraryEntry[]? Summaries = null, LibraryVersion[]? Versions = null, LibraryVariant[]? Variants = null);
+        LibraryEntry[]? Summaries = null, LibraryVersion[]? Versions = null, LibraryVariant[]? Variants = null,
+        LibraryZone[]? Zones = null, LibraryTenant[]? Tenants = null, LibraryTargetSet[]? Targets = null, LibraryTenantApp[]? Apps = null)
+    {
+        /// <summary>Fields of a later version. Saved again, so that an older version does not remove them.</summary>
+        [JsonExtensionData] public IDictionary<string, JsonElement>? Unknown { get; init; }
+    }
+
 
     private const string LockName = ".write.lock";
     private const int KeptCatalogs = 10; // readers can still be busy with the previous one
@@ -67,7 +92,9 @@ public static class LibraryStore
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
         WriteIndented = true,
         RespectRequiredConstructorParameters = true,
-        AllowDuplicateProperties = false
+        AllowDuplicateProperties = false,
+        IgnoreReadOnlyProperties = true,
+        Converters = { new JsonStringEnumConverter() }
     };
 
     private static string CatalogName(long revision) =>
@@ -119,8 +146,20 @@ public static class LibraryStore
             if (variant == null || !ids.Contains(variant.PackageId) || !ids.Contains(variant.SharedPackageId) ||
                 !variants.TryAdd(variant.PackageId, variant.SharedPackageId)) throw InvalidData();
         if (variants.Values.Any(variants.ContainsKey)) throw InvalidData();
+        var zones = catalog.Zones ?? [];
+        var tenants = catalog.Tenants ?? [];
+        if (zones.Any(z => z == null || z.ZoneId == Guid.Empty || string.IsNullOrWhiteSpace(z.Name)) || zones.DistinctBy(z => z.ZoneId).Count() != zones.Length ||
+            tenants.Any(t => t == null || t.TenantId == Guid.Empty || string.IsNullOrWhiteSpace(t.Name) || t.ZoneId is { } id && zones.All(z => z.ZoneId != id)) ||
+            tenants.DistinctBy(t => t.TenantId).Count() != tenants.Length) throw InvalidData();
+        var targets = catalog.Targets ?? [];
+        if (targets.Any(t => t?.Items == null || t.Items.Contains(null!) || !Enum.IsDefined(t.Audience) || !ids.Contains(t.PackageId) || tenants.All(x => x.TenantId != t.TenantId)) ||
+            targets.DistinctBy(t => (t.PackageId, t.TenantId, t.Audience, t.AppKey)).Count() != targets.Length) throw InvalidData();
+        var apps = catalog.Apps ?? [];
+        if (apps.Any(a => a == null || string.IsNullOrWhiteSpace(a.AppKey) || string.IsNullOrWhiteSpace(a.AppId) || !ids.Contains(a.PackageId) || tenants.All(x => x.TenantId != a.TenantId)) ||
+            apps.DistinctBy(a => (a.TenantId, a.AppId.ToUpperInvariant())).Count() != apps.Length) throw InvalidData();
         return new LibrarySnapshot(root, manifest.LibraryId, manifest.SchemaVersion, manifest.Revision, Array.AsReadOnly(catalog.PackageIds))
-            { Summaries = entries.AsReadOnly(), Versions = Array.AsReadOnly(versions), Variants = variants.AsReadOnly() };
+            { Summaries = entries.AsReadOnly(), Versions = Array.AsReadOnly(versions), Variants = variants.AsReadOnly(),
+                Zones = Array.AsReadOnly(zones), Tenants = Array.AsReadOnly(tenants), Targets = Array.AsReadOnly(targets), Apps = Array.AsReadOnly(apps), Unknown = catalog.Unknown };
     });
 
     /// <summary>
@@ -129,30 +168,65 @@ public static class LibraryStore
     /// </summary>
     /// <param name="staging">Complete folder on the same drive, inside the library. Moved, not copied.</param>
     internal static LibrarySnapshot Publish(string folder, Guid libraryId, string staging, LibraryEntry entry, LibraryVersion version, Guid? variantOf,
-        LibraryMode mode = LibraryMode.Local, LibraryWriter? writer = null) => Access(() =>
+        LibraryMode mode = LibraryMode.Local, LibraryWriter? writer = null)
     {
+        string? target = null;
+        return Commit(folder, libraryId, mode, writer, current =>
+        {
+            Check(current, entry, variantOf);
+            target = VersionFolder(current.Folder, version.VersionId);
+            SourceCopy.PublishDirectory(staging, target, CancellationToken.None);
+            return Next(current, entry, version, variantOf);
+        }, () =>
+        {
+            if (target != null) SourceCopy.RemoveStaging(target);
+        });
+    }
+
+    /// <summary>What a change can work on. Packages and versions only change by adding a version.</summary>
+    internal sealed record Draft(LibrarySnapshot Current, List<LibraryZone> Zones, List<LibraryTenant> Tenants, List<LibraryTargetSet> Targets,
+        List<LibraryTenantApp> Apps);
+
+    /// <summary>Changes settings of the library as one new revision. Without a difference there is no new revision.</summary>
+    internal static LibrarySnapshot Change(LibraryLocation library, LibraryWriter? writer, Action<Draft> change) =>
+        Commit(library.Folder, library.LibraryId, library.Mode, writer, current =>
+        {
+            var draft = new Draft(current, current.Zones.ToList(), current.Tenants.ToList(), current.Targets.ToList(), current.Apps.ToList());
+            change(draft);
+            static string Text<T>(IReadOnlyList<T> list) => JsonSerializer.Serialize(list, Json);
+            return draft.Zones.SequenceEqual(current.Zones) && draft.Tenants.SequenceEqual(current.Tenants) && Text(draft.Targets) == Text(current.Targets) &&
+                Text(draft.Apps) == Text(current.Apps) ? null :
+                From(current) with { Zones = [.. draft.Zones], Tenants = [.. draft.Tenants], Targets = [.. draft.Targets], Apps = [.. draft.Apps] };
+        });
+
+    /// <summary>
+    /// The only place that writes a revision, so nothing can get around the editing session or the lock.
+    /// </summary>
+    /// <param name="next">Under the lock, with the current revision. Null = nothing to change.</param>
+    /// <param name="undo">Called when the new revision was certainly not published.</param>
+    private static LibrarySnapshot Commit(string folder, Guid libraryId, LibraryMode mode, LibraryWriter? writer,
+        Func<LibrarySnapshot, Catalog?> next, Action? undo = null) => Access(() =>
+    {
+        if (writer == null && mode != LibraryMode.Local)
+            throw new LibraryStorageException(LibraryError.ReadOnly, "Choose Edit library before you change a shared library.");
         var root = Root(folder, mode);
         using var held = Lock(root);
         var current = Open(root, libraryId, mode);
-        // The only place that writes a revision, so nothing can get around the editing session.
         if (writer != null) writer.Verify(root);
-        else if (mode != LibraryMode.Local) throw new LibraryStorageException(LibraryError.ReadOnly, "Choose Edit library before you change a shared library.");
         else if (LibraryWriter.Holder(root) is { } other) throw new LibraryStorageException(LibraryError.Busy, other.Describe());
-        Check(current, entry, variantOf);
-        var target = VersionFolder(root, version.VersionId);
-        SourceCopy.PublishDirectory(staging, target, CancellationToken.None);
         var revision = current.Revision + 1;
         try
         {
+            if (next(current) is not { } catalog) return current;
             // A catalog that an interrupted save left behind was never referenced.
-            WriteNew(root, CatalogName(revision), Next(current, revision, entry, version, variantOf), replace: true);
+            WriteNew(root, CatalogName(revision), catalog with { Revision = revision }, replace: true);
             StillHeld(held);
             WriteNew(root, ManifestName, new Manifest(CurrentSchema, libraryId, revision, CatalogName(revision)), replace: true);
         }
         catch
         {
-            // Nothing refers to the folder yet, unless the last rename was completed after all.
-            if (Referenced(root) is { } known && known < revision) SourceCopy.RemoveStaging(target);
+            // Nothing refers to the new files yet, unless the last rename was completed after all.
+            if (Referenced(root) is { } known && known < revision) undo?.Invoke();
             throw;
         }
         if (revision >= KeptCatalogs)
@@ -161,7 +235,12 @@ public static class LibraryStore
         return Open(root, libraryId, mode);
     });
 
-    private static Catalog Next(LibrarySnapshot current, long revision, LibraryEntry entry, LibraryVersion version, Guid? variantOf)
+    /// <summary>Everything of the current revision, also what this version of IntunePrepTool does not know.</summary>
+    private static Catalog From(LibrarySnapshot current) => new(CurrentSchema, current.LibraryId, current.Revision, [.. current.PackageIds],
+        [.. current.Summaries.Values], [.. current.Versions], [.. current.Variants.Select(v => new LibraryVariant(v.Key, v.Value))],
+        [.. current.Zones], [.. current.Tenants], [.. current.Targets], [.. current.Apps]) { Unknown = current.Unknown };
+
+    private static Catalog Next(LibrarySnapshot current, LibraryEntry entry, LibraryVersion version, Guid? variantOf)
     {
         var summaries = current.Summaries.Values.ToDictionary(e => e.PackageId);
         var variants = current.Variants.ToDictionary();
@@ -178,8 +257,11 @@ public static class LibraryStore
         // An older version can be added later. The entry shows the newest one.
         if (LibraryVersion.NewestFirst(versions.Where(v => v.PackageId == entry.PackageId)).First() == version || !summaries.ContainsKey(entry.PackageId))
             summaries[entry.PackageId] = entry;
-        return new Catalog(CurrentSchema, current.LibraryId, revision, [.. current.PackageIds.Union([entry.PackageId])], [.. summaries.Values], versions,
-            [.. variants.Select(v => new LibraryVariant(v.Key, v.Value))]);
+        return From(current) with
+        {
+            PackageIds = [.. current.PackageIds.Union([entry.PackageId])], Summaries = [.. summaries.Values], Versions = versions,
+            Variants = [.. variants.Select(v => new LibraryVariant(v.Key, v.Value))]
+        };
     }
 
     internal static bool Same(string? a, string? b) => (a ?? "").Trim().Equals((b ?? "").Trim(), StringComparison.OrdinalIgnoreCase);
@@ -206,6 +288,67 @@ public static class LibraryStore
             throw new LibraryStorageException(LibraryError.InvalidData, $"{existing.Name} is in the library {Scope(existing)}. A version cannot move to another organization.");
         if (current.Versions.Any(v => v.PackageId == entry.PackageId && Same(v.Version, entry.Version)))
             throw Refuse($"{existing.Name} {entry.Version} is already in the library {Scope(existing)}. A version in the library never changes. Give the package its own version, such as {entry.Version}-r1.");
+    }
+
+    private const string AddPrefix = ".add-", OldPrefix = ".old-", LockSuffix = ".lock";
+
+    /// <summary>Empty folder for one version that is being added. The open lock file next to it shows that someone is still busy.</summary>
+    internal static (string Folder, FileStream Busy) Prepare(string root)
+    {
+        var parent = Directory.CreateDirectory(Path.Combine(root, VersionsFolder)).FullName;
+        var folder = Path.Combine(parent, AddPrefix + Guid.NewGuid().ToString("N"));
+        var busy = new FileStream(folder + LockSuffix, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1, FileOptions.DeleteOnClose);
+        try { return (Directory.CreateDirectory(folder).FullName, busy); }
+        catch { busy.Dispose(); throw; }
+    }
+
+    /// <summary>
+    /// Removes what interrupted saves left behind: folders that the catalog does not know and that nobody is working on.
+    /// Never needed for a correct library, so every problem only means that it is tried again after a next save.
+    /// </summary>
+    internal static int Clean(string folder, Guid libraryId, LibraryMode mode)
+    {
+        var removed = 0;
+        try
+        {
+            var root = Root(folder, mode);
+            var parent = Path.Combine(root, VersionsFolder);
+            if (!Directory.Exists(parent)) return 0;
+            using (Lock(root))
+            {
+                // Under the lock no save is between moving its folder and writing the catalog.
+                var known = Open(root, libraryId, mode).Versions.Select(v => v.VersionId).ToHashSet();
+                foreach (var path in Directory.GetDirectories(parent))
+                    if (Guid.TryParseExact(Path.GetFileName(path), "N", out var id) && !known.Contains(id))
+                        Directory.Move(path, Path.Combine(parent, OldPrefix + id.ToString("N")));
+            }
+            foreach (var path in Directory.GetDirectories(parent))
+            {
+                var name = Path.GetFileName(path);
+                if (name.StartsWith(AddPrefix, StringComparison.Ordinal))
+                {
+                    if (!Abandoned(path)) continue;
+                }
+                else if (!name.StartsWith(OldPrefix, StringComparison.Ordinal)) continue;
+                SourceCopy.RemoveStaging(path);
+                if (!Directory.Exists(path)) removed++;
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        return removed;
+    }
+
+    private static bool Abandoned(string path)
+    {
+        var file = path + LockSuffix;
+        // The lock file is made first and disappears last. Without one there is no owner, but leave a fresh folder alone.
+        if (!File.Exists(file)) return DateTime.UtcNow - Directory.GetLastWriteTimeUtc(path) > TimeSpan.FromDays(1);
+        try
+        {
+            using var free = new FileStream(file, FileMode.Open, FileAccess.Write, FileShare.None, 1, FileOptions.DeleteOnClose);
+            return true;
+        }
+        catch (IOException) { return false; }
     }
 
     private static long? Referenced(string root)

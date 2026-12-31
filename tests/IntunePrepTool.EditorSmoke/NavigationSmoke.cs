@@ -3,7 +3,7 @@ using System.Reflection;
 internal static partial class Program
 {
     private static readonly string[] MenuTitles = ["Home", "Package Library", "New package", "Update existing package", "Package editor", "Build & test", "Upload",
-        "Download", "Tools", "Prerequisites", "Organizations", "Tenants", "Library", "Templates", "AI: skills & MCP", "Appearance", "Help"];
+        "Download", "Tools", "Prerequisites", "Organizations", "Tenants", "Tenant zones", "Library", "Templates", "AI: skills & MCP", "Appearance", "Help"];
 
     private static Control CreateNavigation(Assembly app)
     {
@@ -16,7 +16,7 @@ internal static partial class Program
             navType.GetProperty("Key")!.SetValue(item, MenuTitles[i]);
             navType.GetProperty("Text")!.SetValue(item, MenuTitles[i]);
             navType.GetProperty("Glyph")!.SetValue(item, i == 3 ? "\uE72C" : "\uE8B7");
-            navType.GetProperty("Section")!.SetValue(item, i switch { < 5 or 16 => null, < 7 => "Package", < 9 => "Sources", _ => "Settings" });
+            navType.GetProperty("Section")!.SetValue(item, i switch { < 5 or 17 => null, < 7 => "Package", < 9 => "Sources", _ => "Settings" });
             navType.GetProperty("Footer")!.SetValue(item, i == MenuTitles.Length - 1);
             items.SetValue(item, i);
         }

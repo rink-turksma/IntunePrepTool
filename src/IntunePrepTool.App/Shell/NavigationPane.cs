@@ -84,7 +84,8 @@ internal sealed class NavigationPane : Control
         if (RowHeight() < S(22))
         {
             _compact = true;
-            header = S(54);
+            header = S(52);
+            sectionHeight = S(22);
             footerHeight = S(22);
             gap = S(1);
         }

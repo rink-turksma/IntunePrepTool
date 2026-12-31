@@ -1,0 +1,204 @@
+using IntunePrepTool.Core.Packaging;
+using IntunePrepTool.Core.Prerequisites;
+using IntunePrepTool.Core.Tenants;
+using IntunePrepTool.Core.Upload;
+
+namespace IntunePrepTool.Core.Library;
+
+public enum PromotionState
+{
+    /// <summary>The package is not for this tenant.</summary>
+    NotApplicable,
+    UpToDate,
+    Ready,
+    Blocked
+}
+
+public enum PromotionStepKind
+{
+    /// <summary>The version is not in Intune yet: a new app, next to the existing ones.</summary>
+    Publish,
+    Keep,
+    Add,
+
+    /// <summary>The target has this version already, with other settings.</summary>
+    Change,
+
+    /// <summary>The target loses an older or newer version, since it gets this one.</summary>
+    Remove
+}
+
+/// <param name="AppId">The app in Intune that changes. Null = the app that <see cref="PromotionStepKind.Publish"/> makes.</param>
+/// <param name="Before">The assignment as it is now, for a change or removal.</param>
+public sealed record PromotionStep(PromotionStepKind Kind, string AppKey, string AppName, string Version, string? AppId = null, AppAssignment? Assignment = null, AppAssignment? Before = null)
+{
+    public string Text => Kind switch
+    {
+        PromotionStepKind.Publish => $"New app in Intune: {AppName} {Version}",
+        PromotionStepKind.Keep => $"Stays: {AppName} {Version} for {Assignment!.Description}",
+        PromotionStepKind.Add => $"Assign {AppName} {Version}: {Assignment!.Description}",
+        PromotionStepKind.Change => $"Change {AppName} {Version}: {Before!.Description}  →  {Assignment!.Description}",
+        _ => $"Remove from {AppName} {Version}: {Before!.Description}"
+    };
+}
+
+/// <param name="Blockers">Why nothing can be done here. While there is one, the steps are only for information.</param>
+/// <param name="Notes">What stays, or what the user has to know. Does not block.</param>
+public sealed record PromotionTenant(LibraryTenant Tenant, PromotionState State, IReadOnlyList<PromotionStep> Steps, IReadOnlyList<string> Blockers, IReadOnlyList<string> Notes);
+
+/// <summary>What a rollout would do. Made from readings of a moment ago, so it has to be read again before anything is changed.</summary>
+/// <param name="Revision">The revision of the library behind the plan.</param>
+public sealed record PromotionPlan(LibraryEntry Package, LibraryVersion Version, LibraryZone Zone, LibraryAudience Audience, long Revision, IReadOnlyList<PromotionTenant> Tenants);
+
+/// <summary>Everything that was read from one tenant for a plan.</summary>
+/// <param name="Relations">Per app ID. An app that is missing here could not be read.</param>
+/// <param name="Targets">The chosen groups, checked again.</param>
+/// <param name="Problems">What prevents a rollout, such as a permission that is missing.</param>
+public sealed record PromotionReading(Guid TenantId, IReadOnlyList<LibraryTenantApp> Apps, IReadOnlyDictionary<string, IReadOnlyList<AppRelation>> Relations,
+    IReadOnlyList<LibraryTargetSet> Targets, IReadOnlyList<string> Problems)
+{
+    /// <summary>For a tenant that could not be read at all.</summary>
+    public static PromotionReading Failed(Guid tenantId, string problem) => new(tenantId, [], new Dictionary<string, IReadOnlyList<AppRelation>>(), [], [problem]);
+}
+
+/// <summary>
+/// Works out what it takes to give one exact version to Test or Production in one zone. Reads only, and saves nothing: not in Intune and
+/// not in the library.
+/// </summary>
+public static class LibraryPromotion
+{
+    /// <summary>Reads what a plan needs from one tenant. Read-only.</summary>
+    public static async Task<PromotionReading> ReadAsync(LibrarySnapshot library, Guid packageId, Guid tenantId, IReadOnlyCollection<string> tenantNames,
+        IntuneDirectory directory, IReadOnlyList<AssignmentFilter> filters, IReadOnlyList<string> missingPermissions, CancellationToken ct)
+    {
+        var sets = library.Targets.Where(t => t.PackageId == packageId && t.TenantId == tenantId).ToArray();
+        var targets = await LibraryTargets.CheckAsync(sets, directory, ct).ConfigureAwait(false);
+        var apps = await LibraryStatus.ReadAsync(packageId, tenantId, LibraryStatus.Known(library, packageId, tenantId, tenantNames), directory, filters, ct).ConfigureAwait(false);
+        var relations = new Dictionary<string, IReadOnlyList<AppRelation>>(StringComparer.OrdinalIgnoreCase);
+        foreach (var app in apps.Where(a => a.Found))
+            try { relations[app.AppId] = await directory.ReadRelationsAsync(app.AppId, ct).ConfigureAwait(false); }
+            catch (Exception ex) when (ex is InvalidDataException or GraphException) { } // the plan says so when it matters
+        return new(tenantId, apps, relations, targets,
+            missingPermissions.Count == 0 ? [] : [$"The app registration lacks permissions: {string.Join(", ", missingPermissions)}. Use Tenants → Update permissions."]);
+    }
+
+    /// <param name="apps">The Win32 apps of exactly this version.</param>
+    /// <param name="readings">One per tenant. A tenant without one is blocked.</param>
+    public static PromotionPlan Plan(LibrarySnapshot library, Guid versionId, Guid zoneId, LibraryAudience audience,
+        IReadOnlyList<(string Key, string Name, string[] DependsOn)> apps, IReadOnlyList<PromotionReading> readings)
+    {
+        var version = library.Versions.FirstOrDefault(v => v.VersionId == versionId) ?? throw new LibraryStorageException(LibraryError.InvalidData, "This version is no longer in the library. Refresh and try again.");
+        var zone = library.Zones.FirstOrDefault(z => z.ZoneId == zoneId) ?? throw new LibraryStorageException(LibraryError.InvalidData, "This zone is no longer in the library. Refresh and try again.");
+        var entry = library.Summaries[version.PackageId];
+        var available = LibraryTargets.Tenants(library, entry.PackageId).ToDictionary(t => t.Tenant.TenantId);
+        var tenants = library.Tenants.Where(t => t.ZoneId == zoneId).OrderBy(t => t.Name, StringComparer.CurrentCultureIgnoreCase).Select(tenant =>
+        {
+            PromotionTenant Only(PromotionState state, string reason) => new(tenant, state, [], state == PromotionState.Blocked ? [reason] : [], state == PromotionState.Blocked ? [] : [reason]);
+            if (!available.TryGetValue(tenant.TenantId, out var known)) return Only(PromotionState.NotApplicable, $"This package is only for {entry.Organization}.");
+            if (known.OwnVariant is { } variant) return Only(PromotionState.NotApplicable, $"{tenant.Organization} has its own variant: {variant}. Promote that one for this tenant.");
+            if (readings.FirstOrDefault(r => r.TenantId == tenant.TenantId) is not { } reading) return Only(PromotionState.Blocked, "This tenant was not read.");
+            if (reading.Problems.Count > 0) return new(tenant, PromotionState.Blocked, [], reading.Problems, []);
+            return Tenant(library, version, tenant, audience, apps, reading);
+        }).ToArray();
+        return new(entry, version, zone, audience, library.Revision, tenants);
+    }
+
+    private static PromotionTenant Tenant(LibrarySnapshot library, LibraryVersion version, LibraryTenant tenant, LibraryAudience audience,
+        IReadOnlyList<(string Key, string Name, string[] DependsOn)> apps, PromotionReading reading)
+    {
+        // The groups as the tenant has them now, not as they were when somebody chose them.
+        library = library with { Targets = [.. library.Targets.Where(t => t.PackageId != version.PackageId || t.TenantId != tenant.TenantId), .. reading.Targets] };
+        var keys = apps.Select(a => a.Key).ToArray();
+        var blockers = new List<string>(LibraryTargets.Blockers(library, version.PackageId, tenant.TenantId, audience, keys));
+        var notes = new List<string>();
+        var steps = new List<PromotionStep>();
+
+        AppAssignment[] Wanted(string key) => LibraryTargets.Effective(library, version.PackageId, tenant.TenantId, audience, key)?.Items ?? [];
+        var needed = new HashSet<string>(keys.Where(k => Wanted(k).Length > 0), StringComparer.OrdinalIgnoreCase);
+        for (var added = true; added;)
+            added = apps.Where(a => needed.Contains(a.Key)).SelectMany(a => a.DependsOn).Where(d => keys.Contains(d, StringComparer.OrdinalIgnoreCase)).ToArray().Aggregate(false, (any, key) => needed.Add(key) || any);
+
+        foreach (var (key, name, _) in apps)
+        {
+            var wanted = Wanted(key).DistinctBy(LibraryTargets.Identity).ToArray();
+            if (!needed.Contains(key))
+            {
+                notes.Add($"{name} gets no assignment and no other app needs it, so it is left out.");
+                continue;
+            }
+            if (wanted.Length == 0) notes.Add($"{name} gets no assignment. Intune installs it for the app that depends on it.");
+            var found = reading.Apps.Where(a => a.Found && a.AppKey.Equals(key, StringComparison.OrdinalIgnoreCase)).ToArray();
+            if (found.FirstOrDefault(a => a.Assignments is null) is { } unread)
+            {
+                blockers.Add($"The assignments of {unread.Name} {unread.Version} could not be read completely.");
+                continue;
+            }
+            var same = found.Where(a => LibraryStore.Same(a.Version, version.Version)).ToArray();
+            if (same.Length > 1)
+            {
+                blockers.Add($"Intune has {same.Length} apps of {name} with version {version.Version}. It is not clear which one to use.");
+                continue;
+            }
+            var target = same.SingleOrDefault();
+            if (target is null) steps.Add(new(PromotionStepKind.Publish, key, name, version.Version));
+            else if (!reading.Relations.TryGetValue(target.AppId, out var relations))
+                blockers.Add($"The relationships of {target.Name} {target.Version} could not be read.");
+            else
+                notes.AddRange(relations.Select(r => r.Supersedes ? $"{target.Name} {target.Version} also replaces {r.Name} in Intune." : $"{target.Name} {target.Version} also installs {r.Name}."));
+
+            foreach (var item in wanted)
+            {
+                PromotionStep Step(PromotionStepKind kind, AppAssignment? before = null) => new(kind, key, name, version.Version, target?.AppId, item, before);
+                var now = (target?.Assignments ?? []).Where(a => LibraryTargets.Identity(a) == LibraryTargets.Identity(item)).ToArray();
+                if (now.Length > 1) blockers.Add($"{item.TargetText} has several assignments of {name} {version.Version}. Solve that in Intune first.");
+                else if (now.Length == 0) steps.Add(Step(PromotionStepKind.Add));
+                else if (Settings(now[0]) == Settings(item)) steps.Add(Step(PromotionStepKind.Keep, now[0]));
+                else if (item.Exclude && !now[0].Exclude)
+                    // One app for both audiences: the group that gets it for the other one cannot be excluded at the same time.
+                    notes.Add($"{item.TargetText} stays included: it has {name} {version.Version} already, for example for {(audience == LibraryAudience.Production ? "Test" : "Production")}.");
+                else if (now[0].FromPolicySet) blockers.Add($"{item.TargetText} gets {name} {version.Version} from a policy set, with other settings. Change it there.");
+                else steps.Add(Step(PromotionStepKind.Change, now[0]));
+            }
+
+            var included = wanted.Where(a => !a.Exclude).ToArray();
+            foreach (var old in found.Where(a => a != target))
+            {
+                foreach (var item in old.Assignments!)
+                {
+                    if (item.Exclude) continue;
+                    if (included.Any(a => LibraryTargets.Identity(a) == LibraryTargets.Identity(item)))
+                    {
+                        if (item.FromPolicySet) blockers.Add($"{item.TargetText} gets {name} {old.Version} from a policy set. Remove it there first.");
+                        else steps.Add(new(PromotionStepKind.Remove, key, name, old.Version ?? "without a version", old.AppId, Before: item));
+                        continue;
+                    }
+                    if (item.Intent == AssignmentIntent.Uninstall) continue;
+                    // Whether two groups share members cannot be seen here. That everyone includes a group is certain.
+                    foreach (var both in included.Where(a => Overlap(a, item) && !Excludes(old.Assignments, a) && !Excludes(wanted, item)))
+                        blockers.Add($"{both.TargetText} would get two versions: {name} {old.Version} is assigned to {item.TargetText}. Exclude the group on one of the two first.");
+                    notes.Add($"{name} {old.Version} stays for {item.TargetText}.");
+                }
+                if (included.Length > 0 && Value(old.Version) > Value(version.Version) && steps.Any(s => s.Kind == PromotionStepKind.Remove && s.AppId == old.AppId))
+                    notes.Add($"{version.Version} is older than {old.Version}, which these groups have now. Whether the installer can go back to an older version is not known.");
+            }
+        }
+        if (blockers.Count > 0) return new(tenant, PromotionState.Blocked, steps, blockers.Distinct().ToArray(), notes.Distinct().ToArray());
+        var upToDate = steps.All(s => s.Kind == PromotionStepKind.Keep);
+        return new(tenant, upToDate ? PromotionState.UpToDate : PromotionState.Ready, steps, [], notes.Distinct().ToArray());
+    }
+
+    private static bool Everyone(AppAssignment item) => item.Target is AssignmentTargetKind.AllDevices or AssignmentTargetKind.AllUsers;
+
+    /// <summary>True only when it is certain. A filter can make everyone smaller, but it still asks for a look.</summary>
+    private static bool Overlap(AppAssignment a, AppAssignment b) => a.Intent != AssignmentIntent.Uninstall && (Everyone(a) || Everyone(b));
+
+    private static bool Excludes(IEnumerable<AppAssignment> list, AppAssignment group) => group.IsGroup && list.Any(a => a.Exclude && LibraryTargets.Identity(a) == LibraryTargets.Identity(group));
+
+    private static Version Value(string? version) => ToolVersion.TryParse(version)?.Value ?? new Version(0, 0, 0, 0);
+
+    /// <summary>The settings that this app can set. Users or devices is only a name for a group: Intune does not know the difference.</summary>
+    private static (bool, AssignmentIntent, string?, AssignmentFilterMode, AssignmentNotifications, bool, bool, DateTime?, DateTime?, (int?, int?, int?)) Settings(AppAssignment a) =>
+        a.Exclude ? (true, a.Intent, null, default, default, false, false, null, null, default)
+            : (false, a.Intent, a.FilterId?.ToLowerInvariant(), a.FilterId is null ? default : a.FilterMode, a.Notifications, a.Foreground, a.DeviceTime, a.AvailableFrom, a.Deadline,
+                (a.RestartGrace, a.RestartCountdown, a.RestartSnooze));
+}

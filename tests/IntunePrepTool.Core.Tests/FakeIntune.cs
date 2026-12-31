@@ -15,6 +15,8 @@ internal sealed class FakeIntune : HttpMessageHandler
     /// <summary>The app that GET returns, for updates of an existing app.</summary>
     public JsonObject? Existing { get; init; }
     public bool FailPatch { get; init; }
+    /// <summary>When set: these apps (ID, version) exist, others are not found.</summary>
+    public Dictionary<string, string?>? Published { get; init; }
     private int _next;
     private bool _awaitingCommit;
     public bool FailStorage { get; init; }
@@ -73,6 +75,11 @@ internal sealed class FakeIntune : HttpMessageHandler
             json = path.Contains("skiptoken", StringComparison.Ordinal)
                 ? """{"value":[{"id":"old-2","displayName":"7-Zip","displayVersion":"23.01"}]}"""
                 : """{"value":[{"id":"old-1","displayName":"Zoom","displayVersion":"5.0","publisher":"Zoom"}],"@odata.nextLink":"https://graph.microsoft.com/beta/deviceAppManagement/mobileApps?$skiptoken=x"}""";
+        else if (request.Method == HttpMethod.Get && Published is not null && path.Split('/') is ["deviceAppManagement", "mobileApps", var published])
+        {
+            if (!Published.TryGetValue(published, out var version)) return new HttpResponseMessage(HttpStatusCode.NotFound);
+            json = new JsonObject { ["id"] = published, ["displayName"] = "Editor", ["displayVersion"] = version }.ToJsonString();
+        }
         else if (request.Method == HttpMethod.Get && Existing is not null && path == "deviceAppManagement/mobileApps/old-1") json = Existing.ToJsonString();
         else if (request.Method == HttpMethod.Patch && FailPatch) return new HttpResponseMessage(HttpStatusCode.InternalServerError);
         else if (request.Method == HttpMethod.Get && path.StartsWith("groups/", StringComparison.Ordinal))

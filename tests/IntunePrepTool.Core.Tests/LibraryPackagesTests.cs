@@ -55,6 +55,7 @@ public sealed class LibraryPackagesTests : IDisposable
     }
 
     private Dictionary<string, string> Tree(string folder) => Directory.EnumerateFiles(folder, "*", SearchOption.AllDirectories)
+        .Where(f => Path.GetFileName(f) != ".write.lock")
         .ToDictionary(f => Path.GetRelativePath(folder, f), f => $"{File.GetLastWriteTimeUtc(f):O} {Convert.ToHexString(File.ReadAllBytes(f))}");
 
     private LibrarySnapshot Open() => LibraryStore.Open(Root, _library.LibraryId, LibraryMode.Local);

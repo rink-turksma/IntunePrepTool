@@ -172,6 +172,7 @@ internal sealed class MainForm : Form, IShell
         };
         yield return new NavItem { Key = "customers", Text = "Organizations", Glyph = Icons.People, Section = "Settings", Click = () => Commands.Execute(AppCommandId.Customers) };
         yield return new NavItem { Key = "tenants", Text = "Tenants", Glyph = Icons.Cloud, Section = "Settings", Click = () => Commands.Execute(AppCommandId.Tenants) };
+        yield return new NavItem { Key = "tenant-zones", Text = "Tenant zones", Glyph = Icons.Globe, Section = "Settings", Click = () => Commands.Execute(AppCommandId.TenantZones) };
         yield return new NavItem { Key = "library-settings", Text = "Library", Glyph = Icons.Library, Section = "Settings", Click = () => Commands.Execute(AppCommandId.LibrarySettings) };
         yield return new NavItem { Key = "templates", Text = "Templates", Glyph = Icons.Document, Section = "Settings", Click = () => Commands.Execute(AppCommandId.Templates) };
         yield return new NavItem { Key = "ai-skills", Text = "AI: skills & MCP", Glyph = Icons.Link, Section = "Settings", Click = () => Commands.Execute(AppCommandId.AiSkills) };
@@ -188,7 +189,10 @@ internal sealed class MainForm : Form, IShell
         // Start
         Commands.Handle(AppCommandId.Home, () => ShowView(new HomeView(this, _packages)));
         Commands.Handle(AppCommandId.PackageLibrary, () => ShowView(new PackageLibraryView(Services.Settings.Library,
-            () => Commands.Execute(AppCommandId.LibrarySettings), add: () => _packages.AddToLibrary(null), newVersion: _packages.NewVersionFromLibrary, editing: Services.Library)));
+            () => Commands.Execute(AppCommandId.LibrarySettings), add: () => _packages.AddToLibrary(null), newVersion: _packages.NewVersionFromLibrary, editing: Services.Library, groups: _packages.ChooseGroups, status: _packages.ShowVersions, promote: _packages.Promote)
+            {
+                AskReason = holder => TakeOverForm.Ask(this, holder)
+            }));
         Commands.Handle(AppCommandId.Reload, Reload);
         Commands.Handle(AppCommandId.Exit, Close);
 
@@ -221,6 +225,8 @@ internal sealed class MainForm : Form, IShell
 
         // Settings
         Commands.Handle(AppCommandId.Prerequisites, ShowPrerequisites);
+        Commands.Handle(AppCommandId.TenantZones, () => ShowView(new TenantZonesView(Services.Settings.Library, Services.Library,
+            Services.Tenants.GetAll, Services.Customers.GetAll, () => Commands.Execute(AppCommandId.LibrarySettings))));
         Commands.Handle(AppCommandId.LibrarySettings, () => ShowView(new LibrarySettingsView(Services.Settings)));
         Commands.Handle(AppCommandId.Templates, () => ShowView(new TemplatesView(this)));
         Commands.Handle(AppCommandId.AiSkills, () => ShowView(new AiSkillsView()));

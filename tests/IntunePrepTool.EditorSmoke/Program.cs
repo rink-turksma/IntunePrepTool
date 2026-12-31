@@ -174,6 +174,10 @@ internal static partial class Program
     private static void Main(string[] args)
     {
         if (args is ["--library-add"]) { CheckLibraryAdd(); return; }
+        if (args is ["--promote"]) { CheckPromote(); return; }
+        if (args is ["--package-status"]) { CheckPackageStatus(); return; }
+        if (args is ["--package-targets"]) { CheckPackageTargets(); return; }
+        if (args is ["--tenant-zones"]) { CheckTenantZones(); return; }
         if (args is ["--navigation"]) { CheckNavigation(Assembly.Load("IntunePrepTool")); return; }
         if (args is ["--library-settings" or "--library-browser"])
         {
@@ -717,7 +721,7 @@ internal static partial class Program
             if (Descendants(details).OfType<PictureBox>().Single().Image is null) throw new InvalidOperationException("Missing portal preview.");
             project.MarkSaved(Path.Combine(folder, "Example project.iptpkg"));
             using var update = (Form)Activator.CreateInstance(app.GetType("IntunePrepTool.App.Views.UpdatePackageForm", true)!,
-                project)!;
+                project, null, null)!;
             if (Environment.GetEnvironmentVariable("IPT_RENDER_DIR") == null)
                 CheckCapture(app, (form, _) =>
                 {

@@ -1,0 +1,201 @@
+using System.Text.Json.Nodes;
+using IntunePrepTool.Core.Library;
+using IntunePrepTool.Core.Packaging;
+using IntunePrepTool.Core.Packaging.Components;
+using IntunePrepTool.Core.Persistence;
+using IntunePrepTool.Core.Upload;
+
+namespace IntunePrepTool.Core.Tests;
+
+public sealed class LibraryPromotionTests : IDisposable
+{
+    private const string Sys = "System-x64", User = "User-x64";
+    private readonly DirectoryInfo _temp = Directory.CreateTempSubdirectory("ipt library promotion ");
+    private readonly LibraryLocation _library;
+    private readonly Guid _package, _v31, _v32, _zone, _noord = Guid.NewGuid();
+    private static readonly (string, string, string[])[] OneApp = [(Sys, "Editor", [])];
+
+    public LibraryPromotionTests()
+    {
+        var root = _temp.CreateSubdirectory("Library").FullName;
+        _library = new(root, LibraryStore.CreateLocal(root).LibraryId, LibraryMode.Local);
+        var first = LibraryPackages.Add(_library, Package("3.1", "app-31"), null);
+        (_package, _v31) = (first.PackageId, first.VersionId);
+        _v32 = LibraryPackages.Add(_library, Package("3.2", "app-32"), null, target: new(VersionOf: _package)).VersionId;
+        _zone = LibraryZones.Add(_library, "Update zone A").Zones[0].ZoneId;
+        LibraryZones.SetTenant(_library, new(_noord, "Noord", null, _zone));
+        Choose(LibraryAudience.Test, Group("t1"));
+        Choose(LibraryAudience.Production, Group("p1"), Group("p2"));
+    }
+
+    public void Dispose() => _temp.Delete(recursive: true);
+
+    private string Package(string version, string id)
+    {
+        var project = new PackageProject { Name = "Editor", Version = version };
+        var target = new AppTarget(InstallContext.System, PackageArchitecture.X64);
+        project.Apps.Add(new PackageApp { Key = target.Key });
+        ((PowerShellScriptComponent)project.AddComponent(ComponentKind.PowerShellScript, target)).SetCode(false, "Write-Output 'demo'");
+        project.FindApp(target)!.IntuneAppIds["Noord"] = id;
+        var file = Path.Combine(_temp.FullName, "Editor.iptpkg");
+        PackageProjectSerializer.Save(project, file);
+        return file;
+    }
+
+    private static AppAssignment Group(string id, bool exclude = false) => new() { GroupId = id, GroupName = "SG " + id, Exclude = exclude };
+    private static AppAssignment Everyone => new() { Target = AssignmentTargetKind.AllDevices };
+    private void Choose(LibraryAudience audience, params AppAssignment[] items) => LibraryTargets.Set(_library, new(_package, _noord, audience, null, items));
+    private LibrarySnapshot Open() => LibraryStore.Open(_library.Folder);
+
+    private static FakeIntune Intune(params (string Id, string Version, AppAssignment[] Items)[] apps)
+    {
+        var fake = new FakeIntune { Published = apps.ToDictionary(a => a.Id, a => (string?)a.Version) };
+        foreach (var (id, _, items) in apps) fake.Assignments[id] = new JsonArray([.. items.Select(i => (JsonNode)IntuneDirectory.Body(i))]);
+        return fake;
+    }
+
+    private Task<PromotionReading> Read(FakeIntune fake, params string[] missing) =>
+        LibraryPromotion.ReadAsync(Open(), _package, _noord, ["Noord"], new IntuneDirectory(new HttpClient(fake), "token"), [], missing, default);
+
+    private async Task<PromotionTenant> Plan(FakeIntune fake, LibraryAudience audience, Guid? version = null, (string, string, string[])[]? apps = null)
+    {
+        var (revision, files) = (Open().Revision, Directory.GetFiles(_library.Folder).Length);
+        var plan = LibraryPromotion.Plan(Open(), version ?? _v32, _zone, audience, apps ?? OneApp, [await Read(fake)]);
+        // A plan is only a plan.
+        Assert.All(fake.Requests, r => Assert.Equal(HttpMethod.Get, r.Method));
+        Assert.Equal((revision, files), (Open().Revision, Directory.GetFiles(_library.Folder).Length));
+        return Assert.Single(plan.Tenants);
+    }
+
+    private static string Steps(PromotionTenant tenant) => string.Join(", ", tenant.Steps.Select(s => $"{s.Kind} {s.Version} {(s.Assignment ?? s.Before)?.GroupId ?? (s.Assignment ?? s.Before)?.Target.ToString()}".Trim()));
+
+    [Fact]
+    public async Task A_version_that_is_not_there_yet_becomes_a_new_app_and_the_old_assignment_is_named()
+    {
+        var tenant = await Plan(Intune(("app-31", "3.1", [Group("t1"), Group("p1"), Group("p2")])), LibraryAudience.Test);
+        Assert.Equal(PromotionState.Ready, tenant.State);
+        Assert.Equal("Publish 3.2, Add 3.2 t1, Remove 3.1 t1", Steps(tenant));
+        Assert.Equal("app-31", tenant.Steps[2].AppId);
+        Assert.Null(tenant.Steps[1].AppId);
+        // Production keeps what it has, and the plan says so.
+        Assert.Contains("Editor 3.1 stays for Group: SG p1.", tenant.Notes.Select(n => n.Replace("SG-Win-Devices", "SG p1")));
+    }
+
+    [Fact]
+    public async Task Production_uses_the_app_that_test_has_already()
+    {
+        var fake = Intune(("app-32", "3.2", [Group("t1")]), ("app-31", "3.1", [Group("p1"), Group("p2")]));
+        var tenant = await Plan(fake, LibraryAudience.Production);
+        Assert.Equal("Add 3.2 p1, Add 3.2 p2, Remove 3.1 p1, Remove 3.1 p2", Steps(tenant));
+        Assert.All(tenant.Steps.Take(2), s => Assert.Equal("app-32", s.AppId));
+        // Nothing left to do afterwards.
+        tenant = await Plan(Intune(("app-32", "3.2", [Group("t1"), Group("p1"), Group("p2")]), ("app-31", "3.1", [])), LibraryAudience.Production);
+        Assert.Equal((PromotionState.UpToDate, "Keep 3.2 p1, Keep 3.2 p2"), (tenant.State, Steps(tenant)));
+    }
+
+    [Fact]
+    public async Task Other_settings_for_the_same_group_are_shown_as_a_change()
+    {
+        var now = Group("t1");
+        now.Intent = AssignmentIntent.Available;
+        var tenant = await Plan(Intune(("app-32", "3.2", [now])), LibraryAudience.Test);
+        var step = Assert.Single(tenant.Steps);
+        Assert.Equal(PromotionStepKind.Change, step.Kind);
+        Assert.Matches("Available.*→.*Required", step.Text);
+    }
+
+    [Fact]
+    public async Task Nobody_gets_two_versions_through_all_devices()
+    {
+        // Test gets 3.2, but Production has 3.1 for all devices.
+        Choose(LibraryAudience.Production, Everyone, Group("t1", exclude: true));
+        var tenant = await Plan(Intune(("app-31", "3.1", [Everyone])), LibraryAudience.Test);
+        Assert.Equal(PromotionState.Blocked, tenant.State);
+        Assert.Contains("would get two versions", Assert.Single(tenant.Blockers));
+        Assert.Equal(PromotionState.Ready, (await Plan(Intune(("app-31", "3.1", [Everyone, Group("t1", exclude: true)])), LibraryAudience.Test)).State);
+
+        // The other way round: all of Production gets 3.1 while Test has 3.2.
+        var fake = Intune(("app-32", "3.2", [Group("t1")]));
+        Assert.Equal("Publish 3.1, Add 3.1 AllDevices, Add 3.1 t1", Steps(await Plan(fake, LibraryAudience.Production, _v31)));
+        Choose(LibraryAudience.Production, Everyone);
+        Assert.Contains("would get two versions", Assert.Single((await Plan(fake, LibraryAudience.Production, _v31)).Blockers));
+    }
+
+    [Fact]
+    public async Task The_test_group_stays_included_when_production_gets_the_same_app()
+    {
+        Choose(LibraryAudience.Production, Everyone, Group("t1", exclude: true));
+        var tenant = await Plan(Intune(("app-32", "3.2", [Group("t1")])), LibraryAudience.Production);
+        Assert.Equal("Add 3.2 AllDevices", Steps(tenant));
+        Assert.Contains(tenant.Notes, n => n.Contains("stays included"));
+    }
+
+    [Fact]
+    public async Task Going_back_to_an_older_version_is_a_plan_with_a_warning()
+    {
+        var tenant = await Plan(Intune(("app-32", "3.2", [Group("t1")]), ("app-31", "3.1", [])), LibraryAudience.Test, _v31);
+        Assert.Equal("Add 3.1 t1, Remove 3.2 t1", Steps(tenant));
+        Assert.Contains(tenant.Notes, n => n.Contains("3.1 is older than 3.2"));
+    }
+
+    [Fact]
+    public async Task What_is_not_clear_blocks()
+    {
+        Assert.Contains("which one to use", Assert.Single((await Plan(Intune(("app-32", "3.2", []), ("app-31", "3.2", [])), LibraryAudience.Test)).Blockers));
+
+        var incomplete = new FakeIntune { Published = new() { ["app-31"] = "3.1" }, AssignmentPage = _ => new HttpResponseMessage(System.Net.HttpStatusCode.InternalServerError) };
+        Assert.Contains("could not be read completely", Assert.Single((await Plan(incomplete, LibraryAudience.Test)).Blockers));
+
+        var policy = IntuneDirectory.Body(Group("t1"));
+        policy["source"] = "policySets";
+        var fake = Intune(("app-31", "3.1", []));
+        fake.Assignments["app-31"] = new JsonArray(policy);
+        Assert.Contains("from a policy set", Assert.Single((await Plan(fake, LibraryAudience.Test)).Blockers));
+
+        Choose(LibraryAudience.Test, Group("gone-1"));
+        Assert.Contains("no longer in the tenant", Assert.Single((await Plan(Intune(), LibraryAudience.Test)).Blockers));
+
+        var reading = await Read(Intune(), "Group.Read.All");
+        var tenant = Assert.Single(LibraryPromotion.Plan(Open(), _v32, _zone, LibraryAudience.Production, OneApp, [reading]).Tenants);
+        Assert.Contains("Group.Read.All", Assert.Single(tenant.Blockers));
+        Assert.Equal(PromotionState.Blocked, Assert.Single(LibraryPromotion.Plan(Open(), _v32, _zone, LibraryAudience.Production, OneApp, []).Tenants).State);
+    }
+
+    [Fact]
+    public async Task Apps_that_others_need_come_along_without_an_assignment()
+    {
+        LibraryTargets.Set(_library, new(_package, _noord, LibraryAudience.Test, Sys, []));
+        (string, string, string[])[] apps = [(Sys, "Editor (System)", []), (User, "Editor (User)", [Sys])];
+        var tenant = await Plan(Intune(), LibraryAudience.Test, apps: apps);
+        Assert.Equal("Publish 3.2, Publish 3.2, Add 3.2 t1", Steps(tenant));
+        Assert.Contains(tenant.Notes, n => n.Contains("installs it for the app that depends on it"));
+        (string, string, string[])[] separate = [(Sys, "Editor (System)", []), (User, "Editor (User)", [])];
+        tenant = await Plan(Intune(), LibraryAudience.Test, apps: separate);
+        Assert.Equal("Publish 3.2, Add 3.2 t1", Steps(tenant));
+        Assert.Contains(tenant.Notes, n => n.Contains("left out"));
+    }
+
+    [Fact]
+    public async Task Relationships_of_an_app_that_is_used_again_are_mentioned()
+    {
+        var fake = Intune(("app-32", "3.2", []));
+        fake.Relationships["app-32"] = new JsonArray(new JsonObject { ["@odata.type"] = "#microsoft.graph.mobileAppSupersedence", ["targetId"] = "x", ["targetDisplayName"] = "Old Editor", ["targetDisplayVersion"] = "2.0", ["targetType"] = "child" });
+        Assert.Contains("Editor 3.2 also replaces Old Editor 2.0 in Intune.", (await Plan(fake, LibraryAudience.Test)).Notes);
+    }
+
+    [Fact]
+    public async Task Only_the_tenants_of_the_zone_and_never_the_shared_package_over_a_variant()
+    {
+        Guid zuid = Guid.NewGuid(), elsewhere = Guid.NewGuid();
+        LibraryZones.SetTenant(_library, new(zuid, "Zuid", "Contoso Zuid", _zone));
+        LibraryZones.SetTenant(_library, new(elsewhere, "Elsewhere"));
+        var variant = LibraryPackages.Add(_library, Package("3.2-r1", "app-z"), "Contoso Zuid");
+        var reading = await Read(Intune());
+        var plan = LibraryPromotion.Plan(Open(), _v32, _zone, LibraryAudience.Test, OneApp, [reading]);
+        Assert.Equal([("Noord", PromotionState.Ready), ("Zuid", PromotionState.NotApplicable)], plan.Tenants.Select(t => (t.Tenant.Name, t.State)));
+        Assert.Contains("own variant", plan.Tenants[1].Notes[0]);
+        plan = LibraryPromotion.Plan(Open(), variant.VersionId, _zone, LibraryAudience.Test, OneApp, [reading]);
+        Assert.Equal((PromotionState.NotApplicable, PromotionState.Blocked), (plan.Tenants[0].State, plan.Tenants[1].State));
+        Assert.Throws<LibraryStorageException>(() => LibraryPromotion.Plan(Open(), Guid.NewGuid(), _zone, LibraryAudience.Test, OneApp, []));
+    }
+}

@@ -53,6 +53,7 @@ internal enum AppCommandId
     Tenants,
     Prerequisites,
     LibrarySettings,
+    TenantZones,
     Templates,
     AiSkills,
     Appearance,

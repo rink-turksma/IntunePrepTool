@@ -79,6 +79,7 @@ internal static class CommandDefinitions
             PlannedDescription = "Check and install the required tools: Winget, Chocolatey, Orca, the Win32 Content Prep Tool, required PowerShell modules and the libwebp image converter." });
 
         r.Add(new(AppCommandId.LibrarySettings, "Library"));
+        r.Add(new(AppCommandId.TenantZones, "Tenant &zones"));
         r.Add(new(AppCommandId.Templates, "&Templates"));
         r.Add(new(AppCommandId.AiSkills, "AI: skills & MCP"));
         r.Add(new(AppCommandId.Appearance, "&Appearance"));

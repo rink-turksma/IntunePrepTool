@@ -23,7 +23,7 @@ internal sealed class AssignmentsForm : DialogForm
     public IReadOnlyList<AppAssignment> Result => _items;
 
     public AssignmentsForm(string appName, string tenantName, IReadOnlyList<AppAssignment> current, IntuneDirectory directory,
-        IReadOnlyList<AssignmentFilter> filters, string? filterProblem, bool inIntune = false)
+        IReadOnlyList<AssignmentFilter> filters, string? filterProblem, bool inIntune = false, string? intro = null)
     {
         _directory = directory;
         _filters = filters;
@@ -47,12 +47,12 @@ internal sealed class AssignmentsForm : DialogForm
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         Controls.Add(layout);
 
-        var intro = Ui.Stack();
-        intro.Controls.Add(Ui.Text($"Assignments of {appName}", Theme.Title));
-        intro.Controls.Add(Ui.Secondary((inIntune ? $"The current assignments in {tenantName}. Nothing changes until you save. "
+        var heading = Ui.Stack();
+        heading.Controls.Add(Ui.Text(intro is null ? $"Assignments of {appName}" : appName, Theme.Title, Theme.Text, S(800)).With(l => l.UseMnemonic = false));
+        heading.Controls.Add(Ui.Secondary((intro is not null ? intro + " " : inIntune ? $"The current assignments in {tenantName}. Nothing changes until you save. "
                                             : $"Set in {tenantName} after each upload, and saved in the package for the next upload to this tenant. ") +
                                         "Device groups and all devices can use a device filter.", S(800)).With(l => l.Margin = new Padding(0, S(4), 0, S(10))));
-        layout.Controls.Add(intro, 0, 0);
+        layout.Controls.Add(heading, 0, 0);
 
         var add = new ModernButton("Add assignment…", ButtonVariant.Primary, Icons.Add);
         var bar = Ui.Row(S(8));

@@ -1,0 +1,132 @@
+extern alias desktop;
+
+using System.Diagnostics;
+using System.Text.Json.Nodes;
+using IntunePrepTool.Core.Library;
+using IntunePrepTool.Core.Packaging;
+using IntunePrepTool.Core.Packaging.Components;
+using IntunePrepTool.Core.Persistence;
+using IntunePrepTool.Core.Tests;
+using IntunePrepTool.Core.Upload;
+using desktop::IntunePrepTool.App.Views;
+
+internal static partial class Program
+{
+    /// <summary>A proposal for a zone with a real temporary library and a simulated Intune.</summary>
+    private static void CheckPromote()
+    {
+        var temp = Directory.CreateTempSubdirectory("ipt-promote-");
+        WindowsFormsSynchronizationContext.AutoInstall = false;
+        SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());
+        try
+        {
+            var root = temp.CreateSubdirectory("Library").FullName;
+            var location = new LibraryLocation(root, LibraryStore.CreateLocal(root).LibraryId, LibraryMode.Local);
+            var target = new AppTarget(InstallContext.System, PackageArchitecture.X64);
+            var file = Path.Combine(temp.FullName, "Editor.iptpkg");
+            LibraryVersion Add(string version, string id, string? organization, Guid? package)
+            {
+                var project = new PackageProject { Name = "Editor & tools", Version = version };
+                project.Apps.Add(new PackageApp { Key = target.Key });
+                ((PowerShellScriptComponent)project.AddComponent(ComponentKind.PowerShellScript, target)).SetCode(false, "Write-Output 'demo'");
+                foreach (var tenant in new[] { "Noord", "Oost" }) project.FindApp(target)!.IntuneAppIds[tenant] = id;
+                PackageProjectSerializer.Save(project, file);
+                return LibraryPackages.Add(location, file, organization, target: package is null ? null : new(VersionOf: package));
+            }
+            var old = Add("3.1", "app-31", null, null);
+            var package = old.PackageId;
+            var newest = Add("3.2", "app-32", null, package);
+            Add("3.2-r1", "app-z", "Zuid", null);
+            Guid noord = Guid.NewGuid(), oost = Guid.NewGuid(), zuid = Guid.NewGuid(), west = Guid.NewGuid();
+            var zone = LibraryZones.Add(location, "Update zone A").Zones[0].ZoneId;
+            LibraryZones.Add(location, "Empty zone");
+            foreach (var (id, name) in new[] { (noord, "Noord"), (oost, "Oost"), (zuid, "Zuid"), (west, "West") }) LibraryZones.SetTenant(location, new(id, name, name, zone));
+            AppAssignment Group(string id) => new() { GroupId = id, GroupName = "SG " + id };
+            foreach (var id in new[] { noord, oost, west })
+            {
+                LibraryTargets.Set(location, new(package, id, LibraryAudience.Test, null, [Group("t1")]));
+                LibraryTargets.Set(location, new(package, id, LibraryAudience.Production, null, [Group("p1"), Group("p2")]));
+            }
+            // Noord has the old version everywhere. Oost has the new one for Test already.
+            var fakes = new Dictionary<Guid, FakeIntune>
+            {
+                [noord] = new() { Published = new() { ["app-31"] = "3.1" } },
+                [oost] = new() { Published = new() { ["app-31"] = "3.1", ["app-32"] = "3.2" } }
+            };
+            fakes[noord].Assignments["app-31"] = new JsonArray(IntuneDirectory.Body(Group("t1")), IntuneDirectory.Body(Group("p1")));
+            fakes[oost].Assignments["app-32"] = new JsonArray(IntuneDirectory.Body(Group("t1")));
+            async Task<TenantDirectory?> Connect(LibraryTenant tenant, CancellationToken ct)
+            {
+                await Task.Yield();
+                return fakes.TryGetValue(tenant.TenantId, out var fake) ? new(new IntuneDirectory(new HttpClient(fake), "token"), [], null, tenant.Name) : null;
+            }
+            var library = LibraryStore.Open(root);
+            using var form = new PromoteForm(library, library.Summaries[package], newest.VersionId, Connect) { ShowInTaskbar = false, StartPosition = FormStartPosition.Manual, Location = new Point(20, 20) };
+            form.Show();
+            Application.DoEvents();
+            void Check(bool success, string error)
+            {
+                if (!success) throw new InvalidOperationException(error + " " + string.Join(" | ", Descendants(form).Where(c => c.Visible && c.Text.Length > 0).Select(c => c.Text)) +
+                    " || " + string.Join(" / ", form.Tenants.Rows.Cast<DataGridViewRow>().Select(r => string.Join(", ", r.Cells.Cast<DataGridViewCell>().Select(c => c.Value)))));
+            }
+            void DoReview()
+            {
+                form.Review.PerformClick();
+                var timer = Stopwatch.StartNew();
+                Application.DoEvents();
+                while (form.Busy && timer.Elapsed < TimeSpan.FromSeconds(20)) { Application.DoEvents(); Thread.Sleep(10); }
+                Application.DoEvents();
+                Check(!form.Busy, "The review did not finish.");
+            }
+            string Cell(int row, int column) => form.Tenants.Rows[row].Cells[column].Value!.ToString()!;
+            void Pick(int row)
+            {
+                form.Tenants.CurrentCell = form.Tenants.Rows[row].Cells[0];
+                Application.DoEvents();
+            }
+            void Render(string key)
+            {
+                Application.DoEvents();
+                Check(form.Tenants.DisplayedRowCount(false) >= 2, "The table is too low.");
+                foreach (var control in new Control[] { form.Version, form.Zone, form.Test, form.Production, form.Review, form.Tenants, form.Details })
+                    Check(control.Height > 10 && form.ClientRectangle.Contains(form.RectangleToClient(control.RectangleToScreen(control.ClientRectangle))), "Clipped: " + control.AccessibleName + control.Text);
+                if (Environment.GetEnvironmentVariable("IPT_RENDER_DIR") is not { Length: > 0 } output) return;
+                Directory.CreateDirectory(output);
+                using var image = new Bitmap(form.Width, form.Height);
+                form.DrawToBitmap(image, new Rectangle(Point.Empty, form.Size));
+                image.Save(Path.Combine(output, $"promote-{key}.png"));
+            }
+
+            Check(form.Version.Text == "3.2" && form.Zone.SelectedIndex < 0 && !form.Test.Checked && !form.Production.Checked && !form.Review.Enabled, "Something was chosen for the user.");
+            form.Zone.SelectedIndex = 0;
+            Check(!form.Review.Enabled, "Review without Test or Production.");
+            form.Test.Checked = true;
+            DoReview();
+            Check(form.Tenants.Rows.Count == 4 && Cell(0, 2) == "Ready" && Cell(0, 3) == "1 new app, 1 assignment added, 1 removed from another version", "Noord.");
+            Check(form.Details.Text.Contains("New app in Intune: Editor & tools 3.2") && form.Details.Text.Contains("Remove from Editor & tools 3.1") && form.Details.Text.Contains("(t1)"), "The steps of Noord.");
+            Check(Cell(1, 2) == "Up to date" && Cell(2, 2) == "Blocked" && Cell(2, 3).Contains("not on this PC") && Cell(3, 2) == "Not for this one", "The other tenants.");
+            Render("window");
+            Pick(3);
+            Check(form.Details.Text.Contains("own variant"), "Why Zuid is left out.");
+
+            form.Production.Checked = true;
+            Check(form.Plan is null && form.Tenants.Rows.Count == 0 && form.Details.Text.Length == 0, "The review stays after another choice.");
+            DoReview();
+            Check(Cell(1, 3) == "2 assignments added" && Cell(0, 3).StartsWith("1 new app, 2 assignments added"), "Production uses the app that Test has.");
+            form.Size = form.MinimumSize;
+            Render("small");
+            form.Zone.SelectedIndex = 1;
+            DoReview();
+            Check(form.Tenants.Rows.Count == 0 && Descendants(form).Any(c => c.Visible && c.Text.Contains("has no tenants")), "An empty zone.");
+            Check(fakes.Values.SelectMany(f => f.Requests).All(r => r.Method == HttpMethod.Get), "Something was written to Intune.");
+            Check(LibraryStore.Open(root).Revision == library.Revision, "Something was saved in the library.");
+            Console.WriteLine("Promote passed: no choice beforehand, new app, app of Test used again, up to date, blocked, own variant, empty zone and two sizes. Nothing was written.");
+        }
+        finally
+        {
+            SynchronizationContext.SetSynchronizationContext(null);
+            WindowsFormsSynchronizationContext.AutoInstall = true;
+            temp.Delete(true);
+        }
+    }
+}

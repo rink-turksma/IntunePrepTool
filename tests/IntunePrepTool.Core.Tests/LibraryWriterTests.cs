@@ -167,6 +167,97 @@ public sealed class LibraryWriterTests : IDisposable
         Assert.Equal((1L, WriterState.Active), (winner.Generation, winner.Beat()));
     }
 
+    [Fact]
+    public void A_takeover_needs_a_reason_and_the_session_that_was_shown()
+    {
+        using var first = LibraryWriter.Acquire(_library, _pc1);
+        var seen = LibraryWriter.Current(_library)!;
+        Assert.Throws<ArgumentException>(() => LibraryWriter.TakeOver(_library, seen, "  no ", _pc2));
+        Assert.Equal(LibraryError.Busy, Error(() => LibraryWriter.TakeOver(_library, null, "PC is broken", _pc2)));
+        Assert.Equal(LibraryError.Busy, Error(() => LibraryWriter.TakeOver(_library, seen with { Generation = 9 }, "PC is broken", _pc2)));
+        Assert.Equal(WriterState.Active, first.Beat());
+        Assert.Empty(LibraryWriter.Takeovers(_library));
+
+        using var second = LibraryWriter.TakeOver(_library, seen, " PC is broken ", _pc2);
+        Assert.Equal((2L, "PC is broken"), (second.Generation, LibraryWriter.Current(_library)!.TakeoverReason));
+        var record = Assert.Single(LibraryWriter.Takeovers(_library));
+        Assert.Equal((1L, 2L, "PC is broken", seen.SinceUtc), (record.PreviousGeneration, record.Generation, record.Reason, record.PreviousSinceUtc));
+
+        // The old PC comes back: it cannot save, not end the new session, and not take its own session back.
+        Assert.Equal(LibraryError.NotWriter, Error(() => LibraryPackages.Add(_library, Package("Old"), null, writer: first)));
+        Assert.Equal(WriterState.Lost, first.State);
+        first.Release();
+        Assert.Equal(LibraryError.Busy, Error(() => LibraryWriter.Acquire(_library, _pc1)));
+        LibraryPackages.Add(_library, Package("New"), null, writer: second);
+        Assert.Equal(1, Revision);
+        // The same screen twice: the second takeover is refused, since the session is another one now.
+        Assert.Equal(LibraryError.Busy, Error(() => LibraryWriter.TakeOver(_library, seen, "PC is broken", _pc1)));
+        Assert.Single(LibraryWriter.Takeovers(_library));
+    }
+
+    [Fact]
+    public void A_takeover_without_write_access_to_the_record_changes_nothing()
+    {
+        using var first = LibraryWriter.Acquire(_library, _pc1);
+        // Stands for a folder where the administrator gives this user no write access.
+        File.WriteAllText(Path.Combine(_library.Folder, LibraryWriter.TakeoversFolder), "");
+        Assert.Throws<LibraryStorageException>(() => LibraryWriter.TakeOver(_library, LibraryWriter.Current(_library), "PC is broken", _pc2));
+        Assert.Equal(WriterState.Active, first.Beat());
+        LibraryPackages.Add(_library, Package("App"), null, writer: first);
+    }
+
+    [Fact]
+    public void An_unreadable_holder_can_only_be_replaced_by_a_takeover()
+    {
+        using (var first = LibraryWriter.Acquire(_library, _pc1))
+        using (LibraryWriter.TakeOver(_library, LibraryWriter.Current(_library), "PC is broken", _pc2)) { }
+        File.WriteAllText(State, "{ damaged");
+        Assert.Equal(LibraryError.InvalidData, Error(() => LibraryWriter.Acquire(_library, _pc1)));
+        using var writer = LibraryWriter.TakeOver(_library, null, "File is damaged", _pc1);
+        Assert.Equal(3, writer.Generation);
+        LibraryPackages.Add(_library, Package("App"), null, writer: writer);
+    }
+
+    [Fact]
+    public void Others_see_what_the_session_is_doing()
+    {
+        using var writer = LibraryWriter.Acquire(_library, _pc1);
+        string? during = null;
+        LibraryPackages.Add(_library, Package("Editor"), null, default, new Replace(() => during = LibraryWriter.Current(_library)!.Describe()), writer: writer);
+        Assert.Contains("Busy with: adding Editor 1.0.", during);
+        Assert.Null(LibraryWriter.Current(_library)!.Activity);
+    }
+
+    [Fact]
+    public void Leftovers_of_interrupted_saves_disappear_but_never_work_in_progress()
+    {
+        var kept = LibraryPackages.Add(_library, Package("Kept"), null);
+        var versions = Path.Combine(_library.Folder, "versions");
+        string Folder(string name, bool old = false)
+        {
+            var path = Directory.CreateDirectory(Path.Combine(versions, name)).FullName;
+            File.WriteAllText(Path.Combine(path, "setup.msi"), "x");
+            if (old) Directory.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddDays(-2));
+            return path;
+        }
+        var unknown = Folder(Guid.NewGuid().ToString("N"));
+        var crashed = Folder(".add-crashed");
+        File.WriteAllText(crashed + ".lock", ""); // nobody has it open
+        var forgotten = Folder(".add-forgotten", old: true);
+        var fresh = Folder(".add-fresh");
+        var mine = Folder("notes of the administrator");
+        var (busy, handle) = LibraryStore.Prepare(_library.Folder);
+        using (handle)
+        {
+            Assert.Equal(3, LibraryStore.Clean(_library.Folder, _library.LibraryId, _library.Mode));
+            Assert.All([unknown, crashed, forgotten], p => Assert.False(Directory.Exists(p)));
+            Assert.All([fresh, mine, busy, LibraryStore.VersionFolder(_library.Folder, kept.VersionId)], p => Assert.True(Directory.Exists(p)));
+        }
+        Assert.Equal(1, LibraryStore.Clean(_library.Folder, _library.LibraryId, _library.Mode) + (Directory.Exists(busy) ? 1 : 0));
+        LibraryPackages.Read(LibraryStore.Open(_library.Folder), kept.VersionId, verify: true);
+        Assert.Empty(Directory.GetFiles(versions));
+    }
+
     /// <summary>
     /// The same rules over real SMB, through the administrative share of this PC. Only where that is available, such as the build
     /// server, or with IPT_TEST_SHARE = an empty folder on a test share.
@@ -177,7 +268,12 @@ public sealed class LibraryWriterTests : IDisposable
         if (!OperatingSystem.IsWindows()) return;
         var parent = Environment.GetEnvironmentVariable("IPT_TEST_SHARE");
         if (string.IsNullOrEmpty(parent)) parent = @"\\localhost\" + _temp.FullName.Replace(":", "$");
-        if (!Directory.Exists(parent)) return;
+        if (!Directory.Exists(parent))
+        {
+            // The build server has it. Skipping without a word would look like a passed check.
+            Assert.False(Environment.GetEnvironmentVariable("IPT_REQUIRE_SHARE") == "1", "No network share available: " + parent);
+            return;
+        }
         var folder = Directory.CreateDirectory(Path.Combine(parent, "SMB " + Guid.NewGuid().ToString("N"))).FullName;
         try
         {
@@ -191,7 +287,10 @@ public sealed class LibraryWriterTests : IDisposable
                     () => { for (var i = 0; i < 40; i++) LibraryStore.Open(folder, share.LibraryId, LibraryMode.NetworkShare); },
                     () => LibraryPackages.Add(share, Package("App"), null, writer: writer));
             }
-            using var second = LibraryWriter.Acquire(share, _pc2);
+            var left = LibraryWriter.Acquire(share, _pc1);
+            using var second = LibraryWriter.TakeOver(share, LibraryWriter.Current(share), "Checked over SMB", _pc2);
+            Assert.Equal(WriterState.Lost, left.Beat());
+            left.Release();
             var added = LibraryPackages.Add(share, Package("Other"), "Contoso", writer: second);
             var library = LibraryStore.Open(folder, share.LibraryId, LibraryMode.NetworkShare);
             Assert.Equal(2, library.Revision);

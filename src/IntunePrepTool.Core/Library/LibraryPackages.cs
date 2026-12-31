@@ -93,9 +93,8 @@ public static class LibraryPackages
             throw new LibraryStorageException(LibraryError.InvalidData, "The chosen package is no longer in the library. Refresh and try again.");
         LibraryStore.Check(snapshot, entry, target?.VariantOf);
 
-        var parent = Directory.CreateDirectory(Path.Combine(snapshot.Folder, LibraryStore.VersionsFolder)).FullName;
-        SourceCopy.RemoveLeftovers(parent, token);
-        var staging = Directory.CreateDirectory(Path.Combine(parent, $".add-{Guid.NewGuid():N}")).FullName;
+        writer?.Doing($"adding {project.FullName}");
+        var (staging, busy) = LibraryStore.Prepare(snapshot.Folder);
         try
         {
             CopySources(project, staging, token, progress);
@@ -111,7 +110,13 @@ public static class LibraryPackages
             LibraryStore.Publish(snapshot.Folder, library.LibraryId, staging, entry, version, target?.VariantOf, library.Mode, writer);
             return version;
         }
-        finally { SourceCopy.RemoveStaging(staging, progress); }
+        finally
+        {
+            SourceCopy.RemoveStaging(staging, progress);
+            busy.Dispose();
+            writer?.Doing(null);
+            LibraryStore.Clean(snapshot.Folder, library.LibraryId, library.Mode);
+        }
     }
 
     /// <summary>Reads a version with full paths to its files in the library. For reading only: change a copy, never these files.</summary>
@@ -140,6 +145,15 @@ public static class LibraryPackages
         return project;
 
         static LibraryStorageException Changed(string file) => new(LibraryError.InvalidData, $"A file of this version is missing or was changed: {file}");
+    });
+
+    /// <summary>The Win32 apps of a version and the Intune app IDs that its package has for tenants with one of these names.</summary>
+    public static IReadOnlyList<(string AppKey, string Name, string[] IntuneIds, string[] DependsOn)> Apps(LibrarySnapshot library, Guid versionId, IReadOnlyCollection<string> tenantNames) => LibraryStore.Access(() =>
+    {
+        // Only the package file, so this stays quick for a package with many versions.
+        var project = Parse(File.ReadAllBytes(Path.Combine(LibraryStore.VersionFolder(library.Folder, versionId), PackageFile)));
+        return project.Targets.Select(t => (t.Key, project.AppName(t), project.FindApp(t)!.IntuneAppIds.Where(i => tenantNames.Contains(i.Key, StringComparer.OrdinalIgnoreCase))
+            .Select(i => i.Value).Where(id => !string.IsNullOrWhiteSpace(id)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray(), project.FindApp(t)!.DependsOn.ToArray())).ToArray();
     });
 
     private static PackageProject Parse(byte[] content)

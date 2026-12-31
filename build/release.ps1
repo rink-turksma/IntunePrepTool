@@ -107,6 +107,8 @@ Step 'Build without warnings'
 Invoke-Checked 'Build' { dotnet build IntunePrepTool.slnx --no-restore -m:1 -warnaserror @common }
 
 Step 'Tests'
+# The test of a shared library over SMB may not be skipped here.
+if ($env:GITHUB_ACTIONS) { $env:IPT_REQUIRE_SHARE = '1' }
 Invoke-Checked 'Tests' { dotnet test tests\IntunePrepTool.Core.Tests --no-build @common }
 Invoke-Checked 'MCP tests' { dotnet test tests\IntunePrepTool.Mcp.Tests --no-build @common }
 
@@ -122,6 +124,10 @@ else {
         Invoke-Checked 'AI: skills & MCP page' { dotnet run --project tests\IntunePrepTool.EditorSmoke --no-build @common -- --ai-skills $desktop }
         Invoke-Checked 'Library settings' { dotnet run --project tests\IntunePrepTool.EditorSmoke --no-build @common -- --library-settings }
         Invoke-Checked 'Add to library' { dotnet run --project tests\IntunePrepTool.EditorSmoke --no-build @common -- --library-add }
+        Invoke-Checked 'Tenant zones' { dotnet run --project tests\IntunePrepTool.EditorSmoke --no-build @common -- --tenant-zones }
+        Invoke-Checked 'Targets and groups' { dotnet run --project tests\IntunePrepTool.EditorSmoke --no-build @common -- --package-targets }
+        Invoke-Checked 'Versions in tenants' { dotnet run --project tests\IntunePrepTool.EditorSmoke --no-build @common -- --package-status }
+        Invoke-Checked 'Promote' { dotnet run --project tests\IntunePrepTool.EditorSmoke --no-build @common -- --promote }
         Invoke-Checked 'Package Library' { dotnet run --project tests\IntunePrepTool.EditorSmoke --no-build @common -- --library-browser }
     }
     finally { $env:IPT_RENDER_DIR = $null }

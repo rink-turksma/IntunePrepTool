@@ -9,6 +9,8 @@ using IntunePrepTool.Core.Library;
 using IntunePrepTool.Core.Packaging;
 using IntunePrepTool.Core.Packaging.Components;
 using IntunePrepTool.Core.Persistence;
+using IntunePrepTool.Core.Upload;
+using IntunePrepTool.Core.Tenants;
 
 namespace IntunePrepTool.App.Shell;
 
@@ -753,6 +755,60 @@ internal sealed class PackageController(IShell shell)
             MessageBox.Show(shell.Window, ex.Message, caption, MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
         return false;
+    }
+
+    /// <summary>Groups for Test and Production of a package in the library. Returns true when something was saved.</summary>
+    public bool ChooseGroups(LibrarySnapshot library, LibraryEntry entry) => WithApps(library, entry, "Targets & groups", (location, apps) =>
+    {
+        using var form = new PackageTargetsForm(location, library, entry, apps, shell.Services.Library, ConnectAsync);
+        form.ShowDialog(shell.Window);
+        return form.Changed;
+    });
+
+    /// <summary>Which version is assigned in each tenant. Returns true when a reading was saved.</summary>
+    public bool ShowVersions(LibrarySnapshot library, LibraryEntry entry) => WithApps(library, entry, "Versions in tenants", (location, apps) =>
+    {
+        using var form = new PackageStatusForm(location, library, entry, apps, shell.Services.Library, ConnectAsync);
+        form.ShowDialog(shell.Window);
+        return form.Changed;
+    });
+
+    /// <summary>A proposal for giving a version to Test or Production in a zone. Changes nothing.</summary>
+    public void Promote(LibrarySnapshot library, LibraryEntry entry, Guid versionId)
+    {
+        using var form = new PromoteForm(library, entry, versionId, ConnectAsync);
+        form.ShowDialog(shell.Window);
+    }
+
+    private bool WithApps(LibrarySnapshot library, LibraryEntry entry, string caption, Func<LibraryLocation, (string Key, string Name)[], bool> show)
+    {
+        if (shell.Services.Settings.Library is not { } location || location.LibraryId != library.LibraryId) return false;
+        try
+        {
+            var newest = LibraryVersion.NewestFirst(library.Versions.Where(v => v.PackageId == entry.PackageId)).FirstOrDefault();
+            if (newest is null) return false;
+            var apps = WaitForm.Run(shell.Window, "Reading the apps of the package", _ =>
+            {
+                return LibraryPackages.Apps(library, newest.VersionId, []).Select(a => (a.AppKey, a.Name)).ToArray();
+            });
+            return show(location, apps);
+        }
+        catch (OperationCanceledException) { shell.SetStatus("Cancelled."); }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException)
+        {
+            MessageBox.Show(shell.Window, ex.Message, caption, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+        return false;
+    }
+
+    /// <summary>Signs in with the certificate of the tenant on this PC. Null = this PC does not have the tenant.</summary>
+    private async Task<TenantDirectory?> ConnectAsync(LibraryTenant tenant, CancellationToken ct)
+    {
+        if (shell.Services.Tenants.GetAll().FirstOrDefault(t => Guid.TryParse(t.TenantId, out var id) && id == tenant.TenantId) is not { } local) return null;
+        var http = shell.Services.Http;
+        var directory = new IntuneDirectory(http, await Task.Run(() => new TenantConnection(http).AcquireTokenAsync(local, ct), ct));
+        try { return new(directory, await directory.ListWindowsFiltersAsync(ct), null, local.Name, TenantProvisioner.MissingPermissions(local)); }
+        catch (GraphException ex) { return new(directory, [], "Device filters could not be read: " + ex.Message, local.Name, TenantProvisioner.MissingPermissions(local)); }
     }
 
     private void OpenCreated(PackageProject project, string status)
