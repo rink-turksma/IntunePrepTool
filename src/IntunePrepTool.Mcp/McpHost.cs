@@ -50,6 +50,10 @@ internal static class McpHost
         Define("ipt_change_assignments", "Ask the user to approve other assignments for an app that this package uploaded to the tenant. A window of IntunePrepTool shows the differences with Intune; the user saves there. " +
             "set adds a target or changes its intent and filter, remove takes a target away; what you do not mention stays. Give exact group and filter names. An empty filter removes it. Returns a job number.", true, 1,
             Path, Tenant, App, ("set", "targets"), ("remove", "removals")).With(t => (t.Annotations!.OpenWorldHint, t.Annotations.DestructiveHint) = (true, true)),
+        Define("ipt_library_list", "Search the shared Package Library: name, version, publisher, organization. 20 per page. Without query: everything this client may see.", false, 0, ("query", "label"), ("page", "number")),
+        Define("ipt_library_status", "Versions of a library package, and per tenant which version is assigned to Test and Production, as last read by a user. Does not contact Intune.", false, 1, ("name", "label"), ("organization", "label")),
+        Define("ipt_library_add", "Add a saved package to the Package Library with its source files, as a new package or a new version. Give organization for a package of one organization, or shared true for everyone; ask the user if unclear. Versions in the library never change. Returns the result or a job number.", true, 1,
+            Path, ("organization", "label"), ("shared", "flag")),
         Define("ipt_status", "Wait up to 20 seconds for a job and get its stage or result. cancel stops it.", true, 1, ("job", "number"), ("cancel", "flag"))
     ];
 
@@ -99,26 +103,22 @@ internal static class McpHost
     public static async Task RunAsync(string[] args)
     {
         // The MCP transport owns stdout. Do not initialize the desktop app or its startup services.
-        var (inspector, access) = args switch
-        {
-            ["--package-root", var root] => (PackageInspector.Create(root), AiAccess.Read),
-            ["--package-root", var root, McpTools.AllowChanges or McpTools.AllowUpload] => (PackageInspector.Create(root), McpTools.Access(args)),
-            _ => (null, AiAccess.Read)
-        };
+        var (inspector, access, library) = args is ["--package-root", var root, .. var options] && McpTools.TryParse(options, out var given, out var allowed)
+            ? (PackageInspector.Create(root), given, allowed) : (null, AiAccess.Read, null);
         await using var jobs = new JobList(Wait);
-        await using var server = Create(new ServerOptions(inspector, access, ActionServices.ForThisPc()), jobs, options => new StdioServerTransport(options));
+        await using var server = Create(new ServerOptions(inspector, access, ActionServices.ForThisPc(), library), jobs, options => new StdioServerTransport(options));
         await server.RunAsync();
     }
 
-    internal sealed record ServerOptions(PackageInspector? Packages, AiAccess Access, ActionServices Services)
+    internal sealed record ServerOptions(PackageInspector? Packages, AiAccess Access, ActionServices Services, AiLibrary? Library = null)
     {
         /// <summary>One set for all calls: it remembers what a Sandbox found.</summary>
-        public PackageActions? Actions { get; } = Packages is { } packages ? new PackageActions(packages, Services) : null;
+        public PackageActions? Actions { get; } = Packages is { } packages ? new PackageActions(packages, Services, Library) : null;
     }
 
     internal static McpServer Create(ServerOptions settings, JobList jobs, Func<McpServerOptions, ITransport> transport)
     {
-        var names = settings.Packages is null ? ["ipt_info"] : McpTools.For(settings.Access);
+        var names = settings.Packages is null ? ["ipt_info"] : McpTools.For(settings.Access, settings.Library);
         var tools = AllTools.Where(t => names.Contains(t.Name)).ToArray();
         var actions = settings.Actions;
         var options = new McpServerOptions
@@ -130,17 +130,17 @@ internal static class McpHost
                 AiAccess.Read => "Use these tools to summarize a package and find missing settings.",
                 AiAccess.Build => "Order: ipt_create (MSI, EXE, MSIX, PowerShell) or ipt_update, ipt_exe_uninstall for an EXE, ipt_build, ipt_test, ipt_status until the job is done. A changed package needs a new build and test. Uploading to Intune is not possible here.",
                 _ => "Order: ipt_create (MSI, EXE, MSIX, PowerShell) or ipt_update, ipt_exe_uninstall for an EXE, ipt_build, ipt_test, ipt_plan_upload, ipt_publish; ipt_status until a job is done. A changed package needs a new build and test. The user approves an upload in IntunePrepTool."
-            },
+            } + (settings.Library is null ? "" : " Package Library: the ipt_library tools."),
             Handlers = new McpServerHandlers
             {
                 ListToolsHandler = (_, _) => ValueTask.FromResult(new ListToolsResult { Tools = tools }),
-                CallToolHandler = async (request, ct) => await CallAsync(request.Params, tools, settings.Packages, actions, jobs, ct).ConfigureAwait(false)
+                CallToolHandler = async (request, ct) => await CallAsync(request.Params, tools, settings.Packages, actions, settings.Library, jobs, ct).ConfigureAwait(false)
             }
         };
         return McpServer.Create(transport(options), options);
     }
 
-    private static async Task<CallToolResult> CallAsync(CallToolRequestParams? call, Tool[] tools, PackageInspector? packages, PackageActions? actions, JobList jobs, CancellationToken ct)
+    private static async Task<CallToolResult> CallAsync(CallToolRequestParams? call, Tool[] tools, PackageInspector? packages, PackageActions? actions, AiLibrary? library, JobList jobs, CancellationToken ct)
     {
         if (tools.FirstOrDefault(t => t.Name == call?.Name) is not { } tool)
             throw new McpProtocolException("Unknown tool. Use tools/list.", McpErrorCode.InvalidParams);
@@ -156,14 +156,15 @@ internal static class McpHost
         })];
         var (data, failed) = tool.Name switch
         {
-            "ipt_info" => (JsonSerializer.SerializeToElement(new { schema = 1, version = Version, mode = "simple", tools = tools.Select(t => t.Name),
-                packages = packages is null ? [] : PackageFolder.Packages(packages.Root, 20) }), false),
+            "ipt_info" => (Info(tools, packages, library), false),
             "ipt_inspect" => (packages!.Inspect(Text("path")!, out var unreadable), unreadable),
             "ipt_validate" => PackageActions.Run(() => actions!.Validate(Text("path")!)),
             "ipt_create" => PackageActions.Run(() => actions!.Create(Given(), Text("customer"), Text("app"), Text("name"), Text("version"), Text("publisher"))),
             "ipt_update" => PackageActions.Run(() => actions!.Update(Text("path")!, Text("version"), Given(), Text("action"))),
             "ipt_capture" when Text("step") is { } step => await StepAsync(jobs, () => actions!.CaptureStepOf(Text("path")!, step), ct).ConfigureAwait(false),
             "ipt_document" => PackageActions.Run(() => actions!.Document(Text("path")!, Flag("standard"))),
+            "ipt_library_list" => PackageActions.Run(() => actions!.LibraryList(Text("query"), input.TryGetValue("page", out var page) ? page.GetInt32() : 1)),
+            "ipt_library_status" => PackageActions.Run(() => actions!.LibraryStatusOf(Text("name")!, Text("organization"))),
             "ipt_status" => await jobs.StatusAsync(input["job"].GetInt32(), Flag("cancel"), ct).ConfigureAwait(false),
             "ipt_plan_upload" => PackageActions.Run(() => actions!.PlanUpload(Text("path")!, Text("tenant"), Text("app"), Flag("update"))),
             _ => await StartAsync(tool.Name, jobs, () => tool.Name switch
@@ -172,6 +173,7 @@ internal static class McpHost
                 "ipt_capture" => actions!.Capture(Text("path")!, Text("app"), Flag("separate")),
                 "ipt_test" => actions!.Test(Text("path")!, Text("app")),
                 "ipt_change_assignments" => actions!.ChangeAssignments(Text("path")!, Text("tenant"), Text("app"), Targeted("set"), Targeted("remove")),
+                "ipt_library_add" => actions!.LibraryAdd(Text("path")!, Text("organization"), Flag("shared")),
                 "ipt_exe_uninstall" => actions!.ExeUninstall(Text("path")!, Text("app"), Text("uninstall")),
                 _ => actions!.Publish(Text("path")!, Text("tenant"), Text("app"), Flag("update"))
             }, ct).ConfigureAwait(false)
@@ -182,6 +184,14 @@ internal static class McpHost
             StructuredContent = data,
             Content = [new TextContentBlock { Text = data.GetRawText() }]
         };
+    }
+
+    private static JsonElement Info(Tool[] tools, PackageInspector? packages, AiLibrary? library)
+    {
+        var info = JsonSerializer.SerializeToNode(new { schema = 1, version = Version, mode = "simple", tools = tools.Select(t => t.Name),
+            packages = packages is null ? [] : PackageFolder.Packages(packages.Root, 20) })!.AsObject();
+        if (library is not null) info["library"] = library.ScopeText;
+        return JsonSerializer.SerializeToElement(info);
     }
 
     /// <summary>Checks first, in the answer to this call. Only the work itself becomes a job.</summary>

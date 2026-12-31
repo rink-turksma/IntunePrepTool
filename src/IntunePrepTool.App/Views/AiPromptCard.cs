@@ -6,7 +6,7 @@ namespace IntunePrepTool.App.Views;
 /// <summary>Examples use saved registrations only. A preview never calls an MCP tool.</summary>
 internal sealed class AiPromptCard : StackCard
 {
-    internal sealed record Profile(AiClient Client, string Title, string Root, AiAccess Access)
+    internal sealed record Profile(AiClient Client, string Title, string Root, AiAccess Access, AiLibrary? Library = null)
     {
         public override string ToString() => Title;
     }
@@ -79,7 +79,7 @@ internal sealed class AiPromptCard : StackCard
             _hint.Text = "What works depends on the access that you gave this client.";
             return;
         }
-        var allowed = AiPrompts.For(profile.Access).ToArray();
+        var allowed = AiPrompts.For(profile.Access, profile.Library).ToArray();
         Choose([.. allowed.Where(p => !p.NeedsPackage)]);
 
         Loading = true;

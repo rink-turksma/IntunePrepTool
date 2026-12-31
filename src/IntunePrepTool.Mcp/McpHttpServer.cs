@@ -33,8 +33,8 @@ internal sealed class McpHttpServer : IAsyncDisposable
     }
 
     /// <summary>Throws <see cref="HttpListenerException"/> when the port is in use.</summary>
-    public static McpHttpServer Start(string root, AiAccess access, int port, string key) =>
-        Start(new McpHost.ServerOptions(PackageInspector.Create(root) ?? throw new ArgumentException("Select a local package folder.", nameof(root)), access, ActionServices.ForThisPc()), port, key);
+    public static McpHttpServer Start(string root, AiAccess access, int port, string key, AiLibrary? library = null) =>
+        Start(new McpHost.ServerOptions(PackageInspector.Create(root) ?? throw new ArgumentException("Select a local package folder.", nameof(root)), access, ActionServices.ForThisPc(), library), port, key);
 
     internal static McpHttpServer Start(McpHost.ServerOptions options, int port, string key) =>
         key.Length < 32 ? throw new ArgumentException("The key is too short.", nameof(key)) : new(options, port, key);

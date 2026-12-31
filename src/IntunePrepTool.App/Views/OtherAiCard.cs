@@ -14,7 +14,7 @@ internal static class LocalAiServer
     public static async Task StartAsync(LocalServerSettings settings)
     {
         await StopAsync();
-        _running = await Task.Run(() => McpHttpServer.Start(settings.PackageRoot!, settings.Access, settings.Port, settings.Key));
+        _running = await Task.Run(() => McpHttpServer.Start(settings.PackageRoot!, settings.Access, settings.Port, settings.Key, settings.Library));
     }
 
     public static async Task StopAsync()
@@ -35,6 +35,7 @@ internal sealed class OtherAiCard : StackCard
     internal readonly ModernButton Start = new("Start server", ButtonVariant.Primary, Icons.Link);
     internal readonly ModernButton CopyAddress = new("Copy address and key", ButtonVariant.Secondary, Icons.Copy);
     internal readonly ModernButton NewKey = new("New key", ButtonVariant.Subtle, Icons.Refresh);
+    internal readonly AiLibraryChoice Library = new();
     private readonly Pill _state = new("Server stopped");
     private readonly Label _path = Ui.Secondary("");
     private readonly Label _feedback = Ui.Secondary("");
@@ -66,6 +67,7 @@ internal sealed class OtherAiCard : StackCard
         first.WrapContents = true;
         first.Controls.AddRange([Folder, Access.With(a => a.Margin = new Padding(0, S(2), S(12), 0)), CopySettings, SaveSkill]);
         Add(first);
+        Add(Library);
         var second = Ui.Row();
         second.WrapContents = true;
         second.Controls.AddRange([Start, CopyAddress, NewKey]);
@@ -92,11 +94,16 @@ internal sealed class OtherAiCard : StackCard
             _settings.Access = (AiAccess)Access.SelectedIndex;
             Changed();
         };
+        Library.Changed += () =>
+        {
+            _settings.Library = Library.Value;
+            Changed();
+        };
         CopySettings.Click += async (_, _) => await RunAsync(async () =>
         {
             if (!available()) throw new FileNotFoundException();
             await Task.Run(_copy.Refresh);
-            Copy(LocalServerSettings.CommandSettings(_copy.Target, _settings.PackageRoot!, _settings.Access),
+            Copy(LocalServerSettings.CommandSettings(_copy.Target, _settings.PackageRoot!, _settings.Access, _settings.Library),
                 "Settings copied. Paste them into the MCP settings of your AI tool and restart it. Some tools use \"servers\" instead of \"mcpServers\".");
         });
         SaveSkill.Click += (_, _) => saveSkill(Message);
@@ -122,6 +129,12 @@ internal sealed class OtherAiCard : StackCard
             Message($"Server started at {_settings.Address}. Copy the address and key for your AI tool.", Theme.Success);
         });
         ShowState();
+    }
+
+    internal void ShowLibrary(AiLibrarySource source)
+    {
+        Library.Show(source, _settings.Library);
+        if (Library.Outdated) Message("This tool may use another library than the current one. Choose again what it may do.", Theme.Warning);
     }
 
     internal void Message(string text, Color color)

@@ -12,6 +12,7 @@ internal sealed class AiSkillsView : AppView
     private readonly AiServerCopy _copy;
     private readonly Func<AiClient, AiClientLocation> _locate;
     private readonly Func<string?, string?> _choose;
+    private readonly Func<AiLibrarySource> _libraries;
     private readonly List<AiClientCard> _cards = [];
     private readonly OtherAiCard _other;
     private readonly CancellationTokenSource _stop = new();
@@ -34,8 +35,9 @@ internal sealed class AiSkillsView : AppView
     public AiSkillsView() : this(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), Environment.ProcessPath ?? "") { }
 
     internal AiSkillsView(string home, string server, Func<AiClient, AiClientLocation>? locate = null,
-        Func<string?, string?>? choose = null)
+        Func<string?, string?>? choose = null, Func<AiLibrarySource>? libraries = null)
     {
+        _libraries = libraries ?? AiLibrarySource.ForThisPc;
         _home = home;
         _manager = new AiProfileManager(home);
         _prompts = new AiPromptCard(_list);
@@ -54,7 +56,7 @@ internal sealed class AiSkillsView : AppView
             "Summaries include customer and package names. Scripts, arguments and registry values stay private. " +
             "Create, build and test adds Word documentation, new packages and versions, .intunewin builds and Windows Sandbox tests. " +
             "Existing packages are not overwritten and nothing is installed on this PC. With Also ask for uploads, a client can open the upload window with a tested build, or a window with changed assignments. " +
-            "Only you can upload or save there."));
+            "Only you can upload or save there. Access to the Package Library is a separate choice per client. An AI tool can never roll out from the library."));
         intro.Add(_note);
         foreach (var client in new[] { AiClient.ClaudeDesktop, AiClient.ClaudeCode, AiClient.Codex, AiClient.CopilotCli })
         {
@@ -139,8 +141,9 @@ internal sealed class AiSkillsView : AppView
 
     private async Task ReadProfilesAsync(AiClientCard? changed = null)
     {
-        var available = await Task.Run(() => AiServerProbe.Available(_server));
+        var (available, libraries) = await Task.Run(() => (AiServerProbe.Available(_server), _libraries()));
         if (IsDisposed) return;
+        _other.ShowLibrary(libraries);
         _note.Text = available
             ? "Claude has two entries: the Windows app and the command line keep their own settings. Codex and Copilot share one optional skill."
             : "IntunePrepTool cannot be started from this location. Move it to a normal folder on a local drive.";
@@ -157,11 +160,11 @@ internal sealed class AiSkillsView : AppView
                     return (location, location.Override is null ? _manager.Inspect(card.Client) : null);
                 });
                 if (IsDisposed) return;
-                card.ShowProfile(location, status, available, changed is not null && card != changed, _copy.Target);
+                card.ShowProfile(location, status, available, changed is not null && card != changed, _copy.Target, libraries);
                 if (available && status is { Server: AiFileStatus.Managed, PackageRoot: { } root } &&
                     string.Equals(status.ServerPath, _copy.Target, StringComparison.OrdinalIgnoreCase))
                 {
-                    saved.Add(new(card.Client, card.ClientTitle, root, status.Access));
+                    saved.Add(new(card.Client, card.ClientTitle, root, status.Access, status.Library));
                     card.Prompts.Visible = true;
                 }
             }
@@ -179,13 +182,14 @@ internal sealed class AiSkillsView : AppView
         if (_busy || (card.Root is null && !Pick(card))) return;
         var root = card.Root!;
         var access = (AiAccess)card.Access.SelectedIndex;
+        var library = card.Library.Value;
         Busy(true);
         try
         {
             var sample = await Task.Run(() =>
             {
                 if (!AiServerProbe.Available(_server)) throw new FileNotFoundException();
-                var setup = _manager.ManualSetup(card.Client, _copy.Target, root, access);
+                var setup = _manager.ManualSetup(card.Client, _copy.Target, root, access, library);
                 _copy.Refresh();
                 if (!File.Exists(_copy.Target)) throw new FileNotFoundException();
                 return setup;
@@ -208,6 +212,7 @@ internal sealed class AiSkillsView : AppView
         var root = card.Root;
         var skill = card.Skill.Checked;
         var access = (AiAccess)card.Access.SelectedIndex;
+        var library = card.Library.Value;
         try
         {
             await Task.Run(() =>
@@ -217,7 +222,7 @@ internal sealed class AiSkillsView : AppView
                 {
                     if (!AiServerProbe.Available(_server)) throw new FileNotFoundException();
                     _copy.Refresh();
-                    _manager.Install(card.Client, _copy.Target, root!, skill, access);
+                    _manager.Install(card.Client, _copy.Target, root!, skill, access, library);
                 }
             });
             if (IsDisposed) return;
@@ -256,18 +261,19 @@ internal sealed class AiSkillsView : AppView
             if (saved.Server != AiFileStatus.Managed ||
                 !string.Equals(saved.ServerPath, _copy.Target, StringComparison.OrdinalIgnoreCase) ||
                 !string.Equals(saved.PackageRoot, root, StringComparison.OrdinalIgnoreCase) ||
-                saved.Access != (AiAccess)card.Access.SelectedIndex)
+                saved.Access != (AiAccess)card.Access.SelectedIndex || !card.Library.Outdated && saved.Library != card.Library.Value)
             {
                 card.Message("The saved connection differs from this selection. Refresh or save the connection before testing.", Theme.Warning);
                 return;
             }
-            var version = await Task.Run(() => AiServerProbe.CheckAsync(_copy.Target, root, saved.Access, token), token);
+            var version = await Task.Run(() => AiServerProbe.CheckAsync(_copy.Target, root, saved.Access, saved.Library, token), token);
             var access = saved.Access switch
             {
                 AiAccess.Read => "Read only. For Word documents select Create, build and test and click Update.",
                 AiAccess.Build => "Word documentation and builds available.",
                 _ => "Word documentation, builds and upload requests available."
-            };
+            } + (saved.Library is not { } library ? "" : library.Add && saved.Access == AiAccess.Read ? " It can search the library. Adding also needs Create, build and test."
+                : library.Add ? " It can search the library and add packages." : " It can search the library.");
             if (!IsDisposed) card.Message($"Local server {version} responded. {access} Verify access in the client.", Theme.Success);
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)

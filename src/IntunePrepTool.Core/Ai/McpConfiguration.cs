@@ -13,15 +13,15 @@ internal static class McpConfiguration
     private const string Begin = "# IntunePrepTool managed server";
     private const string End = "# End IntunePrepTool managed server";
 
-    public static string[] Arguments(string command, string root, AiAccess access) =>
+    public static string[] Arguments(string command, string root, AiAccess access, AiLibrary? library = null) =>
     [
         .. Path.GetFileNameWithoutExtension(command).Equals("IntunePrepTool.Mcp", StringComparison.OrdinalIgnoreCase) || command.EndsWith(".Mcp", StringComparison.Ordinal) ? [] : new[] { McpTools.ServerOption },
-        "--package-root", root, .. McpTools.Options(access)
+        "--package-root", root, .. McpTools.Options(access, library)
     ];
 
-    public static string Entry(AiClient client, string command, string root, AiAccess access, bool managed = true)
+    public static string Entry(AiClient client, string command, string root, AiAccess access, bool managed = true, AiLibrary? library = null)
     {
-        var args = Arguments(command, root, access);
+        var args = Arguments(command, root, access, library);
         return client switch
         {
             // Codex runs these tools without a question by default. The other clients ask by themselves.
@@ -36,7 +36,7 @@ internal static class McpConfiguration
     }
 
     // Called only for an entry matching our registration hash. Never execute these values.
-    public static (string Command, string Root, AiAccess Access) Paths(AiClient client, string entry)
+    public static (string Command, string Root, AiAccess Access, AiLibrary? Library) Paths(AiClient client, string entry)
     {
         if (client == AiClient.Codex)
         {
@@ -50,8 +50,8 @@ internal static class McpConfiguration
         var args = json.GetProperty("args").EnumerateArray().Select(a => a.GetString()).ToList();
         return Read(json.GetProperty("command").GetString()!, args!);
 
-        static (string, string, AiAccess) Read(string command, List<string> args) =>
-            (command, args[args.IndexOf("--package-root") + 1], McpTools.Access(args));
+        static (string, string, AiAccess, AiLibrary?) Read(string command, List<string> args) =>
+            (command, args[args.IndexOf("--package-root") + 1], McpTools.Access(args), AiLibrary.Find(args));
     }
 
     public static string? Read(AiClient client, string? content)

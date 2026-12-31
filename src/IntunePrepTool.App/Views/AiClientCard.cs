@@ -38,6 +38,7 @@ internal sealed class AiClientCard : StackCard
     internal readonly ModernCheckBox Skill = new("Include skill");
     internal readonly ModernButton SaveSkill = new("Save skill…", ButtonVariant.Secondary, Icons.Save);
     internal readonly ModernComboBox Access = new() { Width = S(200), AccessibleName = "What this client may do" };
+    internal readonly AiLibraryChoice Library = new();
     private readonly Pill _server = new("Checking…");
     private readonly Pill _skill = new("Skill");
     private readonly Label _location = Ui.Caption("");
@@ -74,6 +75,7 @@ internal sealed class AiClientCard : StackCard
         Access.SelectedIndex = 0;
         _tip.SetToolTip(Access, "Create, build and test includes Word documentation. Also ask for uploads lets the client request your approval in IntunePrepTool.");
         Add(actions);
+        Add(Library);
         var management = Ui.Row();
         management.WrapContents = true;
         management.Controls.AddRange([Manual, Prompts, Remove]);
@@ -100,6 +102,7 @@ internal sealed class AiClientCard : StackCard
         Remove.Click += (_, _) => ShowOptions(remove: true);
         cancel.Click += (_, _) => ShowOptions();
         Access.SelectedIndexChanged += (_, _) => ClearExample();
+        Library.Changed += ClearExample;
         _copySettings.Click += (_, _) =>
         {
             try { Clipboard.SetText(Example.Text); _copySettings.Text = "Copied"; }
@@ -152,7 +155,7 @@ internal sealed class AiClientCard : StackCard
         _server.Set("Unavailable", Theme.Warning, Theme.WarningSubtle);
         _skill.Visible = false;
         _path.Visible = false;
-        Connect.Enabled = Folder.Enabled = Test.Enabled = Skill.Enabled = Access.Enabled = false;
+        Connect.Enabled = Folder.Enabled = Test.Enabled = Skill.Enabled = Access.Enabled = Library.Enabled = false;
         Remove.Enabled = Prepare.Enabled = false;
         Message(message, Theme.Warning);
     }
@@ -174,7 +177,7 @@ internal sealed class AiClientCard : StackCard
     }
 
     internal void ShowProfile(AiClientLocation location, AiProfileStatus? status, bool available, bool preserve,
-        string serverPath)
+        string serverPath, AiLibrarySource libraries)
     {
         ShowOptions();
         var app = Client == AiClient.ClaudeDesktop;
@@ -229,7 +232,8 @@ internal sealed class AiClientCard : StackCard
         if (!preserve || ownSkill)
             Skill.Checked = !ownSkill && (status.Server == AiFileStatus.Absent || status.SkillRequested);
         if (!preserve) Access.SelectedIndex = (int)status.Access;
-        Access.Enabled = Prepare.Enabled = Folder.Enabled = available;
+        if (!preserve) Library.Show(libraries, status.Library);
+        Library.Enabled = Access.Enabled = Prepare.Enabled = Folder.Enabled = available;
         _path.Visible = true;
         Connect.Text = status.Server == AiFileStatus.Absent ? "Connect" : "Update";
         Connect.Enabled = available && !Blocked;
@@ -250,6 +254,7 @@ internal sealed class AiClientCard : StackCard
             _path.Text = $"Skill found. Select {Connect.Text} to register the MCP server, then restart the client.";
         if (Blocked) Message("Remove or edit this entry in the client itself. IntunePrepTool leaves manual and edited registrations unchanged.", Theme.Warning);
         else if (moved) Message("The registered server path differs. Choose Update to use this copy of IntunePrepTool.", Theme.Warning);
+        else if (Library.Outdated && !preserve) Message("This client may use another library than the current one. Choose what it may do here and select Update.", Theme.Warning);
         else if (ownSkill) Message("Your existing skill will be preserved.", Theme.TextSecondary);
         else if (!preserve) Message("", Theme.TextSecondary);
     }

@@ -121,7 +121,7 @@ public static class LibraryRollout
 
             var operation = new LibraryOperation(LibraryStore.CurrentSchema, location.LibraryId, Guid.NewGuid(), shown.Package.PackageId, shown.Version.VersionId, tenantId, shown.Audience,
                 Environment.UserName, Environment.MachineName, DateTime.UtcNow, null, RolloutState.Started, [.. now.Steps.Select(s => s.Text)], []);
-            var file = $"{operation.StartedUtc:yyyyMMdd-HHmmss}-{operation.OperationId:N}.json";
+            var file = $"{operation.StartedUtc:yyyyMMdd-HHmmss-fff}-{operation.OperationId:N}.json";
             await Task.Run(() => LibraryStore.Record(location, writer, OperationsFolder, file, operation), ct).ConfigureAwait(false);
 
             var results = new List<string>();
@@ -241,14 +241,14 @@ public static class LibraryRollout
     }
 
     /// <summary>Everything that was recorded, oldest first. Unreadable files are skipped.</summary>
-    public static IReadOnlyList<LibraryOperation> Operations(LibraryLocation library) => LibraryStore.Access(() =>
+    public static IReadOnlyList<LibraryOperation> Operations(LibraryLocation library) => LibraryStore.Access<IReadOnlyList<LibraryOperation>>(() =>
     {
         var folder = Path.Combine(LibraryStore.Root(library.Folder, library.Mode), OperationsFolder);
         var found = new List<LibraryOperation>();
         if (!Directory.Exists(folder)) return found;
-        foreach (var file in Directory.EnumerateFiles(folder, "*.json").Order(StringComparer.Ordinal))
+        foreach (var file in Directory.EnumerateFiles(folder, "*.json"))
             try { found.Add(LibraryStore.Read<LibraryOperation>(folder, Path.GetFileName(file), LibraryError.InvalidData)); }
             catch (LibraryStorageException) { }
-        return found;
+        return [.. found.OrderBy(o => o.StartedUtc)];
     });
 }

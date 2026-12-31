@@ -71,9 +71,10 @@ public static class LibraryPackages
     /// <summary>Copies a saved package with all its sources and publishes it as one new version.</summary>
     /// <param name="organization">Null = shared with all organizations.</param>
     /// <param name="writer">Editing session. Required for a library on a share.</param>
+    /// <param name="check">Sees exactly the package that is going to be copied, before anything is. Throws to refuse it.</param>
     public static LibraryVersion Add(LibraryLocation library, string packageFile, string? organization,
         CancellationToken token = default, IProgress<string>? progress = null, LibraryTarget? target = null,
-        LibraryWriter? writer = null)
+        LibraryWriter? writer = null, Action<PackageProject>? check = null)
     {
         if (library.Mode != LibraryMode.Local && writer?.LibraryId != library.LibraryId)
             throw new LibraryStorageException(LibraryError.ReadOnly, "Choose Edit library before you change a shared library.");
@@ -84,6 +85,7 @@ public static class LibraryPackages
         var snapshot = LibraryStore.Open(library.Folder, library.LibraryId, library.Mode);
         if (Inside(snapshot.Folder, packageFile))
             throw new LibraryStorageException(LibraryError.InvalidFolder, "This package is part of the library. Choose a package outside the library.");
+        check?.Invoke(project);
         var problems = BlockingIo.Run(() => Problems(project), token);
         if (problems.Count > 0) throw new InvalidDataException("The package is not complete.\n" + string.Join('\n', problems));
 

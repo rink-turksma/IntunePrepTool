@@ -21,10 +21,11 @@ internal static partial class Program
             var packages = temp.CreateSubdirectory("Demo packages").FullName;
             var manager = new AiProfileManager(profile);
             var custom = false;
+            var libraries = new AiLibrarySource(null, []);
             using var form = new Form { ShowInTaskbar = false, Opacity = 0, ClientSize = new Size(960, 820) };
             using var view = new AiSkillsView(profile, server,
                 c => new(c == AiClient.CopilotCli ? null : "demo.exe", "1.0", custom && c == AiClient.Codex ? "CODEX_HOME" : null),
-                _ => packages);
+                _ => packages, () => libraries);
             form.Controls.Add(view);
             form.Show();
             using var refresh = (ModernButton)view.CreateHeaderActions().Single();
@@ -146,7 +147,7 @@ internal static partial class Program
             File.WriteAllText(Path.Combine(Directory.CreateDirectory(Path.Combine(packages, "Nested")).FullName, "A & B.iptpkg"), "{}");
             Click(refresh);
             Check(prompts.Client.Text == "Claude Code" && prompts.Package.Items.Count == 2 &&
-                prompts.TaskChoice.Items.Count == AiPrompts.All.Count, "Refresh lost the saved client or access.");
+                prompts.TaskChoice.Items.Count == AiPrompts.For(AiAccess.Upload).Count(), "Refresh lost the saved client or access.");
             prompts.Package.SelectedItem = Path.Combine("Nested", "A & B.iptpkg");
             Choose("ipt_document");
             Check(prompts.Preview.Text.Contains("documentation") && prompts.Preview.Text.Contains(@"Nested\A & B.iptpkg") &&
@@ -201,6 +202,31 @@ internal static partial class Program
                 Check(!card.Remove.Enabled && !card.ConfirmRemove.Visible &&
                     manager.Inspect(card.Client).Server == AiFileStatus.Absent, "Removal failed.");
             }
+            // The library: nothing by itself, per client, and only the one that is used now.
+            Check(cards.Values.All(c => !c.Library.Visible), "A library choice without a library.");
+            var library = Guid.NewGuid();
+            libraries = new(library, ["Bakkerij Zuid", "Contoso"]);
+            Click(refresh);
+            Check(cards.Values.All(c => c.Library.Visible && c.Library.Access.SelectedIndex == 0 && !c.Library.Scope.Visible), "The library must be off by default.");
+            openAi.Library.Access.SelectedIndex = 2;
+            openAi.Library.Scope.SelectedIndex = 1;
+            Click(openAi.Test);
+            Check(Descendants(openAi).OfType<Label>().Any(l => l.Visible && l.Text.Contains("saved connection differs")), "An unsaved library was reported as active.");
+            Click(openAi.Connect);
+            Check(manager.Inspect(AiClient.Codex).Library == new AiLibrary(library, true, "Bakkerij Zuid") && manager.Inspect(AiClient.ClaudeCode).Library is null, "The library was not saved for this client only.");
+            Click(openAi.Test);
+            Check(Descendants(openAi).OfType<Label>().Any(l => l.Visible && l.Text.Contains("search the library and add packages")), "The library was not checked.");
+            Click(openAi.Prompts);
+            Choose("ipt_library_add");
+            Descendants(view).OfType<ScrollStack>().Single().ScrollControlIntoView(openAi);
+            Layout(960, 860, "library");
+            Layout(710, 510, "library-narrow");
+            form.ClientSize = new Size(960, 860);
+            libraries = new(Guid.NewGuid(), []);
+            Click(refresh);
+            Check(openAi.Library.Outdated && openAi.Library.Access.SelectedIndex == 0 && Descendants(openAi).OfType<Label>().Any(l => l.Visible && l.Text.Contains("another library")), "The permission moved to another library.");
+            Click(openAi.Connect);
+            Check(manager.Inspect(AiClient.Codex).Library is null && !openAi.Library.Outdated, "The old library stayed.");
             if (accessOnly)
             {
                 Click(openAi.Remove);
@@ -235,6 +261,11 @@ internal static partial class Program
             Settle(() => other.Enabled);
             other.CopySettings.PerformClick();
             Settle(() => other.Copied.Contains("--allow-changes") && other.Copied.Contains("--package-root"));
+            Check(!other.Copied.Contains("--library"), "The other tool got a library.");
+            other.Library.Access.SelectedIndex = 1;
+            Settle(() => other.Enabled);
+            other.CopySettings.PerformClick();
+            Settle(() => other.Copied.Contains("--library") && other.Copied.Contains("\"read\"") && other.Copied.Contains("\"shared\""));
             other.Start.PerformClick();
             Settle(() => other.Enabled && LocalAiServer.Running && other.CopyAddress.Enabled);
             other.CopyAddress.PerformClick();

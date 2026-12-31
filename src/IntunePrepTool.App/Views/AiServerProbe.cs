@@ -18,7 +18,7 @@ internal static class AiServerProbe
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
     }
 
-    internal static async Task<string> CheckAsync(string server, string packageRoot, AiAccess access, CancellationToken stop)
+    internal static async Task<string> CheckAsync(string server, string packageRoot, AiAccess access, AiLibrary? library, CancellationToken stop)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(stop);
         deadline.CancelAfter(TimeSpan.FromSeconds(12));
@@ -35,7 +35,7 @@ internal static class AiServerProbe
             StandardInputEncoding = new UTF8Encoding(false), StandardOutputEncoding = Encoding.UTF8,
             ArgumentList = { McpTools.ServerOption, "--package-root", root }
         };
-        foreach (var option in McpTools.Options(access)) start.ArgumentList.Add(option);
+        foreach (var option in McpTools.Options(access, library)) start.ArgumentList.Add(option);
         using var process = Process.Start(start) ?? throw new IOException("Unable to start the local server.");
         try
         {
@@ -60,7 +60,7 @@ internal static class AiServerProbe
             var data = info.GetProperty("structuredContent");
             var tools = data.GetProperty("tools").EnumerateArray().Select(t => t.GetString()).ToHashSet(StringComparer.Ordinal);
             if (data.GetProperty("mode").GetString() != "simple" ||
-                !tools.SetEquals(McpTools.For(access)))
+                !tools.SetEquals(McpTools.For(access, library)))
                 throw new InvalidDataException();
             process.StandardInput.Close();
             await process.WaitForExitAsync(token).ConfigureAwait(false);

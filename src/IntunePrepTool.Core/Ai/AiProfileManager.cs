@@ -9,7 +9,7 @@ namespace IntunePrepTool.Core.Ai;
 public enum AiClient { ClaudeCode, Codex, CopilotCli, ClaudeDesktop }
 public enum AiFileStatus { Absent, Managed, External, Modified, Missing }
 public sealed record AiProfileStatus(AiFileStatus Server, AiFileStatus Skill, bool SkillRequested, bool Shared,
-    string? ServerPath = null, string? PackageRoot = null, AiAccess Access = AiAccess.Read);
+    string? ServerPath = null, string? PackageRoot = null, AiAccess Access = AiAccess.Read, AiLibrary? Library = null);
 
 /// <summary>Manages user-scoped registrations in an explicitly selected profile. Does not launch any client.</summary>
 public sealed class AiProfileManager
@@ -151,7 +151,7 @@ public sealed class AiProfileManager
         var shared = state.Clients.Any(p => p.Key != client && Group(p.Key) == group && p.Value.SkillRequested);
         var server = Status(entry, registration?.ServerHash);
         var paths = server == AiFileStatus.Managed ? McpConfiguration.Paths(client, entry!) : default;
-        return new(server, skill, registration?.SkillRequested == true, shared, paths.Command, paths.Root, paths.Access);
+        return new(server, skill, registration?.SkillRequested == true, shared, paths.Command, paths.Root, paths.Access, paths.Library);
     }
 
     public AiProfileStatus Inspect(AiClient client)
@@ -162,20 +162,20 @@ public sealed class AiProfileManager
 
     /// <summary>A standalone example, never the contents of the user's configuration.</summary>
     public (string Path, string Settings, string[] Arguments) ManualSetup(AiClient client, string serverPath,
-        string packageRoot, AiAccess access)
+        string packageRoot, AiAccess access, AiLibrary? library = null)
     {
         var root = PackageFolder.Resolve(packageRoot) ??
             throw new ArgumentException("Select a local package folder.", nameof(packageRoot));
-        var entry = McpConfiguration.Entry(client, serverPath, root, access, managed: false);
+        var entry = McpConfiguration.Entry(client, serverPath, root, access, managed: false, library);
         if (client != AiClient.Codex)
         {
             var sample = McpConfiguration.Edit(client, null, entry, false);
             entry = JsonSerializer.Serialize(JsonElement.Parse(sample), new JsonSerializerOptions { WriteIndented = true });
         }
-        return (Config(client), entry.ReplaceLineEndings(), McpConfiguration.Arguments(serverPath, root, access));
+        return (Config(client), entry.ReplaceLineEndings(), McpConfiguration.Arguments(serverPath, root, access, library));
     }
 
-    public void Install(AiClient client, string serverPath, string packageRoot, bool includeSkill, AiAccess access = AiAccess.Read)
+    public void Install(AiClient client, string serverPath, string packageRoot, bool includeSkill, AiAccess access = AiAccess.Read, AiLibrary? library = null)
     {
         // A portable copy can have another name, such as IntunePrepTool-v49.exe.
         if (!Path.IsPathFullyQualified(serverPath) || !File.Exists(serverPath) ||
@@ -185,7 +185,7 @@ public sealed class AiProfileManager
         var root = PackageFolder.Resolve(packageRoot) ??
             throw new ArgumentException("Select a local package folder.", nameof(packageRoot));
         if (client == AiClient.ClaudeDesktop && ClaudeAppFolder(_home) is null) throw new DirectoryNotFoundException("The Claude app was not found.");
-        var entry = McpConfiguration.Entry(client, Path.GetFullPath(serverPath), root, access);
+        var entry = McpConfiguration.Entry(client, Path.GetFullPath(serverPath), root, access, library: library);
         Apply(client, entry, includeSkill && ReadsSkillFolder(client));
     }
 

@@ -8,6 +8,7 @@
   <ItemGroup>
     <InternalsVisibleTo Include="IntunePrepTool.Core.Tests" />
     <InternalsVisibleTo Include="IntunePrepTool.Mcp" />
+    <InternalsVisibleTo Include="IntunePrepTool.Mcp.Tests" />
     <InternalsVisibleTo Include="IntunePrepTool" />
     <InternalsVisibleTo Include="IntunePrepTool.EditorSmoke" />
   </ItemGroup>

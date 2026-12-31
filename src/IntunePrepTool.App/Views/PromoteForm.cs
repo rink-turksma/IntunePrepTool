@@ -66,12 +66,12 @@ internal sealed class PromoteForm : DialogForm
         BackColor = Theme.Canvas;
         Icon = Theme.AppIcon;
         ClientSize = new Size(S(940), S(660));
-        MinimumSize = new Size(S(800), S(620));
+        MinimumSize = new Size(S(800), S(650));
         Padding = new Padding(S(24), S(18), S(24), S(16));
 
         var layout = _layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 6 };
         layout.ColumnStyles.Add(new(SizeType.Percent, 100));
-        foreach (var (type, size) in new[] { (SizeType.AutoSize, 0f), (SizeType.AutoSize, 0f), (SizeType.AutoSize, 0f), (SizeType.Percent, 50f), (SizeType.Percent, 50f), (SizeType.AutoSize, 0f) })
+        foreach (var (type, size) in new[] { (SizeType.AutoSize, 0f), (SizeType.AutoSize, 0f), (SizeType.AutoSize, 0f), (SizeType.Percent, 58f), (SizeType.Percent, 42f), (SizeType.AutoSize, 0f) })
             layout.RowStyles.Add(new(type, size));
         Controls.Add(layout);
 

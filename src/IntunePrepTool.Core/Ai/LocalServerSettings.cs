@@ -17,6 +17,7 @@ public sealed class LocalServerSettings
     public string Key { get; set; } = "";
     public string? PackageRoot { get; set; }
     public AiAccess Access { get; set; }
+    public AiLibrary? Library { get; set; }
 
     [System.Text.Json.Serialization.JsonIgnore]
     public string Address => $"http://localhost:{Port}/mcp";
@@ -41,9 +42,9 @@ public sealed class LocalServerSettings
         new JsonObject { ["mcpServers"] = new JsonObject { [McpConfiguration.Name] = server } }.ToJsonString(Readable);
 
     /// <summary>For a tool that starts the server itself. The common form; some tools call the outer part "servers".</summary>
-    public static string CommandSettings(string server, string root, AiAccess access) => Json(new JsonObject
+    public static string CommandSettings(string server, string root, AiAccess access, AiLibrary? library = null) => Json(new JsonObject
     {
-        ["command"] = server, ["args"] = new JsonArray([.. McpConfiguration.Arguments(server, root, access).Select(a => (JsonNode)a)])
+        ["command"] = server, ["args"] = new JsonArray([.. McpConfiguration.Arguments(server, root, access, library).Select(a => (JsonNode)a)])
     });
 
     /// <summary>For a tool that takes an address. Contains the key.</summary>

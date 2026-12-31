@@ -30,8 +30,11 @@ public static class AiPrompts
         new("ipt_plan_upload", "Show upload plan", "IntunePrepTool: show the upload plan for {0}."),
         new("ipt_publish", "Upload to Intune", "IntunePrepTool: upload {0} to [tenant]."),
         new("ipt_change_assignments", "Assign app", "IntunePrepTool: assign {0} to [group] as [required or available]."),
-        new("ipt_document", "Create Word document", "IntunePrepTool: create the documentation for {0}.")
+        new("ipt_document", "Create Word document", "IntunePrepTool: create the documentation for {0}."),
+        new("ipt_library_list", "Search library", "IntunePrepTool: find [name] in the library."),
+        new("ipt_library_status", "Show versions in tenants", "IntunePrepTool: which versions of [name] do my tenants have?"),
+        new("ipt_library_add", "Add to library", "IntunePrepTool: add {0} to the library.")
     ];
 
-    public static IEnumerable<AiPrompt> For(AiAccess access) => All.Where(p => McpTools.For(access).Contains(p.Tool));
+    public static IEnumerable<AiPrompt> For(AiAccess access, AiLibrary? library = null) => All.Where(p => McpTools.For(access, library).Contains(p.Tool));
 }

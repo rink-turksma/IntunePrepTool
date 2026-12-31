@@ -7,6 +7,7 @@ using IntunePrepTool.Core.Building;
 using IntunePrepTool.Core.Configuration;
 using IntunePrepTool.Core.Customers;
 using IntunePrepTool.Core.Documentation;
+using IntunePrepTool.Core.Library;
 using IntunePrepTool.Core.Packaging;
 using IntunePrepTool.Core.Packaging.Components;
 using IntunePrepTool.Core.Persistence;
@@ -35,6 +36,10 @@ internal sealed record ActionServices(
     Func<string?> DocumentTemplate,
     Func<CaptureRequest, CaptureLink, CancellationToken, Task<CaptureOutcome>>? Capture)
 {
+    /// <summary>The library that the user chose in IntunePrepTool, read each time.</summary>
+    public Func<LibraryLocation?> Library { get; init; } = () => null;
+    public Func<LibraryLocation, LibraryWriter> Edit { get; init; } = LibraryWriter.Acquire;
+
     public static ActionServices ForThisPc() => new(new JsonCustomerRepository(), MsiMetadata.Read,
         () => IntuneWinBuilder.FindTool(AppPaths.ToolsFolder, Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "IntunePrepTool"))
             is { } tool ? new IntuneWinBuilder(tool) : null,
@@ -43,7 +48,7 @@ internal sealed record ActionServices(
         Program is { } exe ? (request, ct) => AskUserAsync<ApprovalRequest, ApprovalOutcome>(exe, ApprovalRequest.Option, request, ct) : null,
         Program is { } same ? (request, ct) => AskUserAsync<AssignmentRequest, AssignmentOutcome>(same, AssignmentRequest.Option, request, ct) : null,
         () => AppSettings.Load().DocumentTemplate, // read each time: the user can choose another one
-        Program is { } window ? (request, link, ct) => CaptureAsync(window, request, link, ct) : null);
+        Program is { } window ? (request, link, ct) => CaptureAsync(window, request, link, ct) : null) { Library = () => AppSettings.Load().Library };
 
     private static string? Program => System.Reflection.Assembly.GetEntryAssembly()?.GetName().Name == "IntunePrepTool" ? Environment.ProcessPath : null;
 
@@ -165,7 +170,7 @@ internal sealed record ActionInput(string? File = null, string? Code = null, str
 /// Create, update, check, build and test packages below one folder. Answers hold our own short texts, names and relative
 /// paths: never script text, arguments or messages that can contain them. Nothing is installed on this PC.
 /// </summary>
-internal sealed class PackageActions(PackageInspector packages, ActionServices pc)
+internal sealed partial class PackageActions(PackageInspector packages, ActionServices pc, AiLibrary? library = null)
 {
     private const int MaxIssues = 16;
     private string Root => packages.Root;
@@ -200,6 +205,7 @@ internal sealed class PackageActions(PackageInspector packages, ActionServices p
         var data = ex switch
         {
             ActionException own => own.Answer(),
+            LibraryStorageException refused => OfLibrary(refused).Answer(),
             FileNotFoundException or DirectoryNotFoundException => new ActionException("A file or folder of this package is missing.", "Run ipt_validate.").Answer(),
             UnauthorizedAccessException => new ActionException("No access to a file or folder of this package.", "Close programs that use it and check the permissions.").Answer(),
             SandboxClosedException => new ActionException("Windows Sandbox was closed before the test was ready.", "Start the test again and leave the Sandbox open.").Answer(),

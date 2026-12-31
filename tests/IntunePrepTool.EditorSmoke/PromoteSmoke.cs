@@ -100,7 +100,7 @@ internal static partial class Program
             void Render(string key)
             {
                 Application.DoEvents();
-                Check(form.Tenants.DisplayedRowCount(false) >= 2, "The table is too low.");
+                Check(form.Tenants.DisplayedRowCount(false) >= 2, $"The table is too low: {form.Tenants.Height} of {form.ClientSize.Height}.");
                 foreach (var control in new Control[] { form.Version, form.Zone, form.Test, form.Production, form.Review, form.RollOut, form.Tenants, form.Details })
                     Check(control.Height > 10 && form.ClientRectangle.Contains(form.RectangleToClient(control.RectangleToScreen(control.ClientRectangle))), "Clipped: " + control.AccessibleName + control.Text);
                 if (Environment.GetEnvironmentVariable("IPT_RENDER_DIR") is not { Length: > 0 } output) return;
