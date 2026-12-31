@@ -324,4 +324,56 @@ public sealed class LibraryPackagesTests : IDisposable
         LibraryPackages.Read(Open(), version.VersionId);
         Assert.Contains("setup.msi", Assert.Throws<LibraryStorageException>(() => LibraryPackages.Read(Open(), version.VersionId, verify: true)).Message);
     }
+
+    [Fact]
+    public void A_version_or_a_whole_package_can_be_removed()
+    {
+        var old = LibraryPackages.Add(_library, Package(version: "3.1"), null);
+        var middle = LibraryPackages.Add(_library, Package(version: "3.2"), null, target: new(VersionOf: old.PackageId));
+        var newest = LibraryPackages.Add(_library, Package(version: "3.3"), null, target: new(VersionOf: old.PackageId));
+        var variant = LibraryPackages.Add(_library, Package(version: "3.3-n"), "North", target: new(VariantOf: old.PackageId));
+        var tenant = Guid.NewGuid();
+        LibraryZones.SetTenant(_library, new(tenant, "Tenant"));
+        LibraryTargets.Set(_library, new(old.PackageId, tenant, LibraryAudience.Test, null, [new() { GroupId = "g1", GroupName = "SG" }]));
+        string Folder(LibraryVersion v) => LibraryStore.VersionFolder(_library.Folder, v.VersionId);
+
+        var library = LibraryPackages.Remove(_library, old.PackageId, newest.VersionId);
+        Assert.Equal("3.2", library.Summaries[old.PackageId].Version);
+        Assert.Equal("Contoso", library.Summaries[old.PackageId].Publisher);
+        Assert.False(Directory.Exists(Folder(newest)));
+        LibraryPackages.Read(library, middle.VersionId, verify: true);
+        Assert.Throws<LibraryStorageException>(() => LibraryPackages.Remove(_library, old.PackageId, newest.VersionId));
+        Assert.Throws<LibraryStorageException>(() => LibraryPackages.Remove(_library, old.PackageId, variant.VersionId)); // of another package
+        library = LibraryPackages.Remove(_library, old.PackageId, old.VersionId);
+        Assert.Equal("3.2", library.Summaries[old.PackageId].Version);
+        Assert.Single(library.Targets);
+
+        // The same version can come back: nothing of it is left.
+        LibraryPackages.Add(_library, Package(version: "3.3"), null, target: new(VersionOf: old.PackageId));
+
+        library = LibraryPackages.Remove(_library, old.PackageId);
+        Assert.Equal([variant.PackageId], library.PackageIds);
+        Assert.Equal(variant.VersionId, library.Versions.Single().VersionId);
+        Assert.Equal((0, 0), (library.Variants.Count, library.Targets.Count));
+        Assert.Single(library.Tenants);
+        Assert.Equal([Folder(variant)], Directory.GetDirectories(Path.Combine(_library.Folder, "versions")));
+
+        // The last version cannot go alone.
+        library = LibraryPackages.Remove(_library, variant.PackageId, variant.VersionId);
+        Assert.Equal((0, 0, 0), (library.PackageIds.Count, library.Versions.Count, library.Summaries.Count));
+        Assert.Throws<LibraryStorageException>(() => LibraryPackages.Remove(_library, variant.PackageId));
+    }
+
+    [Fact]
+    public void Only_who_edits_the_library_can_remove_and_a_damaged_version_can_go()
+    {
+        var version = LibraryPackages.Add(_library, Package(), null);
+        using (LibraryWriter.Acquire(_library, _temp.CreateSubdirectory("pc").FullName))
+            Assert.Throws<LibraryStorageException>(() => LibraryPackages.Remove(_library, version.PackageId));
+        Assert.Throws<LibraryStorageException>(() => LibraryPackages.Remove(_library with { Mode = LibraryMode.NetworkShare }, version.PackageId));
+        Assert.Single(Open().Versions);
+        LibraryZones.SetTenant(_library, new(Guid.NewGuid(), "Tenant"));
+        Directory.Delete(LibraryStore.VersionFolder(_library.Folder, version.VersionId), recursive: true);
+        Assert.Empty(LibraryPackages.Remove(_library, version.PackageId).PackageIds);
+    }
 }

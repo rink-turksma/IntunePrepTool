@@ -173,6 +173,8 @@ internal static partial class Program
     [STAThread]
     private static void Main(string[] args)
     {
+        // Without this, an error in an event waits for a click in a dialog that nobody sees, and says nothing about where it happened.
+        Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
         if (args is ["--library-add"]) { CheckLibraryAdd(); return; }
         if (args is ["--promote"]) { CheckPromote(); return; }
         if (args is ["--package-status"]) { CheckPackageStatus(); return; }
@@ -214,6 +216,20 @@ internal static partial class Program
             {
                 ApplicationConfiguration.Initialize();
                 CheckUploadRequest();
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine(ex);
+                Environment.ExitCode = 1;
+            }
+            return;
+        }
+        if (args is ["--customers"])
+        {
+            try
+            {
+                ApplicationConfiguration.Initialize();
+                CheckCustomers();
             }
             catch (Exception ex)
             {

@@ -21,7 +21,7 @@ internal sealed class DetailsStep : WizardStep
 
     public DetailsStep(IReadOnlyList<string> customers)
     {
-        _customer.Items.AddRange(customers.Cast<object>().ToArray());
+        _customer.Items.AddRange([Core.Customers.Customer.AllName, .. customers]);
 
         var nameFrame = InputFrame.ForText(out _name, placeholder: "e.g. Contoso Reader");
         var versionFrame = InputFrame.ForText(out _version, "1.0.0");
@@ -33,7 +33,7 @@ internal sealed class DetailsStep : WizardStep
         left.Controls.Add(Ui.Field("Publisher", publisherFrame, null, InputWidth));
 
         var right = Ui.Stack();
-        right.Controls.Add(Ui.Field("Customer", _customer, "Packages are stored in the customer's package folder.", InputWidth));
+        right.Controls.Add(Ui.Field("Customer", _customer, "Packages are stored in this customer's package folder. All organizations: one package for all your tenants.", InputWidth));
 
         var columns = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, ColumnCount = 2, BackColor = Color.Transparent };
         columns.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, InputWidth + S(48)));
@@ -72,7 +72,7 @@ internal sealed class DetailsStep : WizardStep
         _name.Text = state.Name;
         _version.Text = state.Version;
         _publisher.Text = state.Publisher;
-        _customer.Text = state.CustomerName ?? string.Empty;
+        _customer.Text = state.CustomerName ?? Core.Customers.Customer.AllName;
         _dependency.Checked = state.UserAppDependsOnSystemApp;
         _dependency.Visible = state.Targets.Any(t => t.Context == InstallContext.User) && state.Targets.Any(t => t.Context == InstallContext.System);
 
@@ -114,7 +114,7 @@ internal sealed class DetailsStep : WizardStep
         state.Name = _name.Text;
         state.Version = _version.Text;
         state.Publisher = _publisher.Text;
-        state.CustomerName = string.IsNullOrWhiteSpace(_customer.Text) ? null : _customer.Text;
+        state.CustomerName = Core.Customers.Customer.Named(_customer.Text);
         state.UserAppDependsOnSystemApp = _dependency.Checked;
         foreach (var target in state.Targets)
             state.SetAppName(target, _appNames.TryGetValue(target, out var box) ? box.Text : null);
@@ -146,7 +146,7 @@ internal sealed class SummaryStep : WizardStep
         var facts = new StackCard { Padding = new Padding(S(20), S(16), S(20), S(12)) };
         facts.Add(FactRow("Package", $"{state.Name.Trim()}  {state.Version.Trim()}"), stretch: false);
         if (!string.IsNullOrWhiteSpace(state.Publisher)) facts.Add(FactRow("Publisher", state.Publisher.Trim()), stretch: false);
-        facts.Add(FactRow("Customer", string.IsNullOrWhiteSpace(state.CustomerName) ? "—" : state.CustomerName.Trim()), stretch: false);
+        facts.Add(FactRow("Customer", state.CustomerName ?? Core.Customers.Customer.AllName), stretch: false);
         facts.Add(FactRow("Mode", state.MultiMode ? "Multi" : $"Simple  ·  {state.SimpleTarget.Context.DisplayName()}, {state.SimpleTarget.Architecture.DisplayName()}"), stretch: false);
         facts.Add(FactRow("Output", $"{state.AppCount} Win32 app(s), each with its own .intunewin"), stretch: false);
         _page.Add(facts);

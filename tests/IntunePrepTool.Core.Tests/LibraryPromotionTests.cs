@@ -13,7 +13,7 @@ public sealed class LibraryPromotionTests : IDisposable
     private readonly DirectoryInfo _temp = Directory.CreateTempSubdirectory("ipt library promotion ");
     private readonly LibraryLocation _library;
     private readonly Guid _package, _v31, _v32, _zone, _noord = Guid.NewGuid();
-    private static readonly (string, string, string[])[] OneApp = [(Sys, "Editor", [])];
+    private static readonly PackageAppInfo[] OneApp = [new(Sys, "Editor", [])];
 
     public LibraryPromotionTests()
     {
@@ -57,7 +57,7 @@ public sealed class LibraryPromotionTests : IDisposable
     private Task<PromotionReading> Read(FakeIntune fake, params string[] missing) =>
         LibraryPromotion.ReadAsync(Open(), _package, _noord, ["Noord"], new IntuneDirectory(new HttpClient(fake), "token"), [], missing, default);
 
-    private async Task<PromotionTenant> Plan(FakeIntune fake, LibraryAudience audience, Guid? version = null, (string, string, string[])[]? apps = null)
+    private async Task<PromotionTenant> Plan(FakeIntune fake, LibraryAudience audience, Guid? version = null, PackageAppInfo[]? apps = null)
     {
         var (revision, files) = (Open().Revision, Directory.GetFiles(_library.Folder).Length);
         var plan = LibraryPromotion.Plan(Open(), version ?? _v32, _zone, audience, apps ?? OneApp, [await Read(fake)]);
@@ -74,9 +74,10 @@ public sealed class LibraryPromotionTests : IDisposable
     {
         var tenant = await Plan(Intune(("app-31", "3.1", [Group("t1"), Group("p1"), Group("p2")])), LibraryAudience.Test);
         Assert.Equal(PromotionState.Ready, tenant.State);
-        Assert.Equal("Publish 3.2, Add 3.2 t1, Remove 3.1 t1", Steps(tenant));
-        Assert.Equal("app-31", tenant.Steps[2].AppId);
-        Assert.Null(tenant.Steps[1].AppId);
+        Assert.Equal("Publish 3.2, Supersede 3.1, Add 3.2 t1, Remove 3.1 t1", Steps(tenant));
+        Assert.Equal(("app-31", "app-31"), (tenant.Steps[1].AppId, tenant.Steps[3].AppId));
+        Assert.Null(tenant.Steps[2].AppId);
+        Assert.EndsWith("Intune uninstalls it first", tenant.Steps[1].Text);
         // Production keeps what it has, and the plan says so.
         Assert.Contains("Editor 3.1 stays for Group: SG p1.", tenant.Notes.Select(n => n.Replace("SG-Win-Devices", "SG p1")));
     }
@@ -86,11 +87,13 @@ public sealed class LibraryPromotionTests : IDisposable
     {
         var fake = Intune(("app-32", "3.2", [Group("t1")]), ("app-31", "3.1", [Group("p1"), Group("p2")]));
         var tenant = await Plan(fake, LibraryAudience.Production);
-        Assert.Equal("Add 3.2 p1, Add 3.2 p2, Remove 3.1 p1, Remove 3.1 p2", Steps(tenant));
-        Assert.All(tenant.Steps.Take(2), s => Assert.Equal("app-32", s.AppId));
+        Assert.Equal("Supersede 3.1, Add 3.2 p1, Add 3.2 p2, Remove 3.1 p1, Remove 3.1 p2", Steps(tenant));
+        Assert.All(tenant.Steps.Skip(1).Take(2), s => Assert.Equal("app-32", s.AppId));
         // Nothing left to do afterwards.
         tenant = await Plan(Intune(("app-32", "3.2", [Group("t1"), Group("p1"), Group("p2")]), ("app-31", "3.1", [])), LibraryAudience.Production);
         Assert.Equal((PromotionState.UpToDate, "Keep 3.2 p1, Keep 3.2 p2"), (tenant.State, Steps(tenant)));
+        // Who has it already is left alone, also without supersedence. The plan says so.
+        Assert.Contains(tenant.Notes, n => n.Contains("does not supersede 3.1"));
     }
 
     [Fact]
@@ -164,12 +167,17 @@ public sealed class LibraryPromotionTests : IDisposable
     [Fact]
     public async Task Apps_that_others_need_come_along_without_an_assignment()
     {
-        LibraryTargets.Set(_library, new(_package, _noord, LibraryAudience.Test, Sys, []));
-        (string, string, string[])[] apps = [(Sys, "Editor (System)", []), (User, "Editor (User)", [Sys])];
+        // The groups of the package are for the last app. The other one needs no choice.
+        PackageAppInfo[] apps = [new(Sys, "Editor (System)", []), new(User, "Editor (User)", [Sys])];
         var tenant = await Plan(Intune(), LibraryAudience.Test, apps: apps);
         Assert.Equal("Publish 3.2, Publish 3.2, Add 3.2 t1", Steps(tenant));
-        Assert.Contains(tenant.Notes, n => n.Contains("installs it for the app that depends on it"));
-        (string, string, string[])[] separate = [(Sys, "Editor (System)", []), (User, "Editor (User)", [])];
+        Assert.Contains(tenant.Notes, n => n.Contains("installs it for Editor (User), which depends on it"));
+        // From before: both apps of the old version have the group. Both lose it, only the last one is superseded.
+        var fake = Intune(("app-31", "3.1", [Group("t1")]), ("app-u31", "3.1", [Group("t1")]));
+        LibraryStatus.Save(_library, [new(_package, _noord, User, "app-u31", "Editor (User)", "3.1", true, [], DateTime.UtcNow)]);
+        Assert.Equal("Publish 3.2, Remove 3.1 t1, Publish 3.2, Supersede 3.1, Add 3.2 t1, Remove 3.1 t1", Steps(await Plan(fake, LibraryAudience.Test, apps: apps)));
+        LibraryTargets.Set(_library, new(_package, _noord, LibraryAudience.Test, Sys, []));
+        PackageAppInfo[] separate = [new(Sys, "Editor (System)", []), new(User, "Editor (User)", [])];
         tenant = await Plan(Intune(), LibraryAudience.Test, apps: separate);
         Assert.Equal("Publish 3.2, Add 3.2 t1", Steps(tenant));
         Assert.Contains(tenant.Notes, n => n.Contains("left out"));
@@ -180,7 +188,35 @@ public sealed class LibraryPromotionTests : IDisposable
     {
         var fake = Intune(("app-32", "3.2", []));
         fake.Relationships["app-32"] = new JsonArray(new JsonObject { ["@odata.type"] = "#microsoft.graph.mobileAppSupersedence", ["targetId"] = "x", ["targetDisplayName"] = "Old Editor", ["targetDisplayVersion"] = "2.0", ["targetType"] = "child" });
-        Assert.Contains("Editor 3.2 also replaces Old Editor 2.0 in Intune.", (await Plan(fake, LibraryAudience.Test)).Notes);
+        Assert.Contains("Editor 3.2 already supersedes Old Editor 2.0 in Intune.", (await Plan(fake, LibraryAudience.Test)).Notes);
+    }
+
+    [Fact]
+    public async Task Only_older_versions_that_are_not_superseded_yet_are_named_and_no_more_than_Intune_allows()
+    {
+        static JsonArray Older(string id) => new(new JsonObject { ["@odata.type"] = "#microsoft.graph.mobileAppSupersedence", ["targetId"] = id, ["targetType"] = "child" });
+        // 3.1 supersedes 3.0 already. 4.0 is newer and has nothing to do with it.
+        LibraryStatus.Save(_library, [.. new[] { ("app-30", "3.0"), ("app-40", "4.0") }.Select(a => new LibraryTenantApp(_package, _noord, Sys, a.Item1, "Editor", a.Item2, true, [], DateTime.UtcNow))]);
+        var fake = Intune(("app-31", "3.1", [Group("t1")]), ("app-30", "3.0", []), ("app-40", "4.0", []));
+        fake.Relationships["app-31"] = Older("app-30");
+        Assert.Equal("Publish 3.2, Supersede 3.1, Add 3.2 t1, Remove 3.1 t1", Steps(await Plan(fake, LibraryAudience.Test)));
+        // Another choice of the user, in the same place.
+        var step = LibraryPromotion.Plan(Open(), _v32, _zone, LibraryAudience.Test, OneApp, [await Read(fake)], replace: false).Tenants[0].Steps[1];
+        Assert.EndsWith("installs over it", step.Text);
+
+        // Linked the other way around by hand: Intune does not accept a circle.
+        fake = Intune(("app-32", "3.2", []), ("app-31", "3.1", [Group("t1")]));
+        fake.Relationships["app-31"] = Older("app-32");
+        var tenant = await Plan(fake, LibraryAudience.Test);
+        Assert.Equal("Add 3.2 t1, Remove 3.1 t1", Steps(tenant));
+        Assert.Contains(tenant.Notes, n => n.Contains("is not superseded"));
+
+        var many = Enumerable.Range(1, 12).Select(i => ($"old-{i}", $"2.{i}")).ToArray();
+        LibraryStatus.Save(_library, [.. many.Select(a => new LibraryTenantApp(_package, _noord, Sys, a.Item1, "Editor", a.Item2, true, [], DateTime.UtcNow))]);
+        tenant = await Plan(Intune([.. many.Select(a => (a.Item1, a.Item2, Array.Empty<AppAssignment>()))]), LibraryAudience.Test);
+        Assert.Equal(10, tenant.Steps.Count(s => s.Kind == PromotionStepKind.Supersede));
+        Assert.Equal(["2.12", "2.11"], tenant.Steps.Where(s => s.Kind == PromotionStepKind.Supersede).Take(2).Select(s => s.Version));
+        Assert.Equal(2, tenant.Notes.Count(n => n.Contains("Intune allows 10")));
     }
 
     [Fact]
@@ -197,5 +233,34 @@ public sealed class LibraryPromotionTests : IDisposable
         plan = LibraryPromotion.Plan(Open(), variant.VersionId, _zone, LibraryAudience.Test, OneApp, [reading]);
         Assert.Equal((PromotionState.NotApplicable, PromotionState.Blocked), (plan.Tenants[0].State, plan.Tenants[1].State));
         Assert.Throws<LibraryStorageException>(() => LibraryPromotion.Plan(Open(), Guid.NewGuid(), _zone, LibraryAudience.Test, OneApp, []));
+    }
+
+    [Fact]
+    public async Task Two_zones_of_one_tenant_can_have_different_versions()
+    {
+        var second = LibraryZones.Add(_library, "Update zone B").Zones[1].ZoneId;
+        LibraryZones.SetTenant(_library, Open().Tenants[0].WithZones([_zone, second]));
+        LibraryTargets.Set(_library, new(_package, _noord, LibraryAudience.Test, null, [Group("t9")], ZoneId: second));
+        LibraryTargets.Set(_library, new(_package, _noord, LibraryAudience.Production, null, [Everyone, Group("t1", exclude: true), Group("p1", exclude: true), Group("p2", exclude: true), Group("t9", exclude: true)], ZoneId: second));
+        async Task<PromotionTenant> Of(FakeIntune fake, Guid zone, LibraryAudience audience, Guid version) =>
+            Assert.Single(LibraryPromotion.Plan(Open(), version, zone, audience, OneApp, [await Read(fake)]).Tenants);
+
+        // Zone A gets the new version. Everyone in zone B keeps the old one, and nobody gets two.
+        var fake = Intune(("app-31", "3.1", [Group("t1"), Group("p1"), Group("p2"), Everyone, Group("t9")]));
+        Assert.Contains("would get two versions", Assert.Single((await Of(fake, _zone, LibraryAudience.Test, _v32)).Blockers));
+        fake = Intune(("app-31", "3.1", [Group("p1"), Group("p2"), Everyone, Group("t1", exclude: true), Group("t9")]));
+        var tenant = await Of(fake, _zone, LibraryAudience.Test, _v32);
+        Assert.Equal("Publish 3.2, Supersede 3.1, Add 3.2 t1", Steps(tenant));
+        Assert.Contains(tenant.Notes, n => n.Contains("stays for All devices"));
+
+        // Zone B uses the app that zone A has, without touching the groups of zone A.
+        fake = Intune(("app-32", "3.2", [Group("t1")]), ("app-31", "3.1", [Everyone, Group("t9"), Group("t1", exclude: true), Group("p1", exclude: true), Group("p2", exclude: true)]));
+        Assert.Equal("Supersede 3.1, Add 3.2 t9, Remove 3.1 t9", Steps(await Of(fake, second, LibraryAudience.Test, _v32)));
+        tenant = await Of(fake, second, LibraryAudience.Production, _v32);
+        Assert.Equal("Supersede 3.1, Add 3.2 AllDevices, Add 3.2 p1, Add 3.2 p2, Add 3.2 t9, Remove 3.1 AllDevices", Steps(tenant));
+        Assert.Contains(tenant.Notes, n => n.Contains("SG-Win-Devices stays included") && n.Contains("another zone"));
+        // Without groups of its own a zone has nothing to roll out.
+        LibraryTargets.Set(_library, new(_package, _noord, LibraryAudience.Test, null, [], ZoneId: second));
+        Assert.Contains("No groups chosen.", (await Of(fake, second, LibraryAudience.Test, _v32)).Blockers);
     }
 }

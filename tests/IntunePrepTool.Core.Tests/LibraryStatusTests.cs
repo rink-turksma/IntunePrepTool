@@ -11,7 +11,7 @@ namespace IntunePrepTool.Core.Tests;
 public sealed class LibraryStatusTests : IDisposable
 {
     private const string Key = "System-x64";
-    private static readonly (string, string)[] Apps = [(Key, "Editor")];
+    private static readonly PackageAppInfo[] Apps = [new(Key, "Editor", [])];
     private readonly DirectoryInfo _temp = Directory.CreateTempSubdirectory("ipt library status ");
     private readonly LibraryLocation _library;
     private readonly Guid _package, _noord = Guid.NewGuid();

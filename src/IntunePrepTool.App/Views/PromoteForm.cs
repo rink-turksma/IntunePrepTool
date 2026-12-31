@@ -35,6 +35,7 @@ internal sealed class PromoteForm : DialogForm
     internal readonly ModernComboBox Zone = new() { AccessibleName = "Zone" };
     internal readonly ModernRadioButton Test = new() { Text = "Test", AutoSize = true };
     internal readonly ModernRadioButton Production = new() { Text = "Production", AutoSize = true };
+    internal readonly ModernComboBox Older = new() { AccessibleName = "Older version" };
     internal readonly ModernButton Review = new("Review", ButtonVariant.Primary, Icons.Search);
     internal readonly ActionTable Tenants = new("Tenants", ("Tenant", 170), ("Organization", 150), ("Status", 130), ("What would happen", 330)) { Dock = DockStyle.Fill, Margin = Padding.Empty };
     internal readonly TextBox Details = new()
@@ -66,7 +67,7 @@ internal sealed class PromoteForm : DialogForm
         BackColor = Theme.Canvas;
         Icon = Theme.AppIcon;
         ClientSize = new Size(S(940), S(660));
-        MinimumSize = new Size(S(800), S(650));
+        MinimumSize = new Size(S(900), S(660));
         Padding = new Padding(S(24), S(18), S(24), S(16));
 
         var layout = _layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 6 };
@@ -77,15 +78,16 @@ internal sealed class PromoteForm : DialogForm
 
         var intro = Ui.Stack();
         intro.Controls.Add(Ui.Text($"Promote {entry.Name}", Theme.Title, Theme.Text, S(880)).With(l => l.UseMnemonic = false));
-        intro.Controls.Add(Ui.Secondary("See what it takes to give one version to a zone. Nothing changes in Intune until you roll it out, one tenant at a time.", S(880)).With(l => l.Margin = new Padding(0, S(4), 0, S(12))));
+        intro.Controls.Add(Ui.Secondary("The chosen version supersedes older versions in Intune. The groups of this zone move to it: older versions lose their assignment for these groups. " +
+            "Other groups and zones keep what they have. Nothing changes until you roll it out, one tenant at a time.", S(880)).With(l => l.Margin = new Padding(0, S(4), 0, S(12))));
         layout.Controls.Add(intro, 0, 0);
 
         var choices = new Card { Dock = DockStyle.Fill, Padding = new Padding(S(16), S(12), S(16), S(10)), Margin = new Padding(0, 0, 0, S(12)), Height = S(86) };
-        var fields = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 4, RowCount = 2, BackColor = Color.Transparent };
-        foreach (var style in new ColumnStyle[] { new(SizeType.Percent, 50), new(SizeType.Percent, 50), new(SizeType.AutoSize), new(SizeType.AutoSize) }) fields.ColumnStyles.Add(style);
+        var fields = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 5, RowCount = 2, BackColor = Color.Transparent };
+        foreach (var style in new ColumnStyle[] { new(SizeType.Percent, 50), new(SizeType.Percent, 50), new(SizeType.AutoSize), new(SizeType.Absolute, S(206)), new(SizeType.AutoSize) }) fields.ColumnStyles.Add(style);
         fields.RowStyles.Add(new(SizeType.AutoSize));
         fields.RowStyles.Add(new(SizeType.AutoSize));
-        foreach (var (title, column) in new[] { ("1   Version", 0), ("2   Zone", 1), ("3   For", 2) })
+        foreach (var (title, column) in new[] { ("1   Version", 0), ("2   Zone", 1), ("3   For", 2), ("4   Older version", 3) })
             fields.Controls.Add(new Label { Text = title, AutoSize = true, Font = Theme.BodyStrong, ForeColor = Theme.Text, Margin = new Padding(0, 0, 0, S(4)) }, column, 0);
         Version.Dock = Zone.Dock = DockStyle.Top;
         Version.Margin = Zone.Margin = new Padding(0, 0, S(16), 0);
@@ -97,7 +99,12 @@ internal sealed class PromoteForm : DialogForm
         Production.Margin = Padding.Empty;
         audience.Controls.AddRange([Test, Production]);
         fields.Controls.Add(audience, 2, 1);
-        fields.Controls.Add(Review, 3, 1);
+        Older.Dock = DockStyle.Top;
+        Older.Margin = new Padding(0, 0, S(16), 0);
+        Older.Items.AddRange(["Uninstall it first", "Install over it"]);
+        Older.SelectedIndex = 0;
+        fields.Controls.Add(Older, 3, 1);
+        fields.Controls.Add(Review, 4, 1);
         choices.Controls.Add(fields);
         layout.Controls.Add(choices, 0, 1);
         layout.Controls.Add(_message, 0, 2);
@@ -124,10 +131,11 @@ internal sealed class PromoteForm : DialogForm
 
         Version.Items.AddRange([.. _versions.Select(v => (object)v.Version)]);
         Version.SelectedIndex = Math.Max(_versions.Length > 0 ? 0 : -1, Array.FindIndex(_versions, v => v.VersionId == versionId));
-        Zone.Items.AddRange([.. library.Zones.Select(z => (object)$"{z.Name}  ·  {library.Tenants.Count(t => t.ZoneId == z.ZoneId)} tenant(s)")]);
+        Zone.Items.AddRange([.. library.Zones.Select(z => (object)$"{z.Name}  ·  {library.Tenants.Count(t => t.Zones.Contains(z.ZoneId))} tenant(s)")]);
         // No zone and no audience beforehand: both are a decision of the user.
         Version.SelectedIndexChanged += (_, _) => Forget();
         Zone.SelectedIndexChanged += (_, _) => Forget();
+        Older.SelectedIndexChanged += (_, _) => Forget();
         Test.CheckedChanged += (_, _) => Forget();
         Production.CheckedChanged += (_, _) => Forget();
         Review.Click += async (_, _) => await ReviewAsync();
@@ -159,7 +167,7 @@ internal sealed class PromoteForm : DialogForm
     private void ShowState()
     {
         var chosen = Version.SelectedIndex >= 0 && Zone.SelectedIndex >= 0 && (Test.Checked || Production.Checked);
-        Version.Enabled = Zone.Enabled = Test.Enabled = Production.Enabled = !Busy;
+        Version.Enabled = Zone.Enabled = Older.Enabled = Test.Enabled = Production.Enabled = !Busy;
         Review.Enabled = chosen && !Busy;
         RollOut.Enabled = !Busy && Picked is { State: PromotionState.Ready };
         if (!Busy) _state.Text = Plan != null ? Picked is { State: PromotionState.Ready } ready ? $"Roll out changes only {ready.Tenant.Name}." : "" : chosen ? "Review reads the tenants in this zone." : "Choose a version, a zone, and Test or Production.";
@@ -265,15 +273,15 @@ internal sealed class PromoteForm : DialogForm
         ShowState();
         try
         {
-            var apps = await Task.Run(() => LibraryPackages.Apps(_library, version.VersionId, []));
+            var apps = await Task.Run(() => LibraryPackages.AppList(_library, version.VersionId));
             var readings = new List<PromotionReading>();
-            foreach (var tenant in LibraryTargets.Tenants(_library, _entry.PackageId).Where(t => t.OwnVariant is null && t.Tenant.ZoneId == zone.ZoneId).Select(t => t.Tenant))
+            foreach (var tenant in LibraryTargets.Tenants(_library, _entry.PackageId).Where(t => t.OwnVariant is null && t.ZoneId == zone.ZoneId).Select(t => t.Tenant))
             {
                 _state.Text = $"Reading {tenant.Name}…";
                 readings.Add(await ReadAsync(tenant));
                 if (_lifetime.IsCancellationRequested) return;
             }
-            Plan = LibraryPromotion.Plan(_library, version.VersionId, zone.ZoneId, audience, [.. apps.Select(a => (a.AppKey, a.Name, a.DependsOn))], readings);
+            Plan = LibraryPromotion.Plan(_library, version.VersionId, zone.ZoneId, audience, apps, readings, Older.SelectedIndex == 0);
             _tenants = [.. Plan.Tenants];
             _loading = true;
             Tenants.Reload(Rows(), _tenants.Length > 0 ? 0 : -1);
@@ -322,7 +330,7 @@ internal sealed class PromoteForm : DialogForm
         string? Count(PromotionStepKind kind, string one, string more) => tenant.Steps.Count(s => s.Kind == kind) switch { 0 => null, 1 => "1 " + one, var n => $"{n} {more}" };
         return string.Join(", ", new[]
         {
-            Count(PromotionStepKind.Publish, "new app", "new apps"), Count(PromotionStepKind.Add, "assignment added", "assignments added"),
+            Count(PromotionStepKind.Publish, "new app", "new apps"), Count(PromotionStepKind.Supersede, "older app superseded", "older apps superseded"), Count(PromotionStepKind.Add, "assignment added", "assignments added"),
             Count(PromotionStepKind.Change, "changed", "changed"), Count(PromotionStepKind.Remove, "removed from another version", "removed from another version")
         }.OfType<string>());
     }

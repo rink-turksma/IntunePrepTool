@@ -54,7 +54,7 @@ internal sealed class AddToLibraryForm : DialogForm
 
         var intro = Ui.Stack();
         intro.Controls.Add(Ui.Text("Add to library", Theme.Title));
-        intro.Controls.Add(Ui.Text("Copies the package to the library with its source files, .intunewin and detection script. If there is no current .intunewin, it is created now. Your own package does not change.",
+        intro.Controls.Add(Ui.Text("Copies the package to the library with its source files, .intunewin, detection script and documentation. If there is no current .intunewin, it is created now. Your own package does not change.",
             Theme.Body, Theme.TextSecondary, S(560)).With(l => l.Margin = new Padding(0, S(4), 0, S(12))));
         layout.Controls.Add(intro, 0, 0);
 
@@ -64,7 +64,7 @@ internal sealed class AddToLibraryForm : DialogForm
             .With(l => { l.UseMnemonic = false; l.Margin = new Padding(0, S(2), 0, S(12)); }), stretch: false);
         Scope.Items.AddRange([Shared, .. _organizations.Select(o => "Only for " + o)]);
         Scope.Width = S(440);
-        card.Add(Ui.Field("Available for", Scope, "The list comes from Settings → Organizations. This does not restrict who can open the library.", S(500)), stretch: false);
+        card.Add(Ui.Field("Available for", Scope, "The list comes from Settings → Organizations / Customers. This does not restrict who can open the library.", S(500)), stretch: false);
         Place.Width = S(440);
         card.Add(Ui.Field("Add as", Place, "A version in the library never changes. A changed package gets its own version number.", S(500)), stretch: false);
         layout.Controls.Add(card, 0, 1);
@@ -94,10 +94,10 @@ internal sealed class AddToLibraryForm : DialogForm
             _cts.Cancel();
         };
         // A package of one organization never becomes shared by accident. Without an organization a next version follows
-        // the entry it came from. Otherwise the user decides.
+        // the entry it came from, and any other package is for everyone.
         var origin = project.LibraryPackageId is { } id ? snapshot.Summaries.GetValueOrDefault(id) : null;
         var owner = project.CustomerName?.Trim() is { Length: > 0 } customer ? customer : origin?.Organization;
-        Scope.SelectedIndex = owner is null ? (origin is null ? -1 : 0) :
+        Scope.SelectedIndex = owner is null ? 0 :
             Array.FindIndex(_organizations, o => o.Equals(owner, StringComparison.OrdinalIgnoreCase)) is >= 0 and var own ? own + 1 : -1;
         ScopeChanged();
     }

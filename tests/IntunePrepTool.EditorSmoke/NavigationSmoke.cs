@@ -3,7 +3,7 @@ using System.Reflection;
 internal static partial class Program
 {
     private static readonly string[] MenuTitles = ["Home", "Package Library", "New package", "Update existing package", "Package editor", "Build & test", "Upload",
-        "Download", "Tools", "Prerequisites", "Organizations", "Tenants", "Tenant zones", "Library", "Templates", "AI: skills & MCP", "Appearance", "Help"];
+        "Download", "Tools", "Prerequisites", "Organizations / Customers", "Tenants", "Tenant zones", "Library", "Templates", "AI: skills & MCP", "Appearance", "Help"];
 
     private static Control CreateNavigation(Assembly app)
     {

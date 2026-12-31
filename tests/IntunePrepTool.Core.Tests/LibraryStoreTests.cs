@@ -20,7 +20,7 @@ public sealed class LibraryStoreTests : IDisposable
     {
         var created = LibraryStore.CreateLocal(Root);
         Assert.NotEqual(Guid.Empty, created.LibraryId);
-        Assert.Equal(1, created.SchemaVersion);
+        Assert.Equal(LibraryStore.CatalogSchema, created.SchemaVersion);
         Assert.Equal(0, created.Revision);
         Assert.Empty(created.PackageIds);
         var files = new[] { Manifest, Catalog };
@@ -78,7 +78,7 @@ public sealed class LibraryStoreTests : IDisposable
     {
         LibraryStore.CreateLocal(Root);
         var file = manifest ? Manifest : Catalog;
-        const string future = """{"schemaVersion":2,"futureLayout":true}""";
+        const string future = """{"schemaVersion":3,"futureLayout":true}""";
         File.WriteAllText(file, future);
         Fails(LibraryError.UnsupportedSchema, () => LibraryStore.Open(Root));
         Assert.Equal(future, File.ReadAllText(file));
@@ -190,7 +190,7 @@ public sealed class LibraryStoreTests : IDisposable
         using var elsewhere = new TemporaryFolder();
         var index = new LibraryIndex(id, elsewhere.Path);
         index.Synchronize(LibraryStore.Open(Root));
-        void Point(int revision) => File.WriteAllText(Manifest, $$"""{ "schemaVersion": 1, "libraryId": "{{id}}", "revision": {{revision}}, "catalog": "catalog-{{revision}}.json" }""");
+        void Point(int revision) => File.WriteAllText(Manifest, $$"""{ "schemaVersion": 2, "libraryId": "{{id}}", "revision": {{revision}}, "catalog": "catalog-{{revision}}.json" }""");
 
         // library.json is gone: the catalog with the highest number has everything.
         File.WriteAllText(Manifest, "{ dam");

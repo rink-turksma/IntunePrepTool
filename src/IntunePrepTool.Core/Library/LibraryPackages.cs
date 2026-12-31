@@ -1,6 +1,8 @@
 using System.Security.Cryptography;
 using System.Text;
+using System.Collections.Concurrent;
 using IntunePrepTool.Core.Building;
+using IntunePrepTool.Core.Documentation;
 using IntunePrepTool.Core.Packaging;
 using IntunePrepTool.Core.Packaging.Components;
 using IntunePrepTool.Core.Persistence;
@@ -20,10 +22,16 @@ public sealed record LibraryVersionInfo(int SchemaVersion, Guid LibraryId, Guid 
 /// <summary>What Intune needs for one Win32 app. The paths are in the folder of the version, and also in the list of files.</summary>
 public sealed record LibraryAppBuild(string AppKey, string File, string Detection, DateTime BuiltUtc);
 
-/// <summary>Makes the .intunewin of an app that has no current one.</summary>
+/// <summary>Makes what every version gets: the .intunewin of an app that has no current one, and the documentation.</summary>
 /// <param name="Builder">Null: the Win32 Content Prep Tool is not installed.</param>
 public sealed record LibraryBuildTool(IIntuneWinBuilder? Builder, Customers.ICustomerRepository Customers)
 {
+    /// <summary>The Word template of the user. Null: the standard one.</summary>
+    public string? Template { get; init; }
+
+    /// <summary>What the user should know although it went well, for example that the template could not be read.</summary>
+    public ConcurrentQueue<string> Notes { get; } = new();
+
     public const string Missing = "The .intunewin cannot be created: the Win32 Content Prep Tool is not installed. Install it on the Prerequisites page and try again.";
 }
 
@@ -41,6 +49,12 @@ public static class LibraryPackages
 
     /// <summary>One folder per Win32 app, with the .intunewin and its detection script.</summary>
     public const string BuildsFolder = "intunewin";
+
+    /// <summary>
+    /// The Word document of the version. For people: it is not part of what goes to Intune and not in the list of files, so the version
+    /// stays usable when someone opens or completes it.
+    /// </summary>
+    public const string DocumentsFolder = "documentation";
 
     /// <summary>What must be solved before the package can be a fixed version. Reads the disk.</summary>
     public static IReadOnlyList<string> Problems(PackageProject project)
@@ -90,7 +104,7 @@ public static class LibraryPackages
     /// <param name="writer">Editing session. Required for a library on a share.</param>
     /// <param name="check">Sees exactly the package that is going to be copied, before anything is. Throws to refuse it.</param>
     /// <param name="tool">Gives every app its .intunewin and detection script: the last build when it is current, otherwise a new one.
-    /// Null: only what is current goes along.</param>
+    /// Null: only what is current goes along, without documentation.</param>
     public static LibraryVersion Add(LibraryLocation library, string packageFile, string? organization,
         CancellationToken token = default, IProgress<string>? progress = null, LibraryTarget? target = null,
         LibraryWriter? writer = null, Action<PackageProject>? check = null,
@@ -125,6 +139,7 @@ public static class LibraryPackages
             var builds = IncludeBuilds(Parse(original), staging, tool, token, progress);
             progress?.Report("Checking the copied files…");
             var files = Describe(staging, token);
+            if (tool != null) WriteDocument(staging, Placed(staging), builds, tool, token, progress);
             LibraryStore.WriteNew(staging, InfoFile, new LibraryVersionInfo(LibraryStore.CurrentSchema, library.LibraryId, version.PackageId, version.VersionId,
                 entry.Name, version.Version, entry.Publisher, organization, version.AddedUtc, files) { Builds = builds });
             if (!BlockingIo.Run(() => File.ReadAllBytes(packageFile), token).AsSpan().SequenceEqual(original))
@@ -175,6 +190,41 @@ public static class LibraryPackages
 
     /// <summary>Left behind when adding a .intunewin to a version was interrupted. Not part of the version, and replaced the next time.</summary>
     private static bool Unfinished(LibraryVersionInfo info, string path) => info.Builds is null && path.StartsWith(BuildsFolder + "/", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Makes the document in the folder of a version. The own template never stops a version from being added.</summary>
+    private static void WriteDocument(string root, PackageProject project, IEnumerable<LibraryAppBuild>? builds, LibraryBuildTool tool, CancellationToken token, IProgress<string>? progress)
+    {
+        progress?.Report("Creating the documentation…");
+        foreach (var build in builds ?? [])
+            if (project.Apps.FirstOrDefault(a => a.Key.Equals(build.AppKey, StringComparison.OrdinalIgnoreCase)) is { } app)
+                (app.LastIntuneWin, app.LastBuildUtc) = (build.File, build.BuiltUtc);
+        var data = new PackageDocument(project, Environment.UserName, DateTime.Now);
+        byte[] content;
+        try
+        {
+            var template = tool.Template is { } own ? WordTemplate.Read(own) : WordTemplate.Default();
+            if (WordTemplate.Check(template).Count is > 0 and var problems) tool.Notes.Enqueue($"The documentation template has {problems} problem(s). See Settings → Templates.");
+            content = WordTemplate.Fill(template, data);
+        }
+        catch (Exception ex) when (tool.Template is not null && ex is IOException or UnauthorizedAccessException or InvalidDataException)
+        {
+            tool.Notes.Enqueue("Your documentation template could not be read, so the document uses the standard one. See Settings → Templates.");
+            content = WordTemplate.Fill(WordTemplate.Default(), data);
+        }
+        token.ThrowIfCancellationRequested();
+        var folder = Directory.CreateDirectory(Path.Combine(root, DocumentsFolder)).FullName;
+        // Half a document never gets the real name.
+        var temp = Path.Combine(folder, "~" + Guid.NewGuid().ToString("N"));
+        File.WriteAllBytes(temp, content);
+        File.Move(temp, Path.Combine(folder, PackageDocumentation.FileName(project) + ".docx"), overwrite: true);
+    }
+
+    /// <summary>The document of a version, or null. Reads only the names in one folder.</summary>
+    public static string? Document(LibrarySnapshot library, Guid versionId) => LibraryStore.Access(() =>
+    {
+        var folder = Path.Combine(LibraryStore.VersionFolder(library.Folder, versionId), DocumentsFolder);
+        return !Directory.Exists(folder) ? null : Directory.EnumerateFiles(folder, "*.docx").Where(f => !Path.GetFileName(f).StartsWith('~')).Order(StringComparer.OrdinalIgnoreCase).FirstOrDefault();
+    });
 
     /// <summary>The last build still belongs to the package and its sources as they are now.</summary>
     private static bool IsCurrent(PackageProject project, Win32AppDefinition app, CancellationToken token)
@@ -299,10 +349,56 @@ public static class LibraryPackages
     });
 
     /// <summary>
+    /// Gives a version that was added without them its .intunewin files, detection scripts and document. The files of the package itself
+    /// never change. False when it has everything.
+    /// </summary>
+    public static bool Complete(LibraryLocation library, Guid versionId, LibraryBuildTool tool, LibraryWriter? writer = null, CancellationToken token = default, IProgress<string>? progress = null)
+    {
+        var built = AddBuilds(library, versionId, tool, writer, token, progress);
+        return AddDocument(library, versionId, tool, writer, token, progress) || built;
+    }
+
+    private static bool AddDocument(LibraryLocation library, Guid versionId, LibraryBuildTool tool, LibraryWriter? writer, CancellationToken token, IProgress<string>? progress)
+    {
+        LibraryStore.Verify(library, writer);
+        var snapshot = LibraryStore.Open(library.Folder, library.LibraryId, library.Mode);
+        if (Document(snapshot, versionId) is not null) return false;
+        var info = Info(snapshot, versionId);
+        var project = Read(snapshot, versionId, token: token);
+        LibraryStore.Editing(library, writer, (_, held) =>
+        {
+            LibraryStore.StillHeld(held);
+            WriteDocument(LibraryStore.VersionFolder(snapshot.Folder, versionId), project, info.Builds, tool, token, progress);
+        });
+        return true;
+    }
+
+    /// <summary>
+    /// Removes one version, or (without a version) the package with its versions, groups and readings. Also the files. Nothing changes in
+    /// Intune. The last version cannot go alone: then the package goes. A variant of a removed shared package stays, on its own.
+    /// </summary>
+    public static LibrarySnapshot Remove(LibraryLocation library, Guid packageId, Guid? versionId = null, LibraryWriter? writer = null)
+    {
+        writer?.Doing("removing a package or version");
+        try
+        {
+            var result = LibraryStore.Remove(library, writer, packageId, versionId, (current, version) => LibraryStore.Access(() => Info(current, version.VersionId).Publisher));
+            LibraryStore.Clean(result.Folder, library.LibraryId, library.Mode);
+            return result;
+        }
+        finally { writer?.Doing(null); }
+    }
+
+    /// <summary>Tenants that have this version, or any version of the package, assigned according to the last reading.</summary>
+    public static IReadOnlyList<string> AssignedIn(LibrarySnapshot library, Guid packageId, string? version = null) =>
+        [.. library.Apps.Where(a => a.PackageId == packageId && a.Found && (version is null || LibraryStore.Same(a.Version, version)) && a.Assignments is { Length: > 0 } rows && rows.Any(r => !r.Exclude))
+            .Select(a => library.Tenants.FirstOrDefault(t => t.TenantId == a.TenantId)?.Name).OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.CurrentCultureIgnoreCase)];
+
+    /// <summary>
     /// Gives a version that was added without them its .intunewin files and detection scripts, made from its own files. Nothing else of
     /// the version changes. False when it has them already.
     /// </summary>
-    public static bool AddBuilds(LibraryLocation library, Guid versionId, LibraryBuildTool tool, LibraryWriter? writer = null, CancellationToken token = default, IProgress<string>? progress = null)
+    private static bool AddBuilds(LibraryLocation library, Guid versionId, LibraryBuildTool tool, LibraryWriter? writer, CancellationToken token, IProgress<string>? progress)
     {
         LibraryStore.Verify(library, writer);
         var snapshot = LibraryStore.Open(library.Folder, library.LibraryId, library.Mode);
@@ -347,6 +443,9 @@ public static class LibraryPackages
         return project.Targets.Select(t => (t.Key, project.AppName(t), project.FindApp(t)!.IntuneAppIds.Where(i => tenantNames.Contains(i.Key, StringComparer.OrdinalIgnoreCase))
             .Select(i => i.Value).Where(id => !string.IsNullOrWhiteSpace(id)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray(), project.FindApp(t)!.DependsOn.ToArray())).ToArray();
     });
+
+    /// <summary>The Win32 apps of a version, in install order.</summary>
+    public static IReadOnlyList<PackageAppInfo> AppList(LibrarySnapshot library, Guid versionId) => [.. Apps(library, versionId, []).Select(a => new PackageAppInfo(a.AppKey, a.Name, a.DependsOn))];
 
     private static PackageProject Parse(byte[] content)
     {
@@ -424,7 +523,8 @@ public static class LibraryPackages
     private static LibraryFile[] Describe(string root, CancellationToken token)
     {
         var files = new List<LibraryFile>();
-        foreach (var path in Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories).Order(StringComparer.Ordinal))
+        var documents = Path.Combine(root, DocumentsFolder) + Path.DirectorySeparatorChar;
+        foreach (var path in Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories).Where(f => !f.StartsWith(documents, StringComparison.OrdinalIgnoreCase)).Order(StringComparer.Ordinal))
         {
             token.ThrowIfCancellationRequested();
             using var stream = File.OpenRead(path);

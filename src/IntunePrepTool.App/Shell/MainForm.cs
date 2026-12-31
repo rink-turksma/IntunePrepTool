@@ -170,7 +170,7 @@ internal sealed class MainForm : Form, IShell
                 return count == 0 ? null : (count, summary.MissingRequired > 0 ? Theme.Danger : Color.FromArgb(0xC2, 0x7A, 0x00));
             }
         };
-        yield return new NavItem { Key = "customers", Text = "Organizations", Glyph = Icons.People, Section = "Settings", Click = () => Commands.Execute(AppCommandId.Customers) };
+        yield return new NavItem { Key = "customers", Text = "Organizations / Customers", Glyph = Icons.People, Section = "Settings", Click = () => Commands.Execute(AppCommandId.Customers) };
         yield return new NavItem { Key = "tenants", Text = "Tenants", Glyph = Icons.Cloud, Section = "Settings", Click = () => Commands.Execute(AppCommandId.Tenants) };
         yield return new NavItem { Key = "tenant-zones", Text = "Tenant zones", Glyph = Icons.Globe, Section = "Settings", Click = () => Commands.Execute(AppCommandId.TenantZones) };
         yield return new NavItem { Key = "library-settings", Text = "Library", Glyph = Icons.Library, Section = "Settings", Click = () => Commands.Execute(AppCommandId.LibrarySettings) };
@@ -190,7 +190,7 @@ internal sealed class MainForm : Form, IShell
         Commands.Handle(AppCommandId.Home, () => ShowView(new HomeView(this, _packages)));
         Commands.Handle(AppCommandId.PackageLibrary, () => ShowView(new PackageLibraryView(Services.Settings.Library,
             () => Commands.Execute(AppCommandId.LibrarySettings), add: () => _packages.AddToLibrary(null), newVersion: _packages.NewVersionFromLibrary, editing: Services.Library, groups: _packages.ChooseGroups, status: _packages.ShowVersions, promote: _packages.Promote,
-            openFolder: _packages.OpenVersionFolder, createBuild: _packages.CreateLibraryBuild)
+            openFolder: _packages.OpenVersionFolder, createBuild: _packages.CreateLibraryBuild, openDocument: _packages.OpenVersionDocument, remove: _packages.RemoveFromLibrary)
             {
                 AskReason = holder => TakeOverForm.Ask(this, holder)
             }));
@@ -288,7 +288,7 @@ internal sealed class MainForm : Form, IShell
     private void DownloadFrom(CatalogSource source)
     {
         var name = Services.Session.Project?.CustomerName ?? Services.Session.CustomerName;
-        var root = name == null ? null : Services.Customers.Find(name)?.DownloadFolder;
+        var root = Services.Customers.For(name)?.DownloadFolder;
         if (string.IsNullOrWhiteSpace(root))
             root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
         using var picker = new PackageSearchForm(source, false, "", root);
@@ -420,7 +420,7 @@ internal sealed class MainForm : Form, IShell
         else
             _status.Package.Set($"{project.FullName}{(project.IsDirty ? " •" : string.Empty)}   {project.LayoutDescription}", Theme.Accent, Theme.AccentSubtle, Icons.Package);
 
-        _status.Customer.Set(session.CustomerName ?? "No customer", Theme.TextSecondary, Theme.NeutralSubtle, Icons.People);
+        _status.Customer.Set(session.CustomerName ?? Core.Customers.Customer.AllName, Theme.TextSecondary, Theme.NeutralSubtle, Icons.People);
 
         if (project is null && _editorView is not null && !ReferenceEquals(_currentView, _editorView))
         {

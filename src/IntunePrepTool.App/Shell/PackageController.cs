@@ -67,8 +67,7 @@ internal sealed class PackageController(IShell shell)
             throw new InvalidOperationException(remove ? "No uninstall actions configured." : "No install actions configured.");
         if (project.FilePath is null && !SaveAs()) return null;
         var root = BuildRoot(project) + (uninstall.HasValue ? "-test" : "");
-        var customer = project.CustomerName is { } name ? shell.Services.Customers.Find(name) : null;
-        var generator = new ScriptGenerator(customer?.SystemLogFolder) { UserLogFolder = customer?.UserLogFolder };
+        var generator = PackageBuild.Generator(project, shell.Services.Customers);
         var installOnly = uninstall == false && app.Components.Any(c => c is ExeComponent);
         GeneratedApp? result = null;
         using var form = new ProgressForm("Generate scripts", $"Preparing {app.DisplayName}", async (progress, ct) =>
@@ -231,7 +230,7 @@ internal sealed class PackageController(IShell shell)
             var archive = WaitForm.Run(shell.Window, "Reading the archive", _ => Core.Upload.IntuneWinFile.Read(picker.FileName));
             using var details = new ExistingInstallerForm(archive);
             if (details.ShowDialog(shell.Window) != DialogResult.OK) return;
-            var customer = Session.CustomerName is { } name ? shell.Services.Customers.Find(name) : null;
+            var customer = shell.Services.Customers.For(Session.CustomerName);
             using var form = new UploadForm(shell.Services, details.Project, customer?.DefaultTenantName, details.Installer);
             form.ShowDialog(shell.Window);
             if (form.Uploaded) shell.SetStatus($"Uploaded {details.Project.Name} from an existing archive.");
@@ -247,7 +246,7 @@ internal sealed class PackageController(IShell shell)
     /// <summary>Assignments of any Win32 app in a tenant; works without a package.</summary>
     public void ChangeAssignments()
     {
-        var customer = Session.CustomerName is { } name ? shell.Services.Customers.Find(name) : null;
+        var customer = shell.Services.Customers.For(Session.CustomerName);
         using var form = new IntuneAssignmentsForm(shell.Services, customer?.DefaultTenantName);
         form.ShowDialog(shell.Window);
         if (form.Saved) shell.SetStatus("Assignments changed in Intune.");
@@ -258,7 +257,7 @@ internal sealed class PackageController(IShell shell)
         var project = Session.Project;
         if (project is null) return;
         if (project.FilePath is null && !SaveAs()) return;
-        var customer = project.CustomerName is { } name ? shell.Services.Customers.Find(name) : null;
+        var customer = shell.Services.Customers.For(project.CustomerName);
         using var form = new UploadForm(shell.Services, project, customer?.DefaultTenantName);
         form.ShowDialog(shell.Window);
         if (!form.Uploaded && !form.Changed) return;
@@ -705,10 +704,11 @@ internal sealed class PackageController(IShell shell)
             }
             if (FindBuildTool() is null && !WaitForm.Run(shell.Window, "Checking the last build", token => LibraryPackages.HasCurrentBuilds(package, token)) && !HasBuildTool(caption)) return false;
             var snapshot = WaitForm.Run(shell.Window, "Opening the library", _ => LibraryStore.Open(library.Folder, library.LibraryId, library.Mode));
+            var tool = BuildTool;
             using var dialog = new AddToLibraryForm(library, snapshot, package, shell.Services.Customers.GetAll().Select(c => c.Name),
-                shell.Services.Library.For(library), BuildTool);
+                shell.Services.Library.For(library), tool);
             if (dialog.ShowDialog(shell.Window) != DialogResult.OK) return false;
-            shell.SetStatus($"Added {package.FullName} to the library, with its .intunewin and detection script.");
+            shell.SetStatus(string.Join(" ", [$"Added {package.FullName} to the library, with its .intunewin, detection script and documentation.", .. tool.Notes]));
             return true;
         }
         catch (OperationCanceledException) { shell.SetStatus("Cancelled."); }
@@ -785,23 +785,72 @@ internal sealed class PackageController(IShell shell)
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception) { shell.SetStatus($"Could not open folder. {ex.Message}"); }
     }
 
-    /// <summary>For a version that was added without: its .intunewin files and detection scripts. Returns true when they are there now.</summary>
-    public async Task<bool> CreateLibraryBuild(LibrarySnapshot library, Guid versionId)
+    /// <summary>Opens the documentation of a version in Word, or whatever this PC uses for it.</summary>
+    public void OpenVersionDocument(string file)
     {
-        const string caption = "Create .intunewin";
-        if (shell.Services.Settings.Library is not { } location || location.LibraryId != library.LibraryId || !HasBuildTool(caption) || !EnsureEditing(location, caption)) return false;
-        var (tool, writer) = (BuildTool, shell.Services.Library.For(location));
-        using var form = new ProgressForm(caption, "Creating the .intunewin for the library", async (progress, ct) =>
+        try
         {
-            await Task.Run(() => LibraryPackages.AddBuilds(location, versionId, tool, writer, ct, progress), ct);
-            return "The .intunewin and detection script are in the library.";
+            using var process = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(file) { UseShellExecute = true });
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception) { shell.SetStatus($"Could not open the documentation. {ex.Message}"); }
+    }
+
+    /// <summary>Removes a version or the whole package from the library, after the user chose which. Returns true when something was removed.</summary>
+    public bool RemoveFromLibrary(LibrarySnapshot library, LibraryEntry entry, Guid versionId)
+    {
+        const string caption = "Remove from library";
+        if (shell.Services.Settings.Library is not { } location || location.LibraryId != library.LibraryId) return false;
+        var versions = library.Versions.Where(v => v.PackageId == entry.PackageId).ToArray();
+        if (versions.FirstOrDefault(v => v.VersionId == versionId) is not { } version || !EnsureEditing(location, caption)) return false;
+        string Where(string? number) => LibraryPackages.AssignedIn(library, entry.PackageId, number) is { Count: > 0 } tenants
+            ? $" Still assigned in {string.Join(", ", tenants.Take(4))}{(tenants.Count > 4 ? $" and {tenants.Count - 4} more" : "")}, according to the last reading." : "";
+        var one = new TaskDialogCommandLinkButton($"Remove version {version.Version}", "The other versions and the chosen groups stay." + Where(version.Version));
+        var all = new TaskDialogCommandLinkButton(versions.Length == 1 ? $"Remove {entry.Name} {version.Version}" : $"Remove {entry.Name} with all {versions.Length} versions",
+            "Also removes the groups that were chosen for it." + Where(null));
+        var page = new TaskDialogPage
+        {
+            Caption = caption, Heading = "What do you want to remove?",
+            Text = "Only from the library, for everyone who uses it. Apps and assignments in Intune do not change, and your own package files stay. This cannot be undone." +
+                (library.Variants.Values.Contains(entry.PackageId) ? " Variants for one organization stay in the library as packages of their own." : ""),
+            Icon = TaskDialogIcon.Warning, AllowCancel = true, DefaultButton = TaskDialogButton.Cancel
+        };
+        if (versions.Length > 1) page.Buttons.Add(one);
+        page.Buttons.Add(all);
+        page.Buttons.Add(TaskDialogButton.Cancel);
+        var answer = TaskDialog.ShowDialog(shell.Window, page);
+        if (answer != one && answer != all) return false;
+        try
+        {
+            var writer = shell.Services.Library.For(location);
+            WaitForm.Run(shell.Window, "Removing from the library", _ => LibraryPackages.Remove(location, entry.PackageId, answer == one ? versionId : null, writer));
+            shell.SetStatus($"Removed {entry.Name}{(answer == one || versions.Length == 1 ? " " + version.Version : "")} from the library. Nothing changed in Intune.");
+            return true;
+        }
+        catch (OperationCanceledException) { shell.SetStatus("Cancelled."); return true; } // it can have been removed already
+        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException)
+        {
+            MessageBox.Show(shell.Window, ex.Message, caption, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+        return false;
+    }
+
+    /// <summary>For a version that was added without: its .intunewin files, detection scripts and documentation. Returns true when they are there now.</summary>
+    public async Task<bool> CreateLibraryBuild(LibrarySnapshot library, Guid versionId, bool documentOnly)
+    {
+        var caption = documentOnly ? "Create documentation" : "Create .intunewin";
+        if (shell.Services.Settings.Library is not { } location || location.LibraryId != library.LibraryId || !documentOnly && !HasBuildTool(caption) || !EnsureEditing(location, caption)) return false;
+        var (tool, writer) = (BuildTool, shell.Services.Library.For(location));
+        using var form = new ProgressForm(caption, documentOnly ? "Creating the documentation for the library" : "Creating the .intunewin and documentation for the library", async (progress, ct) =>
+        {
+            await Task.Run(() => LibraryPackages.Complete(location, versionId, tool, writer, ct, progress), ct);
+            return string.Join(" ", [documentOnly ? "The documentation is in the library." : "The .intunewin, detection script and documentation are in the library.", .. tool.Notes]);
         });
         await shell.RunBuildAsync(form);
         shell.SetStatus(form.ResultText ?? "");
         return form.Succeeded;
     }
 
-    private LibraryBuildTool BuildTool => new(FindBuildTool() is { } tool ? new IntuneWinBuilder(tool) : null, shell.Services.Customers);
+    private LibraryBuildTool BuildTool => new(FindBuildTool() is { } tool ? new IntuneWinBuilder(tool) : null, shell.Services.Customers) { Template = shell.Services.Settings.DocumentTemplate };
 
     private bool HasBuildTool(string caption)
     {
@@ -832,17 +881,14 @@ internal sealed class PackageController(IShell shell)
 
     private Tenant? LocalTenant(LibraryTenant tenant) => shell.Services.Tenants.GetAll().FirstOrDefault(t => Guid.TryParse(t.TenantId, out var id) && id == tenant.TenantId);
 
-    private bool WithApps(LibrarySnapshot library, LibraryEntry entry, string caption, Func<LibraryLocation, (string Key, string Name)[], bool> show)
+    private bool WithApps(LibrarySnapshot library, LibraryEntry entry, string caption, Func<LibraryLocation, IReadOnlyList<PackageAppInfo>, bool> show)
     {
         if (shell.Services.Settings.Library is not { } location || location.LibraryId != library.LibraryId) return false;
         try
         {
             var newest = LibraryVersion.NewestFirst(library.Versions.Where(v => v.PackageId == entry.PackageId)).FirstOrDefault();
             if (newest is null) return false;
-            var apps = WaitForm.Run(shell.Window, "Reading the apps of the package", _ =>
-            {
-                return LibraryPackages.Apps(library, newest.VersionId, []).Select(a => (a.AppKey, a.Name)).ToArray();
-            });
+            var apps = WaitForm.Run(shell.Window, "Reading the apps of the package", _ => LibraryPackages.AppList(library, newest.VersionId));
             return show(location, apps);
         }
         catch (OperationCanceledException) { shell.SetStatus("Cancelled."); }
@@ -879,7 +925,7 @@ internal sealed class PackageController(IShell shell)
         try
         {
             var original = WaitForm.Run(shell.Window, "Checking the files in the library", token => LibraryPackages.Read(library, versionId, verify: true, token));
-            var folder = original.CustomerName is { Length: > 0 } name && shell.Services.Customers.Find(name)?.PackageFolder is { Length: > 0 } own ? own : DefaultFolder();
+            var folder = shell.Services.Customers.For(original.CustomerName)?.PackageFolder is { Length: > 0 } own ? own : DefaultFolder();
             using var dialog = new UpdatePackageForm(original, folder, library.Folder);
             if (dialog.ShowDialog(shell.Window) != DialogResult.OK || dialog.Result is not { } project) return;
             OpenCreated(project, $"Created {project.FullName} from the library. Choose Add to library when it is ready.");
@@ -1030,7 +1076,7 @@ internal sealed class PackageController(IShell shell)
     /// <summary>The active customer's package folder (created when missing), otherwise Documents.</summary>
     private string DefaultFolder()
     {
-        var customer = Session.CustomerName is { } name ? shell.Services.Customers.Find(name) : null;
+        var customer = shell.Services.Customers.For(Session.CustomerName);
         if (customer is not null && customer.PackageFolder.Length > 0)
         {
             try

@@ -40,7 +40,7 @@ public sealed partial class PackageDocument
             ["Package.Version"] = project.Version,
             ["Package.Publisher"] = Or(project.Publisher),
             ["Package.Description"] = Or(project.Description),
-            ["Package.Customer"] = Or(project.CustomerName),
+            ["Package.Customer"] = Customers.Customer.Named(project.CustomerName) ?? Customers.Customer.AllName,
             ["Package.AppCount"] = apps.Count.ToString(CultureInfo.InvariantCulture),
             ["Document.Date"] = now.ToString("d", CultureInfo.CurrentCulture),
             ["Document.Author"] = author

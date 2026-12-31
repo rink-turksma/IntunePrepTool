@@ -23,7 +23,10 @@ public enum RolloutState
 
 /// <summary>One file per rollout in the folder "operations", written before the first change in Intune.</summary>
 public sealed record LibraryOperation(int SchemaVersion, Guid LibraryId, Guid OperationId, Guid PackageId, Guid VersionId, Guid TenantId, LibraryAudience Audience,
-    string User, string Computer, DateTime StartedUtc, DateTime? EndedUtc, RolloutState State, string[] Steps, string[] Results);
+    string User, string Computer, DateTime StartedUtc, DateTime? EndedUtc, RolloutState State, string[] Steps, string[] Results)
+{
+    public Guid? ZoneId { get; init; }
+}
 
 /// <param name="Results">What was done, in order.</param>
 /// <param name="After">What is left to do, from a new reading. Null = the tenant could not be read again.</param>
@@ -55,7 +58,7 @@ public sealed class LibraryBuild(LibrarySnapshot library, Guid versionId, ICusto
         var project = _project ??= await Task.Run(() => LibraryPackages.Read(library, versionId, verify: true, ct), ct).ConfigureAwait(false);
         var apps = project.GetWin32Apps().Where(a => appKeys.Contains(a.Key, StringComparer.OrdinalIgnoreCase)).ToArray();
         if (project.CustomerName is { Length: > 0 } name && customers.Find(name) is null)
-            progress?.Report($"{name} is not on this PC, so the scripts use the default log folders.");
+            progress?.Report($"{name} is not on this PC, so the scripts use the log folders of {Customer.AllName}.");
         var generator = PackageBuild.Generator(project, customers);
         foreach (var app in apps.Where(a => project.FindApp(a.Target)!.LastIntuneWin is null))
         {
@@ -131,9 +134,9 @@ public static class LibraryRollout
             async Task<(PromotionTenant? Plan, PromotionReading Reading)> LookAsync(CancellationToken token)
             {
                 var library = LibraryStore.Open(location.Folder, location.LibraryId, location.Mode);
-                var apps = LibraryPackages.Apps(library, shown.Version.VersionId, []);
+                var apps = LibraryPackages.AppList(library, shown.Version.VersionId);
                 var reading = await LibraryPromotion.ReadAsync(library, shown.Package.PackageId, tenantId, tenant.Names, tenant.Directory, tenant.Filters, tenant.MissingPermissions, token).ConfigureAwait(false);
-                return (LibraryPromotion.Plan(library, shown.Version.VersionId, shown.Zone.ZoneId, shown.Audience, [.. apps.Select(a => (a.AppKey, a.Name, a.DependsOn))], [reading])
+                return (LibraryPromotion.Plan(library, shown.Version.VersionId, shown.Zone.ZoneId, shown.Audience, apps, [reading], shown.Replace)
                     .Tenants.FirstOrDefault(t => t.Tenant.TenantId == tenantId), reading);
             }
             var (now, read) = await LookAsync(ct).ConfigureAwait(false);
@@ -141,7 +144,7 @@ public static class LibraryRollout
                 return new(RolloutState.NothingChanged, "Nothing was changed. Intune or the library is different from what you saw. Look at the new proposal first.", [], now);
 
             var operation = new LibraryOperation(LibraryStore.CurrentSchema, location.LibraryId, Guid.NewGuid(), shown.Package.PackageId, shown.Version.VersionId, tenantId, shown.Audience,
-                Environment.UserName, Environment.MachineName, DateTime.UtcNow, null, RolloutState.Started, [.. now.Steps.Select(s => s.Text)], []);
+                Environment.UserName, Environment.MachineName, DateTime.UtcNow, null, RolloutState.Started, [.. now.Steps.Select(s => s.Text)], []) { ZoneId = shown.Zone.ZoneId };
             var file = $"{operation.StartedUtc:yyyyMMdd-HHmmss-fff}-{operation.OperationId:N}.json";
             await Task.Run(() => LibraryStore.Record(location, writer, OperationsFolder, file, operation), ct).ConfigureAwait(false);
 
@@ -207,8 +210,16 @@ public static class LibraryRollout
             catch (LibraryStorageException ex) { throw new StoppedException(ex.Message); }
         }
 
+        var superseding = tenant.Steps.Where(s => s.Kind == PromotionStepKind.Supersede).ToLookup(s => s.AppKey, StringComparer.OrdinalIgnoreCase);
+        Supersedence[] Older(string key) => [.. superseding[key].Select(s => new Supersedence(s.AppId!, $"{s.AppName} {s.Version}", s.Replace))];
+        void Superseded(string key)
+        {
+            foreach (var step in superseding[key]) did($"Superseded {step.AppName} {step.Version} ({(step.Replace ? "uninstall first" : "install over it")}).");
+        }
+
         if (uploads.Count > 0)
         {
+            uploads = [.. uploads.Select(u => u with { Supersedes = Older(u.App.Key) })];
             // Apps of this version that are there already, for the dependencies of the new ones.
             var existing = new Dictionary<AppTarget, string>();
             foreach (var app in reading.Apps.Where(a => a.Found && LibraryStore.Same(a.Version, plan.Version.Version)))
@@ -222,7 +233,18 @@ public static class LibraryRollout
                 catch (LibraryStorageException ex) { did($"Its app ID could not be saved in the library: {ex.Message}"); }
             })).ConfigureAwait(false);
             if (made.FirstOrDefault(m => m.Relationships is { Success: false }) is { } broken)
-                throw new StoppedException($"The dependencies of {broken.DisplayName} are not complete: {broken.Relationships!.Error}");
+                throw new StoppedException($"The dependencies or supersedence of {broken.DisplayName} are not complete: {broken.Relationships!.Error}");
+            foreach (var app in uploads) Superseded(app.App.Key);
+        }
+
+        // An app of this version that was in Intune already.
+        foreach (var key in superseding.Select(g => g.Key).Where(k => !published.ContainsKey(k)))
+        {
+            var app = reading.Apps.First(a => a.Found && a.AppKey.Equals(key, StringComparison.OrdinalIgnoreCase) && LibraryStore.Same(a.Version, plan.Version.Version));
+            await Task.Run(MayContinue, CancellationToken.None).ConfigureAwait(false);
+            var set = await intune.Uploader.AddSupersedenceAsync(app.AppId, Older(key), progress, CancellationToken.None).ConfigureAwait(false);
+            if (!set.Success) throw new StoppedException($"The supersedence of {app.Name} {app.Version} is not complete: {set.Error}");
+            Superseded(key);
         }
 
         async Task SaveAsync(PromotionStep step, string appId, IReadOnlyList<AppAssignment> loaded, IReadOnlyList<AppAssignment> wanted)

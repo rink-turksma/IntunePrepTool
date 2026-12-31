@@ -25,7 +25,9 @@ internal static partial class Program
             var opened = false;
             Guid? chosen = null;
             LibraryEntry? grouped = null;
-            Guid? promoted = null, shown = null;
+            Guid? promoted = null, shown = null, removed = null;
+            string? read = null;
+            var gone = false;
             // Only the small file that says what a version has.
             void Files(Guid version, bool built)
             {
@@ -70,7 +72,14 @@ internal static partial class Program
                 view = new PackageLibraryView(location, () => opened = true, Read, Index, add: editing == null ? null : () => false,
                     newVersion: (_, version) => chosen = version, editing: editing, groups: (_, entry) => { grouped = entry; return false; }, status: (_, _) => false,
                     promote: (_, _, version) => { promoted = version; return false; },
-                    openFolder: (_, version) => shown = version, createBuild: async (_, version) => { await Task.Yield(); Files(version, true); return true; }) { AskReason = holder => { asked = holder; return reason; } };
+                    openFolder: (_, version) => shown = version, createBuild: async (_, version, documentOnly) =>
+                    {
+                        await Task.Yield();
+                        if (documentOnly) File.WriteAllText(Path.Combine(Directory.CreateDirectory(Path.Combine(LibraryStore.VersionFolder(root, version), "documentation")).FullName, "Demo.docx"), "x");
+                        else Files(version, true);
+                        return true;
+                    },
+                    openDocument: file => read = file, remove: (_, _, version) => { removed = version; return gone; }) { AskReason = holder => { asked = holder; return reason; } };
                 form.Controls.Add(view);
                 actions.Controls.Clear();
                 foreach (var action in view.CreateHeaderActions()) actions.Controls.Add(action);
@@ -81,7 +90,7 @@ internal static partial class Program
             {
                 Application.DoEvents();
                 foreach (var control in new Control[] { view.Editor, view.Organization, view.Publisher, view.ClearFilters,
-                    view.Settings, view.RefreshLibrary, view.Grid, view.Next, view.Previous, view.Versions, view.NewVersion, view.Groups, view.TenantStatus, view.Promote, view.OpenFolder, view.CreateBuild }.Where(c => c.Visible))
+                    view.Settings, view.RefreshLibrary, view.Grid, view.Next, view.Previous, view.Versions, view.NewVersion, view.Groups, view.TenantStatus, view.Promote, view.OpenFolder, view.CreateBuild, view.OpenDocument, view.Remove }.Where(c => c.Visible))
                     Check(view.ClientRectangle.Contains(view.RectangleToClient(control.RectangleToScreen(control.ClientRectangle))),
                         "Clipped control " + control.Text);
                 Check(!view.Versions.Visible || view.Versions.DisplayedRowCount(false) >= Math.Min(2, view.Versions.Rows.Count), $"The versions are too low: {view.Versions.Height}.");
@@ -220,7 +229,13 @@ internal static partial class Program
             Until(() => Shows("No .intunewin") && view.CreateBuild.Visible, "A version without a .intunewin.");
             Render("browser-no-build");
             view.CreateBuild.PerformClick();
-            Until(() => Shows("With .intunewin and detection script") && Shows("12") && !view.CreateBuild.Visible, "The .intunewin is not shown.");
+            Until(() => Shows("With .intunewin and detection script") && Shows("12") && view.CreateBuild is { Visible: true, Text: "Create documentation" } && !view.OpenDocument.Enabled, "The .intunewin is not shown.");
+            view.CreateBuild.PerformClick();
+            Until(() => Shows("With .intunewin, documentation and detection script") && !view.CreateBuild.Visible && view.OpenDocument.Enabled, "The document is not shown.");
+            view.OpenDocument.PerformClick();
+            Check(read?.EndsWith("Demo.docx") == true, "Another document.");
+            view.Remove.PerformClick();
+            Check(removed == newest.VersionId && view.Grid.Rows.Count == 25, "Remove uses another version than the selected one.");
             Pick("Fabrikam");
             Check(Shows("Variant of the shared package"), "The variant is not shown.");
             Render("browser");

@@ -15,7 +15,6 @@ internal static class PackageSummary
         var issues = new List<string>();
         if (string.IsNullOrWhiteSpace(project.Name)) issues.Add("name");
         if (string.IsNullOrWhiteSpace(savedVersion)) issues.Add("version");
-        if (string.IsNullOrWhiteSpace(project.CustomerName)) issues.Add("customer");
         if (apps.Count == 0) issues.Add("apps");
         if (apps.Select(a => a.DisplayName).Distinct(StringComparer.OrdinalIgnoreCase).Count() != apps.Count)
             issues.Add("duplicateAppName");

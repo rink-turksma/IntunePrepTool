@@ -105,4 +105,32 @@ public sealed class CustomerTests
         Assert.Equal(Customer.DefaultUserLogFolder, contoso.UserLogFolder);
         Assert.Equal(Customer.DefaultSystemLogFolder, customers[1].ToCustomer().SystemLogFolder);
     }
+
+    [Fact]
+    public void The_default_is_for_packages_without_a_customer()
+    {
+        var folder = Directory.CreateTempSubdirectory("ipt default customer ");
+        try
+        {
+            ICustomerRepository customers = new JsonCustomerRepository(Path.Combine(folder.FullName, "customers.json"));
+            Assert.Equal((Customer.AllName, "", Customer.DefaultSystemLogFolder), (customers.Default.Name, customers.Default.RootFolder, customers.Default.SystemLogFolder));
+            var changed = customers.Default;
+            changed.SystemLogFolder = @"C:\ProgramData\Shared";
+            Assert.Empty(changed.Validate(customers.GetAll(), Customer.AllName));
+            changed.EnsureFolders(); // without a folder there is nothing to make
+            customers.Save(changed, Customer.AllName);
+            customers.Save(new Customer { Name = "Contoso", RootFolder = @"D:\C" });
+
+            // It is no customer, so nothing that lists customers changes.
+            Assert.Equal(["Contoso"], customers.GetAll().Select(c => c.Name));
+            Assert.Equal(@"C:\ProgramData\Shared", customers.For(null)!.SystemLogFolder);
+            Assert.Equal(@"C:\ProgramData\Shared", customers.For("all organizations")!.SystemLogFolder);
+            Assert.Equal("Contoso", customers.For(" contoso ")!.Name);
+            Assert.Null(customers.For("Unknown"));
+            Assert.NotEmpty(new Customer { Name = " ALL organizations", RootFolder = @"D:\C" }.Validate([], null));
+            Assert.NotEmpty(new Customer { Name = "Other", RootFolder = @"D:\C" }.Validate([], Customer.AllName));
+            Assert.Null(Customer.Named(Customer.AllName));
+        }
+        finally { folder.Delete(recursive: true); }
+    }
 }

@@ -16,6 +16,9 @@ public enum VersionEvidence
     /// <summary>No groups were chosen, so there is nothing to compare.</summary>
     NoTargets,
 
+    /// <summary>Intune installs it for another app of the package, which has the groups.</summary>
+    Dependency,
+
     /// <summary>Not read, not linked, or not read completely.</summary>
     Unknown,
     NotAssigned,
@@ -36,6 +39,7 @@ public sealed record AssignedVersion(VersionEvidence Evidence, string? Version, 
     public string Text => Evidence switch
     {
         VersionEvidence.NoTargets => "—",
+        VersionEvidence.Dependency => "Dependency",
         VersionEvidence.NotAssigned => "Not assigned",
         VersionEvidence.Assigned => Version ?? "No version",
         VersionEvidence.Partial => $"{Version ?? "No version"} (partly)",
@@ -44,7 +48,7 @@ public sealed record AssignedVersion(VersionEvidence Evidence, string? Version, 
     };
 }
 
-/// <summary>One line of the overview: an app of a package in a tenant.</summary>
+/// <summary>One line of the overview: an app of a package in one zone of a tenant.</summary>
 /// <param name="InIntune">Versions of the apps that were found in Intune.</param>
 /// <param name="ReadUtc">The oldest reading behind this line. Null = never read.</param>
 public sealed record StatusLine(PackageTenant Tenant, string AppKey, string AppName, string LibraryVersion, string InIntune, AssignedVersion Test, AssignedVersion Production, DateTime? ReadUtc);
@@ -66,6 +70,23 @@ public static class LibraryStatus
         // An app of another package in this library stays with that package.
         return known.DistinctBy(k => k.Item2, StringComparer.OrdinalIgnoreCase)
             .Where(k => !library.Apps.Any(a => a.TenantId == tenantId && a.PackageId != packageId && a.AppId.Equals(k.Item2, StringComparison.OrdinalIgnoreCase))).ToArray();
+    }
+
+    /// <summary>
+    /// Apps in Intune that only the package file of this version knows. They have to stay known when the version is removed: otherwise a
+    /// next rollout does not see that the old app still has the groups.
+    /// </summary>
+    internal static IReadOnlyList<LibraryTenantApp> OnlyIn(LibrarySnapshot library, Guid packageId, Guid versionId)
+    {
+        var result = new List<LibraryTenantApp>();
+        foreach (var tenant in library.Tenants)
+            try
+            {
+                foreach (var app in LibraryPackages.Apps(library, versionId, [tenant.Name]))
+                    result.AddRange(app.IntuneIds.Select(id => new LibraryTenantApp(packageId, tenant.TenantId, app.AppKey, id, null, null, true, null, default)));
+            }
+            catch (Exception ex) when (ex is LibraryStorageException or InvalidDataException) { } // the file is damaged: that can be the reason to remove it
+        return result.DistinctBy(a => (a.TenantId, a.AppId.ToUpperInvariant())).Where(a => !library.Apps.Any(known => Same(known, a))).ToArray();
     }
 
     /// <summary>Reads the apps and their assignments. Read-only.</summary>
@@ -103,16 +124,23 @@ public static class LibraryStatus
     private static bool Same(LibraryTenantApp a, LibraryTenantApp b) => a.TenantId == b.TenantId && a.AppId.Equals(b.AppId, StringComparison.OrdinalIgnoreCase);
 
     /// <param name="apps">The Win32 apps of the newest version.</param>
-    public static IReadOnlyList<StatusLine> Overview(LibrarySnapshot library, Guid packageId, IReadOnlyList<(string Key, string Name)> apps)
+    public static IReadOnlyList<StatusLine> Overview(LibrarySnapshot library, Guid packageId, IReadOnlyList<PackageAppInfo> apps)
     {
         var newest = LibraryVersion.NewestFirst(library.Versions.Where(v => v.PackageId == packageId)).FirstOrDefault()?.Version ?? "—";
         return LibraryTargets.Tenants(library, packageId).Where(t => t.OwnVariant is null).SelectMany(tenant => apps.Select(app =>
         {
             var known = library.Apps.Where(a => a.PackageId == packageId && a.TenantId == tenant.Tenant.TenantId && a.AppKey.Equals(app.Key, StringComparison.OrdinalIgnoreCase)).ToArray();
+            var unread = known.Any(a => a.ReadUtc == default);
             var found = known.Where(a => a.Found).ToArray();
-            AssignedVersion Of(LibraryAudience audience) => Assigned(known, LibraryTargets.Effective(library, packageId, tenant.Tenant.TenantId, audience, app.Key));
-            return new StatusLine(tenant, app.Key, app.Name, newest, known.Length == 0 ? "Unknown" : found.Length == 0 ? "Not found" : Versions(found), Of(LibraryAudience.Test), Of(LibraryAudience.Production),
-                known.Length == 0 ? null : known.Min(a => a.ReadUtc));
+            var neededBy = LibraryTargets.NeededBy(apps, app.Key);
+            AssignedVersion Of(LibraryAudience audience)
+            {
+                var set = LibraryTargets.Effective(library, packageId, tenant.Tenant.TenantId, tenant.ZoneId, audience, apps, app.Key);
+                return set is null && neededBy.Count > 0 && library.Targets.Any(t => t.PackageId == packageId && t.TenantId == tenant.Tenant.TenantId && t.ZoneId == tenant.ZoneId && t.Audience == audience && t.Items.Length > 0)
+                    ? new(VersionEvidence.Dependency, null, $"No assignment needed: Intune installs it for {string.Join(" and ", neededBy.Select(a => a.Name))}.") : Assigned(known, set);
+            }
+            return new StatusLine(tenant, app.Key, app.Name, newest, known.Length == 0 || unread ? "Unknown" : found.Length == 0 ? "Not found" : Versions(found), Of(LibraryAudience.Test), Of(LibraryAudience.Production),
+                known.Length == 0 || unread ? null : known.Min(a => a.ReadUtc));
         })).ToArray();
     }
 
@@ -126,7 +154,7 @@ public static class LibraryStatus
         if (wanted.Length == 0) return new(VersionEvidence.NoTargets, null, "No groups chosen.");
         if (known.Count == 0) return new(VersionEvidence.Unknown, null, "No app in this tenant is linked to this package, or it was not read yet.");
         if (known.Where(a => a.Found).FirstOrDefault(a => a.Assignments is null) is { } unread)
-            return new(VersionEvidence.Unknown, null, $"The assignments of {unread.Name} {unread.Version} could not be read completely.");
+            return new(VersionEvidence.Unknown, null, unread.ReadUtc == default ? "An app of a removed version was not read yet. Choose Read all tenants." : $"The assignments of {unread.Name} {unread.Version} could not be read completely.");
 
         var having = wanted.Select(target => (Target: target, Apps: known.Where(a => a.Found && a.Assignments!.Any(x =>
             !x.Exclude && x.Intent != AssignmentIntent.Uninstall && LibraryTargets.Identity(x) == LibraryTargets.Identity(target))).ToArray())).ToArray();

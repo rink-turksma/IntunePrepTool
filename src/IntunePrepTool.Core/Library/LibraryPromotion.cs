@@ -25,19 +25,26 @@ public enum PromotionStepKind
     Change,
 
     /// <summary>The target loses an older or newer version, since it gets this one.</summary>
-    Remove
+    Remove,
+
+    /// <summary>The new version supersedes this older one in Intune.</summary>
+    Supersede
 }
 
-/// <param name="AppId">The app in Intune that changes. Null = the app that <see cref="PromotionStepKind.Publish"/> makes.</param>
+/// <param name="AppId">The app in Intune that changes, or that is superseded. Null = the app that <see cref="PromotionStepKind.Publish"/> makes.</param>
 /// <param name="Before">The assignment as it is now, for a change or removal.</param>
 public sealed record PromotionStep(PromotionStepKind Kind, string AppKey, string AppName, string Version, string? AppId = null, AppAssignment? Assignment = null, AppAssignment? Before = null)
 {
+    /// <summary>Only for <see cref="PromotionStepKind.Supersede"/>: Intune uninstalls the old version first.</summary>
+    public bool Replace { get; init; }
+
     public string Text => Kind switch
     {
         PromotionStepKind.Publish => $"New app in Intune: {AppName} {Version}",
         PromotionStepKind.Keep => $"Stays: {AppName} {Version} for {Assignment!.Description}",
         PromotionStepKind.Add => $"Assign {AppName} {Version}: {Assignment!.Description}",
         PromotionStepKind.Change => $"Change {AppName} {Version}: {Before!.Description}  →  {Assignment!.Description}",
+        PromotionStepKind.Supersede => $"Supersede {AppName} {Version}: {(Replace ? "Intune uninstalls it first" : "the new version installs over it")}",
         _ => $"Remove from {AppName} {Version}: {Before!.Description}"
     };
 }
@@ -48,7 +55,11 @@ public sealed record PromotionTenant(LibraryTenant Tenant, PromotionState State,
 
 /// <summary>What a rollout would do. Made from readings of a moment ago, so it has to be read again before anything is changed.</summary>
 /// <param name="Revision">The revision of the library behind the plan.</param>
-public sealed record PromotionPlan(LibraryEntry Package, LibraryVersion Version, LibraryZone Zone, LibraryAudience Audience, long Revision, IReadOnlyList<PromotionTenant> Tenants);
+public sealed record PromotionPlan(LibraryEntry Package, LibraryVersion Version, LibraryZone Zone, LibraryAudience Audience, long Revision, IReadOnlyList<PromotionTenant> Tenants)
+{
+    /// <summary>How older versions are superseded: uninstalled first, or the new version installs over them.</summary>
+    public bool Replace { get; init; } = true;
+}
 
 /// <summary>Everything that was read from one tenant for a plan.</summary>
 /// <param name="Relations">Per app ID. An app that is missing here could not be read.</param>
@@ -92,35 +103,35 @@ public static class LibraryPromotion
     /// <param name="apps">The Win32 apps of exactly this version.</param>
     /// <param name="readings">One per tenant. A tenant without one is blocked.</param>
     public static PromotionPlan Plan(LibrarySnapshot library, Guid versionId, Guid zoneId, LibraryAudience audience,
-        IReadOnlyList<(string Key, string Name, string[] DependsOn)> apps, IReadOnlyList<PromotionReading> readings)
+        IReadOnlyList<PackageAppInfo> apps, IReadOnlyList<PromotionReading> readings, bool replace = true)
     {
         var version = library.Versions.FirstOrDefault(v => v.VersionId == versionId) ?? throw new LibraryStorageException(LibraryError.InvalidData, "This version is no longer in the library. Refresh and try again.");
         var zone = library.Zones.FirstOrDefault(z => z.ZoneId == zoneId) ?? throw new LibraryStorageException(LibraryError.InvalidData, "This zone is no longer in the library. Refresh and try again.");
         var entry = library.Summaries[version.PackageId];
-        var available = LibraryTargets.Tenants(library, entry.PackageId).ToDictionary(t => t.Tenant.TenantId);
-        var tenants = library.Tenants.Where(t => t.ZoneId == zoneId).OrderBy(t => t.Name, StringComparer.CurrentCultureIgnoreCase).Select(tenant =>
+        var available = LibraryTargets.Tenants(library, entry.PackageId).Where(t => t.ZoneId == zoneId).ToDictionary(t => t.Tenant.TenantId);
+        var tenants = library.Tenants.Where(t => t.Zones.Contains(zoneId)).OrderBy(t => t.Name, StringComparer.CurrentCultureIgnoreCase).Select(tenant =>
         {
             PromotionTenant Only(PromotionState state, string reason) => new(tenant, state, [], state == PromotionState.Blocked ? [reason] : [], state == PromotionState.Blocked ? [] : [reason]);
             if (!available.TryGetValue(tenant.TenantId, out var known)) return Only(PromotionState.NotApplicable, $"This package is only for {entry.Organization}.");
             if (known.OwnVariant is { } variant) return Only(PromotionState.NotApplicable, $"{tenant.Organization} has its own variant: {variant}. Promote that one for this tenant.");
             if (readings.FirstOrDefault(r => r.TenantId == tenant.TenantId) is not { } reading) return Only(PromotionState.Blocked, "This tenant was not read.");
             if (reading.Problems.Count > 0) return new(tenant, PromotionState.Blocked, [], reading.Problems, []);
-            return Tenant(library, version, tenant, audience, apps, reading);
+            return Tenant(library, version, tenant, zoneId, audience, apps, reading, replace);
         }).ToArray();
-        return new(entry, version, zone, audience, library.Revision, tenants);
+        return new(entry, version, zone, audience, library.Revision, tenants) { Replace = replace };
     }
 
-    private static PromotionTenant Tenant(LibrarySnapshot library, LibraryVersion version, LibraryTenant tenant, LibraryAudience audience,
-        IReadOnlyList<(string Key, string Name, string[] DependsOn)> apps, PromotionReading reading)
+    private static PromotionTenant Tenant(LibrarySnapshot library, LibraryVersion version, LibraryTenant tenant, Guid zoneId, LibraryAudience audience,
+        IReadOnlyList<PackageAppInfo> apps, PromotionReading reading, bool replace)
     {
         // The groups as the tenant has them now, not as they were when somebody chose them.
         library = library with { Targets = [.. library.Targets.Where(t => t.PackageId != version.PackageId || t.TenantId != tenant.TenantId), .. reading.Targets] };
         var keys = apps.Select(a => a.Key).ToArray();
-        var blockers = new List<string>(LibraryTargets.Blockers(library, version.PackageId, tenant.TenantId, audience, keys));
+        var blockers = new List<string>(LibraryTargets.Blockers(library, version.PackageId, tenant.TenantId, zoneId, audience, apps));
         var notes = new List<string>();
         var steps = new List<PromotionStep>();
 
-        AppAssignment[] Wanted(string key) => LibraryTargets.Effective(library, version.PackageId, tenant.TenantId, audience, key)?.Items ?? [];
+        AppAssignment[] Wanted(string key) => LibraryTargets.Effective(library, version.PackageId, tenant.TenantId, zoneId, audience, apps, key)?.Items ?? [];
         var needed = new HashSet<string>(keys.Where(k => Wanted(k).Length > 0), StringComparer.OrdinalIgnoreCase);
         for (var added = true; added;)
             added = apps.Where(a => needed.Contains(a.Key)).SelectMany(a => a.DependsOn).Where(d => keys.Contains(d, StringComparer.OrdinalIgnoreCase)).ToArray().Aggregate(false, (any, key) => needed.Add(key) || any);
@@ -133,7 +144,9 @@ public static class LibraryPromotion
                 notes.Add($"{name} gets no assignment and no other app needs it, so it is left out.");
                 continue;
             }
-            if (wanted.Length == 0) notes.Add($"{name} gets no assignment. Intune installs it for the app that depends on it.");
+            // An older version of a dependency can still have the groups from the time when every app was assigned.
+            var reach = wanted.Concat(Dependents(apps, key).SelectMany(Wanted)).DistinctBy(LibraryTargets.Identity).ToArray();
+            if (wanted.Length == 0) notes.Add($"{name} gets no assignment. Intune installs it for {string.Join(" and ", LibraryTargets.NeededBy(apps, key).Select(a => a.Name))}, which depends on it.");
             var found = reading.Apps.Where(a => a.Found && a.AppKey.Equals(key, StringComparison.OrdinalIgnoreCase)).ToArray();
             if (found.FirstOrDefault(a => a.Assignments is null) is { } unread)
             {
@@ -147,6 +160,9 @@ public static class LibraryPromotion
                 continue;
             }
             var target = same.SingleOrDefault();
+            if (wanted.Length == 0 && target?.Assignments is { Length: > 0 } extra)
+                notes.Add($"{name} {version.Version} has assignments of its own in Intune ({string.Join(", ", extra.Select(a => a.TargetText).Distinct())}). They stay, but it does not need them.");
+            var at = steps.Count + (target is null ? 1 : 0);
             if (target is null) steps.Add(new(PromotionStepKind.Publish, key, name, version.Version));
             else if (!reading.Relations.TryGetValue(target.AppId, out var relations))
                 blockers.Add($"The relationships of {target.Name} {target.Version} could not be read.");
@@ -155,7 +171,8 @@ public static class LibraryPromotion
                 foreach (var other in dependsOn.Where(d => keys.Contains(d, StringComparer.OrdinalIgnoreCase)))
                     if (!relations.Any(r => !r.Supersedes && reading.Apps.Any(a => a.AppKey.Equals(other, StringComparison.OrdinalIgnoreCase) && LibraryStore.Same(a.Version, version.Version) && a.AppId.Equals(r.TargetId, StringComparison.OrdinalIgnoreCase))))
                         blockers.Add($"{target.Name} {target.Version} needs {apps.First(a => a.Key.Equals(other, StringComparison.OrdinalIgnoreCase)).Name} {version.Version}, but that dependency is not set in Intune. Set it there first.");
-                notes.AddRange(relations.Select(r => r.Supersedes ? $"{target.Name} {target.Version} also replaces {r.Name} in Intune." : $"{target.Name} {target.Version} also installs {r.Name}."));
+                string Named(AppRelation relation) => reading.Apps.FirstOrDefault(a => a.AppId.Equals(relation.TargetId, StringComparison.OrdinalIgnoreCase)) is { Name: { } known } app ? $"{known} {app.Version}" : relation.Name;
+                notes.AddRange(relations.Select(r => r.Supersedes ? $"{target.Name} {target.Version} already supersedes {Named(r)} in Intune." : $"{target.Name} {target.Version} also installs {Named(r)}."));
             }
 
             foreach (var item in wanted)
@@ -166,13 +183,22 @@ public static class LibraryPromotion
                 else if (now.Length == 0) steps.Add(Step(PromotionStepKind.Add));
                 else if (Settings(now[0]) == Settings(item)) steps.Add(Step(PromotionStepKind.Keep, now[0]));
                 else if (item.Exclude && !now[0].Exclude)
-                    // One app for both audiences: the group that gets it for the other one cannot be excluded at the same time.
-                    notes.Add($"{item.TargetText} stays included: it has {name} {version.Version} already, for example for {(audience == LibraryAudience.Production ? "Test" : "Production")}.");
+                    // One app for both audiences and for every zone: a group that gets it elsewhere cannot be excluded at the same time.
+                    notes.Add($"{item.TargetText} stays included: it has {name} {version.Version} already, for {(audience == LibraryAudience.Production ? "Test" : "Production")} or for another zone.");
                 else if (now[0].FromPolicySet) blockers.Add($"{item.TargetText} gets {name} {version.Version} from a policy set, with other settings. Change it there.");
                 else steps.Add(Step(PromotionStepKind.Change, now[0]));
             }
 
-            var included = wanted.Where(a => !a.Exclude).ToArray();
+            // Only with an assignment: Intune ignores the supersedence of an app that has none, and a dependency installs over the old one.
+            if (wanted.Any(a => !a.Exclude))
+            {
+                var superseded = Superseded(found.Where(a => a != target && Value(a.Version) < Value(version.Version)), target, reading, notes);
+                if (target is null || steps.Skip(at).Any(s => s.Kind != PromotionStepKind.Keep))
+                    steps.InsertRange(at, superseded.Select(old => new PromotionStep(PromotionStepKind.Supersede, key, name, old.Version!, old.AppId) { Replace = replace }));
+                else notes.AddRange(superseded.Select(old => $"{name} {version.Version} does not supersede {old.Version} in Intune. Set it there when you want that."));
+            }
+
+            var included = reach.Where(a => !a.Exclude).ToArray();
             foreach (var old in found.Where(a => a != target))
             {
                 foreach (var item in old.Assignments!)
@@ -186,7 +212,7 @@ public static class LibraryPromotion
                     }
                     if (item.Intent == AssignmentIntent.Uninstall) continue;
                     // Whether two groups share members cannot be seen here. That everyone includes a group is certain.
-                    foreach (var both in included.Where(a => Overlap(a, item) && !Excludes(old.Assignments, a) && !Excludes(wanted, item)))
+                    foreach (var both in included.Where(a => Overlap(a, item) && !Excludes(old.Assignments, a) && !Excludes(reach, item)))
                         blockers.Add($"{both.TargetText} would get two versions: {name} {old.Version} is assigned to {item.TargetText}. Exclude the group on one of the two first.");
                     notes.Add($"{name} {old.Version} stays for {item.TargetText}.");
                 }
@@ -197,6 +223,51 @@ public static class LibraryPromotion
         if (blockers.Count > 0) return new(tenant, PromotionState.Blocked, steps, blockers.Distinct().ToArray(), notes.Distinct().ToArray());
         var upToDate = steps.All(s => s.Kind == PromotionStepKind.Keep);
         return new(tenant, upToDate ? PromotionState.UpToDate : PromotionState.Ready, steps, [], notes.Distinct().ToArray());
+    }
+
+    /// <summary>The apps that need this one, also through others.</summary>
+    private static IEnumerable<string> Dependents(IReadOnlyList<PackageAppInfo> apps, string key)
+    {
+        var found = new List<string>();
+        for (var open = new Queue<string>([key]); open.TryDequeue(out var next);)
+            foreach (var app in LibraryTargets.NeededBy(apps, next).Where(a => !found.Contains(a.Key)))
+            {
+                found.Add(app.Key);
+                open.Enqueue(app.Key);
+            }
+        return found;
+    }
+
+    /// <summary>Intune: the app itself and ten others, also those that are only reached through another one.</summary>
+    private const int MaxSuperseded = 10;
+
+    /// <summary>The older versions that the new one has to name. What an older version supersedes already is superseded with it.</summary>
+    private static List<LibraryTenantApp> Superseded(IEnumerable<LibraryTenantApp> older, LibraryTenantApp? target, PromotionReading reading, List<string> notes)
+    {
+        var reached = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        void Reach(string id)
+        {
+            foreach (var next in reading.Relations.GetValueOrDefault(id)?.Where(r => r.Supersedes) ?? [])
+                if (reached.Add(next.TargetId)) Reach(next.TargetId);
+        }
+        if (target is not null) Reach(target.AppId);
+        var result = new List<LibraryTenantApp>();
+        foreach (var old in older.OrderByDescending(a => Value(a.Version)).ThenBy(a => a.AppId, StringComparer.Ordinal))
+        {
+            if (reached.Contains(old.AppId)) continue;
+            var before = reached.ToArray();
+            reached.Add(old.AppId);
+            Reach(old.AppId);
+            // An older app that supersedes this one was linked by hand. Intune does not accept a circle.
+            if (reached.Count <= MaxSuperseded && (target is null || !reached.Contains(target.AppId)))
+            {
+                result.Add(old);
+                continue;
+            }
+            reached = new(before, StringComparer.OrdinalIgnoreCase);
+            notes.Add($"{old.Name} {old.Version} is not superseded: Intune allows {MaxSuperseded} older apps, or the two are linked the other way around. Delete versions in Intune that nobody uses any more.");
+        }
+        return result;
     }
 
     /// <summary>The same for two proposals that do the same and tell the user the same.</summary>

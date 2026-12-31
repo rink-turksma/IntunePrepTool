@@ -75,7 +75,7 @@ public sealed class LibraryRolloutTests : IDisposable
     {
         var library = Open();
         var reading = await LibraryPromotion.ReadAsync(library, _package, _noord, ["Noord"], Tenant(fake).Directory, [], [], default);
-        return LibraryPromotion.Plan(library, version ?? _v32, _zone, audience, [.. LibraryPackages.Apps(library, version ?? _v32, []).Select(a => (a.AppKey, a.Name, a.DependsOn))], [reading]);
+        return LibraryPromotion.Plan(library, version ?? _v32, _zone, audience, LibraryPackages.AppList(library, version ?? _v32), [reading]);
     }
 
     private async Task<RolloutResult> Run(FakeIntune fake, PromotionPlan plan, LibraryWriter? writer = null, CancellationToken ct = default)
@@ -110,7 +110,10 @@ public sealed class LibraryRolloutTests : IDisposable
         // The library knows the app now, and has the operation with its outcome.
         Assert.Contains(Open().Apps, a => a.AppId == "app-1" && a.Assignments!.Single().GroupId == "t1");
         var operation = Assert.Single(LibraryRollout.Operations(_library));
-        Assert.Equal((RolloutState.Done, 3, 3), (operation.State, operation.Steps.Length, operation.Results.Length));
+        // The new app says itself that it supersedes the old one.
+        var link = Assert.Single(fake.Relationships["app-1"])!;
+        Assert.Equal(("#microsoft.graph.mobileAppSupersedence", "app-31", "replace"), (link["@odata.type"]!.ToString(), link["targetId"]!.ToString(), link["supersedenceType"]!.ToString()));
+        Assert.Equal((RolloutState.Done, 4, 4), (operation.State, operation.Steps.Length, operation.Results.Length));
         Assert.NotNull(operation.EndedUtc);
         Assert.Empty(Directory.GetDirectories(Path.GetTempPath(), "IntunePrepTool-rollout-*"));
 
@@ -122,6 +125,59 @@ public sealed class LibraryRolloutTests : IDisposable
         Assert.Empty(Groups(fake, "app-31"));
         Assert.Equal(2, LibraryRollout.Operations(_library).Count);
         await Assert.ThrowsAsync<InvalidOperationException>(async () => await Run(fake, await Plan(fake, LibraryAudience.Production)));
+    }
+
+    [Fact]
+    public async Task An_app_that_was_there_already_supersedes_and_keeps_its_other_relationships()
+    {
+        var fake = Intune(("app-32", "3.2", []), ("app-31", "3.1", [Row("t1")]));
+        LibraryStatus.Save(_library, [new(_package, _noord, "System-x64", "app-32", "Editor", "3.2", true, [], DateTime.UtcNow)]);
+        fake.Relationships["app-32"] = new JsonArray(new JsonObject { ["@odata.type"] = "#microsoft.graph.mobileAppDependency", ["targetId"] = "runtime", ["dependencyType"] = "detect", ["targetType"] = "child" });
+        var library = Open();
+        var reading = await LibraryPromotion.ReadAsync(library, _package, _noord, ["Noord"], Tenant(fake).Directory, [], [], default);
+        var plan = LibraryPromotion.Plan(library, _v32, _zone, LibraryAudience.Test, LibraryPackages.AppList(library, _v32), [reading], replace: false);
+        var result = await Run(fake, plan);
+        Assert.True(result.State == RolloutState.Done, result.Message + string.Join('\n', _log));
+        Assert.Empty(fake.Apps);
+        Assert.Equal([("runtime", "detect"), ("app-31", "update")], fake.Relationships["app-32"].Select(r => (r!["targetId"]!.ToString(), (r["dependencyType"] ?? r["supersedenceType"])!.ToString())));
+        Assert.Contains("Superseded Editor 3.1 (install over it).", result.Results);
+
+        // Not confirmed: the old version keeps its group, and the proposal still has the step.
+        fake = new FakeIntune { Published = new() { ["app-32"] = "3.2", ["app-31"] = "3.1" }, DropRelationships = true };
+        fake.Assignments["app-31"] = new JsonArray(Row("t1"));
+        result = await Run(fake, await Plan(fake, LibraryAudience.Test));
+        Assert.Equal(RolloutState.NothingChanged, result.State);
+        Assert.Contains("supersedence", result.Message);
+        Assert.Equal(["t1"], Groups(fake, "app-31"));
+        Assert.Empty(Groups(fake, "app-32"));
+    }
+
+    [Fact]
+    public async Task One_zone_of_a_tenant_moves_and_its_other_zone_stays()
+    {
+        var second = LibraryZones.Add(_library, "Update zone B").Zones[1].ZoneId;
+        LibraryZones.SetTenant(_library, Open().Tenants.Single().WithZones([_zone, second]));
+        LibraryTargets.Set(_library, new(_package, _noord, LibraryAudience.Test, null, [Group("b1")], ZoneId: second));
+        var fake = Intune(("app-31", "3.1", [Row("t1"), Row("b1"), Row("p1"), Row("p2")]));
+
+        async Task<PromotionPlan> For(Guid zone)
+        {
+            var library = Open();
+            var reading = await LibraryPromotion.ReadAsync(library, _package, _noord, ["Noord"], Tenant(fake).Directory, [], [], default);
+            return LibraryPromotion.Plan(library, _v32, zone, LibraryAudience.Test, LibraryPackages.AppList(library, _v32), [reading]);
+        }
+        var result = await Run(fake, await For(second));
+        Assert.True(result.State == RolloutState.Done, result.Message + string.Join('\n', _log));
+        Assert.Equal(["b1"], Groups(fake, "app-1"));
+        Assert.Equal(["t1", "p1", "p2"], Groups(fake, "app-31"));
+        Assert.Equal(second, LibraryRollout.Operations(_library).Single().ZoneId);
+
+        // The first zone follows later, with the same app and without another upload.
+        result = await Run(fake, await For(_zone));
+        Assert.True(result.State == RolloutState.Done, result.Message + string.Join('\n', _log));
+        Assert.Equal(["b1", "t1"], Groups(fake, "app-1"));
+        Assert.Equal(["p1", "p2"], Groups(fake, "app-31"));
+        Assert.Equal((1, 1), (_builder.Builds, fake.Apps.Count));
     }
 
     [Fact]
@@ -214,7 +270,7 @@ public sealed class LibraryRolloutTests : IDisposable
         var fake = Intune(("app-31", "3.1", [Row("t1")]), ("lost-1", "3.2", []));
         fake.Notes["lost-1"] = "Created with IntunePrepTool 2.0\n" + LibraryRollout.Origin(_package, _v32, "System-x64");
         var plan = await Plan(fake, LibraryAudience.Test);
-        Assert.Equal([PromotionStepKind.Add, PromotionStepKind.Remove], plan.Tenants[0].Steps.Select(s => s.Kind));
+        Assert.Equal([PromotionStepKind.Supersede, PromotionStepKind.Add, PromotionStepKind.Remove], plan.Tenants[0].Steps.Select(s => s.Kind));
         Assert.Equal(RolloutState.Done, (await Run(fake, plan)).State);
         Assert.Equal(["t1"], Groups(fake, "lost-1"));
         Assert.Contains(Open().Apps, a => a.AppId == "lost-1");
@@ -378,8 +434,9 @@ public sealed class LibraryRolloutTests : IDisposable
         Directory.CreateDirectory(Path.Combine(folder, "intunewin", "old"));
         File.WriteAllText(Path.Combine(folder, "intunewin", "old", "half.intunewin"), "x");
         LibraryPackages.Read(Open(), _v32, verify: true);
-        Assert.True(LibraryPackages.AddBuilds(_library, _v32, Tool));
-        Assert.False(LibraryPackages.AddBuilds(_library, _v32, Tool));
+        Assert.True(LibraryPackages.Complete(_library, _v32, Tool));
+        Assert.False(LibraryPackages.Complete(_library, _v32, Tool));
+        Assert.NotNull(LibraryPackages.Document(Open(), _v32));
         Assert.Equal((1, revision), (_builder.Builds, Open().Revision));
         Assert.False(Directory.Exists(Path.Combine(folder, "intunewin", "old")));
         Assert.True(File.Exists(Path.Combine(folder, "intunewin", "System x64", "detection.ps1")));
@@ -391,8 +448,53 @@ public sealed class LibraryRolloutTests : IDisposable
         File.WriteAllText(Path.Combine(folder, "intunewin", "extra.txt"), "x");
         Assert.Throws<LibraryStorageException>(() => LibraryPackages.Read(Open(), _v32, verify: true));
         using (LibraryWriter.Acquire(_library, _temp.CreateSubdirectory("pc").FullName))
-            Assert.Throws<LibraryStorageException>(() => LibraryPackages.AddBuilds(_library, _v31, Tool));
+            Assert.Throws<LibraryStorageException>(() => LibraryPackages.Complete(_library, _v31, Tool));
         Assert.DoesNotContain(Directory.GetDirectories(Path.Combine(_library.Folder, "versions")), d => Path.GetFileName(d).StartsWith('.'));
+    }
+
+    [Fact]
+    public async Task An_old_app_still_loses_its_group_after_its_version_was_removed()
+    {
+        // Only the package file of 3.1 knows app-31: it was uploaded before there was a library.
+        Assert.Empty(Open().Apps);
+        LibraryPackages.Remove(_library, _package, _v31);
+        var library = Open();
+        Assert.Equal(("app-31", default(DateTime)), (library.Apps.Single().AppId, library.Apps.Single().ReadUtc));
+        var line = LibraryStatus.Overview(library, _package, [new("System-x64", "Editor", [])]).Single();
+        Assert.Equal(("Unknown", null, VersionEvidence.Unknown), (line.InIntune, line.ReadUtc, line.Test.Evidence));
+        Assert.Contains("removed version", line.Test.Detail);
+        Assert.Equal(2, library.Targets.Count);
+
+        var fake = Intune(("app-31", "3.1", [Row("t1"), Row("p1")]));
+        var result = await Run(fake, await Plan(fake, LibraryAudience.Test));
+        Assert.True(result.State == RolloutState.Done, result.Message + string.Join('\n', _log));
+        Assert.Equal(["t1"], Groups(fake, "app-1"));
+        Assert.Equal(["p1"], Groups(fake, "app-31"));
+        // The last reading says who still has it.
+        Assert.Equal(["Noord"], LibraryPackages.AssignedIn(Open(), _package, "3.2"));
+    }
+
+    [Fact]
+    public void Every_version_gets_a_document_that_people_may_change()
+    {
+        var file = Package("3.3", null);
+        var tool = Tool with { Template = Path.Combine(_temp.FullName, "missing.docx") };
+        var version = LibraryPackages.Add(_library, file, null, target: new(VersionOf: _package), tool: tool);
+        Assert.Contains("standard one", Assert.Single(tool.Notes));
+        var document = LibraryPackages.Document(Open(), version.VersionId)!;
+        Assert.Equal("Editor 3.3 documentation.docx", Path.GetFileName(document));
+        using (var zip = System.IO.Compression.ZipFile.OpenRead(document))
+        using (var text = new StreamReader(zip.GetEntry("word/document.xml")!.Open()))
+        {
+            var content = text.ReadToEnd();
+            Assert.Contains(Customer.AllName, content);
+            Assert.DoesNotContain("Not built yet", content);
+        }
+        // Word leaves such a file while the document is open. Neither that nor a change makes the version unusable.
+        File.WriteAllText(Path.Combine(Path.GetDirectoryName(document)!, "~$itor 3.3 documentation.docx"), "x");
+        using (File.Open(document, FileMode.Append, FileAccess.Write, FileShare.None))
+            LibraryPackages.Read(Open(), version.VersionId, verify: true);
+        Assert.Equal(document, LibraryPackages.Document(Open(), version.VersionId));
     }
 
     [Fact]

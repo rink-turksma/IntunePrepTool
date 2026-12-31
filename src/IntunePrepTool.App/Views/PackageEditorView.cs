@@ -103,7 +103,7 @@ internal sealed class PackageEditorView : AppView
 
     public override string Subtitle => Project is null
         ? string.Empty
-        : $"{Project.LayoutDescription}  ·  {Project.Components.Count} component(s)  ·  Customer: {Project.CustomerName ?? "none"}";
+        : $"{Project.LayoutDescription}  ·  {Project.Components.Count} component(s)  ·  Customer: {Project.CustomerName ?? Core.Customers.Customer.AllName}";
 
     public override string? NavKey => "editor";
 

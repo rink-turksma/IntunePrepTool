@@ -281,7 +281,7 @@ internal sealed class TenantsView : AppView
     private void RenameInCustomers(string oldName, string newName)
     {
         if (string.Equals(oldName, newName, StringComparison.Ordinal)) return;
-        foreach (var customer in _shell.Services.Customers.GetAll().Where(c => string.Equals(c.DefaultTenantName, oldName, StringComparison.OrdinalIgnoreCase)))
+        foreach (var customer in _shell.Services.Customers.GetAll().Append(_shell.Services.Customers.Default).Where(c => string.Equals(c.DefaultTenantName, oldName, StringComparison.OrdinalIgnoreCase)))
         {
             customer.DefaultTenantName = newName;
             _shell.Services.Customers.Save(customer, customer.Name);

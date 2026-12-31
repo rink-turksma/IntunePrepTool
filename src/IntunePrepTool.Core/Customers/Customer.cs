@@ -25,6 +25,16 @@ public sealed partial class Customer
     public const string DownloadsFolderName = "Downloads";
     public const string BuildingBlocksFolderName = "BuildingBlocks";
 
+    /// <summary>
+    /// Shown for a package that is for everyone. It is a fixed entry with folders and log folders of its own. Packages and the library
+    /// store it as no customer, so nothing on a device or in a tenant gets the name of one customer.
+    /// </summary>
+    public const string AllName = "All organizations";
+
+    /// <summary>What a name in a field means: null for the package of everyone.</summary>
+    public static string? Named(string? text) => string.IsNullOrWhiteSpace(text) || IsAll(text) ? null : text.Trim();
+    public static bool IsAll(string? name) => AllName.Equals(name?.Trim(), StringComparison.OrdinalIgnoreCase);
+
     private static readonly char[] InvalidNameChars = ['<', '>', ':', '"', '/', '\\', '|', '?', '*'];
 
     public string Name { get; set; } = string.Empty;
@@ -69,7 +79,7 @@ public sealed partial class Customer
     /// <summary>Creates the root folder and its subfolders when they do not exist yet.</summary>
     public void EnsureFolders()
     {
-        foreach (var folder in Folders)
+        foreach (var folder in Folders.Where(f => f.Path.Length > 0))
             Directory.CreateDirectory(folder.Path);
     }
 
@@ -78,8 +88,11 @@ public sealed partial class Customer
     {
         var errors = new List<string>();
         var name = Name.Trim();
+        var all = IsAll(originalName);
 
-        if (name.Length == 0)
+        if (IsAll(name) != all)
+            errors.Add($"\"{AllName}\" is the fixed entry for packages that are for everyone. Choose another name.");
+        else if (name.Length == 0)
             errors.Add("Enter a name for the customer.");
         else if (name.IndexOfAny(InvalidNameChars) >= 0 || name.Any(char.IsControl))
             errors.Add("The name cannot contain < > : \" / \\ | ? *");
@@ -88,7 +101,10 @@ public sealed partial class Customer
             errors.Add($"A customer named \"{name}\" already exists.");
 
         if (string.IsNullOrWhiteSpace(RootFolder))
-            errors.Add("Choose the customer folder.");
+        {
+            // Without one, shared packages start in Documents, as before.
+            if (!all) errors.Add("Choose the customer folder.");
+        }
         else if (!IsAbsoluteWindowsPath(RootFolder.Trim()))
             errors.Add(@"The customer folder must be a full path, such as D:\Customers\Contoso or \\server\share\Contoso.");
 
@@ -136,7 +152,15 @@ public sealed partial class Customer
 
 public interface ICustomerRepository
 {
+    /// <summary>The customers with a name. <see cref="Default"/> is not one of them.</summary>
     IReadOnlyList<Customer> GetAll();
+
+    /// <summary>For packages of everyone (<see cref="Customer.AllName"/>). Always there, with the standard log folders until somebody changes it.</summary>
+    Customer Default { get; }
+
+    /// <summary>The settings for a package: the customer with this name, or the default without a name. Null = not known on this PC.</summary>
+    Customer? For(string? name) => Customer.Named(name) is { } own ? Find(own) : Default;
+
     Customer? Find(string name);
 
     /// <summary>Saves a customer. Pass <paramref name="originalName"/> when the customer was renamed.</summary>
@@ -149,6 +173,19 @@ public interface ICustomerRepository
 public sealed class JsonCustomerRepository(string? path = null) : ICustomerRepository
 {
     private readonly string _path = path ?? AppPaths.CustomersFile;
+
+    /// <summary>A file of its own, so an older version does not show it as a customer.</summary>
+    private string DefaultPath => Path.Combine(Path.GetDirectoryName(Path.GetFullPath(_path))!, "customer-default.json");
+
+    public Customer Default
+    {
+        get
+        {
+            var saved = JsonFileStore.Load<Customer>(DefaultPath);
+            saved.Name = Customer.AllName;
+            return saved;
+        }
+    }
 
     public IReadOnlyList<Customer> GetAll() =>
         JsonFileStore.Load<List<Customer>>(_path).OrderBy(c => c.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
@@ -165,6 +202,11 @@ public sealed class JsonCustomerRepository(string? path = null) : ICustomerRepos
         customer.RootFolder = customer.RootFolder.Trim();
         customer.SystemLogFolder = customer.SystemLogFolder.Trim();
         customer.UserLogFolder = customer.UserLogFolder.Trim();
+        if (Customer.IsAll(customer.Name))
+        {
+            JsonFileStore.Save(DefaultPath, customer);
+            return;
+        }
 
         var all = GetAll()
             .Where(c => !string.Equals(c.Name, customer.Name, StringComparison.OrdinalIgnoreCase)

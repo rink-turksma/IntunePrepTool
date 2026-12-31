@@ -24,6 +24,8 @@ internal static partial class Program
             Customer[] customers = [new() { Name = "Contoso", DefaultTenantName = "Noord" }, new() { Name = "Fabrikam" }];
             LibraryZones.SetTenant(location, new(elsewhere, "West", "Woodgrove"));
             var opened = false;
+            var asked = 0;
+            var answer = false;
             using var editing = new LibraryEditing();
             using var form = new Form { ShowInTaskbar = false, StartPosition = FormStartPosition.Manual, Location = new Point(20, 20), ClientSize = new Size(920, 590) };
             form.Show();
@@ -43,7 +45,7 @@ internal static partial class Program
             void Visit(LibraryLocation? library)
             {
                 view?.Dispose();
-                view = new TenantZonesView(library, editing, () => tenants, () => customers, () => opened = true);
+                view = new TenantZonesView(library, editing, () => tenants, () => customers, () => opened = true) { ConfirmForget = (_, _) => { asked++; return answer; } };
                 form.Controls.Add(view);
                 view.OnActivated();
                 Wait();
@@ -64,8 +66,9 @@ internal static partial class Program
             void Render(string key)
             {
                 Application.DoEvents();
-                foreach (var control in new Control[] { view.Zones, view.Tenants, view.Add, view.Rename, view.Up, view.Down, view.Delete, view.Organization, view.Zone, view.Forget })
+                foreach (var control in new Control[] { view.Zones, view.Tenants, view.Add, view.Rename, view.Up, view.Down, view.Delete, view.Organization, view.ZoneList, view.Forget })
                     Check(control.Width > 20 && view.ClientRectangle.Contains(view.RectangleToClient(control.RectangleToScreen(control.ClientRectangle))), "Clipped: " + control.AccessibleName + control.Text);
+                Check(view.Tenants.DisplayedRowCount(false) >= 2 && view.ZoneChecks[0].Visible, $"The tenants are too low: {view.Tenants.Height}.");
                 if (Environment.GetEnvironmentVariable("IPT_RENDER_DIR") is not { Length: > 0 } output) return;
                 Directory.CreateDirectory(output);
                 using var image = new Bitmap(view.Width, view.Height);
@@ -91,12 +94,31 @@ internal static partial class Program
             // The first zone of a tenant also saves the suggested organization.
             PickTenant("Noord");
             Check(view.Organization.Text == "Contoso" && Saved(noord) == null, "The suggestion was saved without a choice.");
-            view.Zone.SelectedIndex = 2; Wait();
+            view.ZoneChecks[1].Checked = true; Wait();
             Check(Saved(noord) is { Name: "Noord", Organization: "Contoso", ZoneId: not null } && view.Zones[1, 1].Value!.ToString() == "1", "Zone of a tenant.");
             PickTenant("Zuid");
             view.Organization.SelectedIndex = 2; Wait();
-            view.Zone.SelectedIndex = 1; Wait();
+            view.ZoneChecks[0].Checked = true; Wait();
             Check(Saved(zuid) is { Organization: "Fabrikam", ZoneId: not null }, "Organization and zone.");
+            // A second zone, and out of it again. Groups that were chosen there are only removed after a yes.
+            PickTenant("Noord");
+            Check(!view.ZoneChecks[0].Checked && view.ZoneChecks[1].Checked, "The zones of another tenant.");
+            view.ZoneChecks[2].Checked = true; Wait();
+            Check(Saved(noord)!.Zones.Count == 2 && view.Tenants.Rows.Cast<DataGridViewRow>().Any(r => r.Cells[2].Value!.ToString() == "Update zone A, Update zone B") && view.Zones[1, 2].Value!.ToString() == "1", "A tenant in two zones.");
+            var project = new IntunePrepTool.Core.Packaging.PackageProject { Name = "Editor", Version = "1.0" };
+            ((IntunePrepTool.Core.Packaging.Components.PowerShellScriptComponent)project.AddComponent(IntunePrepTool.Core.Packaging.ComponentKind.PowerShellScript, IntunePrepTool.Core.Packaging.InstallContext.System)).SetCode(false, "Write-Output 'demo'");
+            var file = Path.Combine(temp.FullName, "Editor.iptpkg");
+            IntunePrepTool.Core.Persistence.PackageProjectSerializer.Save(project, file);
+            var package = LibraryPackages.Add(location, file, null).PackageId;
+            var third = LibraryStore.Open(root).Zones[2].ZoneId;
+            LibraryTargets.Set(location, new(package, noord, LibraryAudience.Test, null, [new() { GroupId = "g1", GroupName = "SG" }], ZoneId: third));
+            Visit(location);
+            PickTenant("Noord");
+            view.ZoneChecks[2].Checked = false; Wait();
+            Check(asked == 1 && view.ZoneChecks[2].Checked && LibraryStore.Open(root).Targets.Count == 1, "The groups went without a yes.");
+            answer = true;
+            view.ZoneChecks[2].Checked = false; Wait();
+            Check(asked == 2 && Saved(noord)!.Zones.Count == 1 && LibraryStore.Open(root).Targets.Count == 0, "Out of a zone.");
             PickTenant("West");
             Check(view.Organization.Text == "Woodgrove" && view.Tenants.CurrentRow!.Cells[0].Value!.ToString()!.Contains("not on this PC"), "A tenant of another PC.");
             Render("wide");
@@ -117,7 +139,7 @@ internal static partial class Program
             Check(Descendants(view).Any(c => c.Visible && c.Text.Contains("already a zone")), "A duplicate is not explained.");
             Visit(location);
             Check(view.Zones.Rows.Count == 3, "Reload.");
-            Console.WriteLine("Tenant zones passed: order, rename, organization, a tenant of another PC, refusals and two widths.");
+            Console.WriteLine("Tenant zones passed: order, rename, organization, a tenant in two zones, a tenant of another PC, refusals and two widths.");
         }
         finally
         {

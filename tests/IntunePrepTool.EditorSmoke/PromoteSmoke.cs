@@ -101,7 +101,7 @@ internal static partial class Program
             {
                 Application.DoEvents();
                 Check(form.Tenants.DisplayedRowCount(false) >= 2, $"The table is too low: {form.Tenants.Height} of {form.ClientSize.Height}.");
-                foreach (var control in new Control[] { form.Version, form.Zone, form.Test, form.Production, form.Review, form.RollOut, form.Tenants, form.Details })
+                foreach (var control in new Control[] { form.Version, form.Zone, form.Test, form.Production, form.Older, form.Review, form.RollOut, form.Tenants, form.Details })
                     Check(control.Height > 10 && form.ClientRectangle.Contains(form.RectangleToClient(control.RectangleToScreen(control.ClientRectangle))), "Clipped: " + control.AccessibleName + control.Text);
                 if (Environment.GetEnvironmentVariable("IPT_RENDER_DIR") is not { Length: > 0 } output) return;
                 Directory.CreateDirectory(output);
@@ -115,8 +115,8 @@ internal static partial class Program
             Check(!form.Review.Enabled, "Review without Test or Production.");
             form.Test.Checked = true;
             DoReview();
-            Check(form.Tenants.Rows.Count == 4 && Cell(0, 2) == "Ready" && Cell(0, 3) == "1 new app, 1 assignment added, 1 removed from another version", "Noord.");
-            Check(form.Details.Text.Contains("New app in Intune: Editor & tools 3.2") && form.Details.Text.Contains("Remove from Editor & tools 3.1") && form.Details.Text.Contains("(t1)"), "The steps of Noord.");
+            Check(form.Tenants.Rows.Count == 4 && Cell(0, 2) == "Ready" && Cell(0, 3) == "1 new app, 1 older app superseded, 1 assignment added, 1 removed from another version", "Noord.");
+            Check(form.Details.Text.Contains("New app in Intune: Editor & tools 3.2") && form.Details.Text.Contains("Supersede Editor & tools 3.1: Intune uninstalls it first") && form.Details.Text.Contains("Remove from Editor & tools 3.1") && form.Details.Text.Contains("(t1)"), "The steps of Noord.");
             Check(Cell(1, 2) == "Up to date" && Cell(2, 2) == "Blocked" && Cell(2, 3).Contains("not on this PC") && Cell(3, 2) == "Not for this one", "The other tenants.");
             Render("window");
             Pick(3);
@@ -125,7 +125,7 @@ internal static partial class Program
             form.Production.Checked = true;
             Check(form.Plan is null && form.Tenants.Rows.Count == 0 && form.Details.Text.Length == 0, "The review stays after another choice.");
             DoReview();
-            Check(Cell(1, 3) == "2 assignments added" && Cell(0, 3).StartsWith("1 new app, 2 assignments added"), "Production uses the app that Test has.");
+            Check(Cell(1, 3) == "1 older app superseded, 2 assignments added" && Cell(0, 3).StartsWith("1 new app, 1 older app superseded, 2 assignments added"), "Production uses the app that Test has.");
             form.Size = form.MinimumSize;
             Render("small");
             form.Zone.SelectedIndex = 1;

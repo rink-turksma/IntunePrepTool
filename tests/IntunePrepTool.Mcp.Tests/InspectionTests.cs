@@ -115,7 +115,7 @@ public sealed partial class ServerTests
     }
 
     [Fact]
-    public async Task Missing_customer_and_duplicate_names_are_reported_without_echoing_names()
+    public async Task Duplicate_names_are_reported_without_echoing_names()
     {
         var project = new PackageProject { Name = "Demo", CustomerName = " " };
         var first = project.Targets.Single();
@@ -126,7 +126,7 @@ public sealed partial class ServerTests
         await using var client = await ConnectAsync(_work.FullName);
         var data = await InspectAsync(client, "demo.iptpkg");
         Assert.Equal(JsonValueKind.Null, data.GetProperty("customer").ValueKind);
-        Assert.Equal(["customer", "duplicateAppName", "System-x64.1.Exe.exePath", "System-x64.1.Exe.uninstallMode",
+        Assert.Equal(["duplicateAppName", "System-x64.1.Exe.exePath", "System-x64.1.Exe.uninstallMode",
             "System-x64-2.actions"], data.GetProperty("issues").EnumerateArray().Select(i => i.GetString()));
     }
 

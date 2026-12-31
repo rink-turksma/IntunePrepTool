@@ -13,7 +13,7 @@ internal sealed record TenantDirectory(IntuneDirectory Directory, IReadOnlyList<
     IReadOnlyList<string>? MissingPermissions = null);
 
 /// <summary>
-/// The groups of one package: a tenant at the top, Test and Production below it. Every change is saved in the library at once.
+/// The groups of one package: a tenant at the top, once for each of its zones, and Test and Production below it. Every change is saved in the library at once.
 /// Reads groups from the tenant, writes nothing to it.
 /// </summary>
 internal sealed class PackageTargetsForm : DialogForm
@@ -29,13 +29,13 @@ internal sealed class PackageTargetsForm : DialogForm
         };
         public Label State { get; } = new() { Dock = DockStyle.Fill, AutoSize = true, Font = Theme.Caption, UseMnemonic = false, Margin = new Padding(0, S(6), 0, S(8)) };
         public ModernButton Edit { get; } = new("Choose groups…", ButtonVariant.Secondary, Icons.People);
-        public ModernButton Follow { get; } = new("Same as all apps", ButtonVariant.Subtle);
+        public ModernButton Follow { get; } = new("Same as the package", ButtonVariant.Subtle);
     }
 
     private readonly LibraryLocation _location;
     private readonly LibraryEntry _entry;
     private readonly LibraryEditing _editing;
-    private readonly (string Key, string Name)[] _apps;
+    private readonly PackageAppInfo[] _apps;
     private readonly Func<LibraryTenant, CancellationToken, Task<TenantDirectory?>> _connect;
     private readonly Dictionary<Guid, TenantDirectory> _connected = [];
     private readonly CancellationTokenSource _lifetime = new();
@@ -43,13 +43,15 @@ internal sealed class PackageTargetsForm : DialogForm
     private readonly InfoBar _message = new() { Visible = false, Dock = DockStyle.Top };
     private LibrarySnapshot _library;
     private PackageTenant[] _rows = [];
-    private Guid? _tenant;
+    private Guid? _tenant, _zone;
     private bool _loading;
 
     internal readonly ActionTable Tenants = new("Tenants", ("Tenant", 190), ("Zone", 130), ("Test", 190), ("Production", 190)) { Dock = DockStyle.Fill, Margin = Padding.Empty };
     internal readonly ModernComboBox App = new() { AccessibleName = "App" };
     internal readonly Audience[] Audiences = [new() { Kind = LibraryAudience.Test }, new() { Kind = LibraryAudience.Production }];
     internal readonly ModernButton CheckGroups = new("Check groups", ButtonVariant.Secondary, Icons.Refresh);
+    /// <summary>Which apps get the groups, and which ones Intune installs for them.</summary>
+    internal readonly Label Apps = Ui.Secondary("", S(840));
     internal bool Busy { get; private set; }
     public bool Changed { get; private set; }
 
@@ -57,7 +59,7 @@ internal sealed class PackageTargetsForm : DialogForm
     [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     internal Func<string, IReadOnlyList<AppAssignment>, TenantDirectory, IReadOnlyList<AppAssignment>?> AskAssignments { get; set; }
 
-    public PackageTargetsForm(LibraryLocation location, LibrarySnapshot library, LibraryEntry entry, IReadOnlyList<(string Key, string Name)> apps,
+    public PackageTargetsForm(LibraryLocation location, LibrarySnapshot library, LibraryEntry entry, IReadOnlyList<PackageAppInfo> apps,
         LibraryEditing editing, Func<LibraryTenant, CancellationToken, Task<TenantDirectory?>> connect)
     {
         (_location, _library, _entry, _editing, _connect) = (location, library, entry, editing, connect);
@@ -88,22 +90,28 @@ internal sealed class PackageTargetsForm : DialogForm
         var intro = Ui.Stack();
         intro.Controls.Add(Ui.Text(entry.Name, Theme.Title, Theme.Text, S(840)).With(l => l.UseMnemonic = false));
         intro.Controls.Add(Ui.Secondary((entry.Organization is { } owner ? $"Only for tenants of {owner}. " : "Shared package. ") +
-            "Choose who gets it for Test and for Production, for each tenant. This changes nothing in Intune.", S(840)).With(l => { l.UseMnemonic = false; l.Margin = new Padding(0, S(4), 0, S(12)); }));
+            "Choose who gets it for Test and for Production, for each zone of a tenant. This changes nothing in Intune. " +
+            "When you promote a version, these groups get it, it supersedes older versions, and those lose their assignments for these groups.", S(840)).With(l => { l.UseMnemonic = false; l.Margin = new Padding(0, S(4), 0, S(12)); }));
         layout.Controls.Add(intro, 0, 0);
         layout.Controls.Add(_message, 0, 1);
         var top = new Card { Dock = DockStyle.Fill, Padding = new Padding(S(8)), Margin = new Padding(0, 0, 0, S(12)) };
         top.Controls.Add(Tenants);
         layout.Controls.Add(top, 0, 2);
 
+        var multi = Ui.Stack();
+        multi.Margin = new Padding(0, 0, 0, S(10));
         var choice = Ui.Row();
-        choice.Margin = new Padding(0, 0, 0, S(10));
+        choice.Margin = new Padding(0, 0, 0, S(4));
         choice.Controls.Add(new Label { Text = "App", AutoSize = true, Font = Theme.BodyStrong, ForeColor = Theme.Text, Margin = new Padding(0, S(7), S(10), 0) });
         App.Width = S(420);
-        App.Items.AddRange(["All apps of this package", .. _apps.Select(a => (object)$"Only {a.Name}")]);
+        App.Items.AddRange(["The package", .. _apps.Select(a => (object)(NeededBy(a).Length == 0 ? $"Only {a.Name}" : $"{a.Name}  ·  dependency"))]);
         App.SelectedIndex = 0;
         choice.Controls.Add(App);
-        choice.Visible = _apps.Length > 1;
-        layout.Controls.Add(choice, 0, 3);
+        multi.Controls.Add(choice);
+        multi.Controls.Add(Apps.With(l => { l.UseMnemonic = false; l.Margin = Padding.Empty; }));
+        Apps.Text = Explain(_apps);
+        multi.Visible = _apps.Length > 1;
+        layout.Controls.Add(multi, 0, 3);
 
         var columns = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Margin = Padding.Empty };
         columns.RowStyles.Add(new(SizeType.Percent, 100));
@@ -124,7 +132,7 @@ internal sealed class PackageTargetsForm : DialogForm
             columns.Controls.Add(card, (int)audience.Kind, 0);
             audience.List.AccessibleName = audience.Edit.AccessibleName = $"{audience.Kind} groups";
             audience.Edit.Click += async (_, _) => await EditAsync(audience);
-            audience.Follow.Click += async (_, _) => await SaveAsync(writer => LibraryTargets.Follow(_location, _entry.PackageId, _tenant!.Value, audience.Kind, AppKey!, writer));
+            audience.Follow.Click += async (_, _) => await SaveAsync(writer => LibraryTargets.Follow(_location, _entry.PackageId, _tenant!.Value, _zone, audience.Kind, AppKey!, writer));
         }
         layout.Controls.Add(columns, 0, 4);
 
@@ -142,7 +150,7 @@ internal sealed class PackageTargetsForm : DialogForm
         Tenants.RowPicked += () =>
         {
             if (_loading) return;
-            _tenant = _rows[Tenants.Index].Tenant.TenantId;
+            (_tenant, _zone) = (_rows[Tenants.Index].Tenant.TenantId, _rows[Tenants.Index].ZoneId);
             _message.Visible = false;
             ShowSelection();
         };
@@ -153,8 +161,22 @@ internal sealed class PackageTargetsForm : DialogForm
     }
 
     private string? AppKey => App.SelectedIndex > 0 ? _apps[App.SelectedIndex - 1].Key : null;
-    private string[] AppKeys => [.. _apps.Select(a => a.Key)];
-    private PackageTenant? Selected => _rows.FirstOrDefault(r => r.Tenant.TenantId == _tenant);
+    private LibraryTargetSet? Current(PackageTenant row, LibraryAudience audience, string? key) => key is null
+        ? LibraryTargets.Find(_library, _entry.PackageId, row.Tenant.TenantId, row.ZoneId, audience, null)
+        : LibraryTargets.Effective(_library, _entry.PackageId, row.Tenant.TenantId, row.ZoneId, audience, _apps, key);
+    private string[] NeededBy(PackageAppInfo app) => [.. LibraryTargets.NeededBy(_apps, app.Key).Select(a => a.Name)];
+
+    /// <summary>One or two lines: the last app of every chain gets the groups.</summary>
+    internal static string Explain(IReadOnlyList<PackageAppInfo> apps)
+    {
+        var last = LibraryTargets.Last(apps);
+        var first = apps.Except(last).ToArray();
+        static string List(IEnumerable<PackageAppInfo> some) => string.Join(", ", some.Select(a => a.Name));
+        return first.Length == 0 ? "Every app gets the groups: no app depends on another one."
+            : $"{List(last)} {(last.Count == 1 ? "gets" : "get")} the groups. Intune installs {List(first)} first, as a dependency, so {(first.Length == 1 ? "that app needs" : "those apps need")} no assignment.";
+    }
+    private PackageTenant? Selected => _rows.FirstOrDefault(r => r.Tenant.TenantId == _tenant && r.ZoneId == _zone);
+    private string? NameOf(Guid? zone) => _library.Zones.FirstOrDefault(z => z.ZoneId == zone)?.Name;
 
     private void Fill()
     {
@@ -162,10 +184,10 @@ internal sealed class PackageTargetsForm : DialogForm
         try
         {
             _rows = [.. LibraryTargets.Tenants(_library, _entry.PackageId)];
-            var index = Array.FindIndex(_rows, r => r.Tenant.TenantId == _tenant);
+            var index = Array.FindIndex(_rows, r => r.Tenant.TenantId == _tenant && r.ZoneId == _zone);
             if (index < 0) index = _rows.Length > 0 ? 0 : -1;
-            _tenant = index < 0 ? null : _rows[index].Tenant.TenantId;
-            Tenants.Reload(_rows.Select(r => new[] { r.Tenant.Name, _library.Zones.FirstOrDefault(z => z.ZoneId == r.Tenant.ZoneId)?.Name ?? "—",
+            (_tenant, _zone) = index < 0 ? default((Guid?, Guid?)) : (_rows[index].Tenant.TenantId, _rows[index].ZoneId);
+            Tenants.Reload(_rows.Select(r => new[] { r.Tenant.Name, NameOf(r.ZoneId) ?? "—",
                 r.OwnVariant is not null ? "Own variant" : Summary(r, LibraryAudience.Test), r.OwnVariant is null ? Summary(r, LibraryAudience.Production) : "" }), index);
         }
         finally { _loading = false; }
@@ -177,9 +199,9 @@ internal sealed class PackageTargetsForm : DialogForm
 
     private string Summary(PackageTenant row, LibraryAudience audience)
     {
-        var sets = _library.Targets.Where(t => t.PackageId == _entry.PackageId && t.TenantId == row.Tenant.TenantId && t.Audience == audience).ToArray();
+        var sets = _library.Targets.Where(t => t.PackageId == _entry.PackageId && t.TenantId == row.Tenant.TenantId && t.ZoneId == row.ZoneId && t.Audience == audience).ToArray();
         if (sets.Length == 0) return "—";
-        var blockers = LibraryTargets.Blockers(_library, _entry.PackageId, row.Tenant.TenantId, audience, AppKeys);
+        var blockers = LibraryTargets.Blockers(_library, _entry.PackageId, row.Tenant.TenantId, row.ZoneId, audience, _apps);
         if (blockers.Count > 0) return "Blocked";
         var count = sets.SelectMany(s => s.Items).Where(a => !a.Exclude).Select(a => a.TargetText).Distinct().Count();
         return $"{count} {(count == 1 ? "target" : "targets")}";
@@ -205,19 +227,27 @@ internal sealed class PackageTargetsForm : DialogForm
                 audience.State.Text = $"{row.Tenant.Organization} has its own variant: {variant}. Choose the groups there.";
                 continue;
             }
-            var own = LibraryTargets.Find(_library, _entry.PackageId, row.Tenant.TenantId, audience.Kind, AppKey);
-            var set = LibraryTargets.Effective(_library, _entry.PackageId, row.Tenant.TenantId, audience.Kind, AppKey);
+            var own = LibraryTargets.Find(_library, _entry.PackageId, row.Tenant.TenantId, row.ZoneId, audience.Kind, AppKey);
+            var set = Current(row, audience.Kind, AppKey);
             audience.List.Items.AddRange([.. (set?.Items ?? []).Select(a => (object)(a.Description + (IsMissing(set!, a) ? "  (no longer in the tenant)" : "")))]);
             if (set is { Items.Length: 0 }) audience.List.Items.Add("No assignment for this app");
             audience.Follow.Visible = AppKey != null && own != null;
             audience.Follow.Enabled = write;
-            string[] keys = AppKey is { } key ? [key] : AppKeys;
-            var blockers = LibraryTargets.Blockers(_library, _entry.PackageId, row.Tenant.TenantId, audience.Kind, keys);
-            var empty = _library.Targets.All(t => t.PackageId != _entry.PackageId || t.TenantId != row.Tenant.TenantId || t.Audience != audience.Kind);
+            var dependency = AppKey is { } chosen ? NeededBy(_apps.First(a => a.Key == chosen)) : [];
+            audience.Follow.Text = dependency.Length > 0 ? "Remove its own groups" : "Same as the package";
+            if (dependency.Length > 0 && own is null)
+            {
+                audience.Edit.Enabled = false;
+                audience.State.ForeColor = Theme.TextSecondary;
+                audience.State.Text = $"No assignment needed. Intune installs it for {string.Join(" and ", dependency)}.";
+                continue;
+            }
+            var blockers = LibraryTargets.Blockers(_library, _entry.PackageId, row.Tenant.TenantId, row.ZoneId, audience.Kind, _apps, AppKey);
+            var empty = _library.Targets.All(t => t.PackageId != _entry.PackageId || t.TenantId != row.Tenant.TenantId || t.ZoneId != row.ZoneId || t.Audience != audience.Kind);
             var noneHere = AppKey != null && set is { Items.Length: 0 };
             audience.State.ForeColor = empty || noneHere || blockers.Count == 0 ? Theme.TextSecondary : Theme.Danger;
-            audience.State.Text = empty ? "Nothing chosen yet." : noneHere ? "For example an app that is only installed as a dependency." : blockers.Count > 0 ? string.Join("\n", blockers) :
-                (AppKey != null && own == null ? "Same as all apps. " : "") + (set?.CheckedUtc is { } at ? $"Found in the tenant on {at.ToLocalTime():g}." : "Not checked in the tenant yet.");
+            audience.State.Text = empty ? "Nothing chosen yet." : noneHere ? "Only this app is left out." : blockers.Count > 0 ? string.Join("\n", blockers) :
+                (dependency.Length > 0 ? "Not needed: this app is a dependency. " : AppKey != null && own == null ? "Same as the package. " : "") + (set?.CheckedUtc is { } at ? $"Found in the tenant on {at.ToLocalTime():g}." : "Not checked in the tenant yet.");
         }
         _status.Text = Busy ? "One moment…" : row is { OwnVariant: null } && !write ? "Read-only. Choose Edit library in the Package Library to make changes." : "Every change is saved in the library at once.";
     }
@@ -232,12 +262,12 @@ internal sealed class PackageTargetsForm : DialogForm
         TenantDirectory? directory = null;
         await RunAsync("Not connected", async () => directory = await ConnectAsync(row.Tenant));
         if (directory == null || IsDisposed) return;
-        var current = LibraryTargets.Effective(_library, _entry.PackageId, row.Tenant.TenantId, audience.Kind, key)?.Items ?? [];
-        var title = $"{audience.Kind} of {(key == null ? _entry.Name : _apps.First(a => a.Key == key).Name)} in {row.Tenant.Name}";
+        var current = Current(row, audience.Kind, key)?.Items ?? [];
+        var title = $"{audience.Kind} of {(key == null ? _entry.Name : _apps.First(a => a.Key == key).Name)} in {row.Tenant.Name}" + (NameOf(row.ZoneId) is { } zone ? $"  ·  {zone}" : "");
         if (AskAssignments(title, current, directory) is not { } items) return;
         await RunAsync("Not saved", async () =>
         {
-            var set = new LibraryTargetSet(_entry.PackageId, row.Tenant.TenantId, audience.Kind, key, [.. items]);
+            var set = new LibraryTargetSet(_entry.PackageId, row.Tenant.TenantId, audience.Kind, key, [.. items], ZoneId: row.ZoneId);
             // Asked again right away: the list can hold a group from before that is gone now.
             var saved = (await LibraryTargets.CheckAsync([set], directory.Directory, _lifetime.Token))[0];
             _library = await Task.Run(() => LibraryTargets.Set(_location, saved, _editing.For(_location)));

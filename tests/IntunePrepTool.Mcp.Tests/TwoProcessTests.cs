@@ -145,7 +145,13 @@ public sealed class TwoProcessTests : IDisposable
             await victim.StandardInput.WriteLineAsync("""{"jsonrpc":"2.0","method":"notifications/initialized"}""");
             await victim.StandardInput.WriteLineAsync("""{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"ipt_library_add","arguments":{"path":"Large.iptpkg","shared":true}}}""");
             var versions = Path.Combine(_library.Folder, "versions");
-            while (!Directory.EnumerateDirectories(versions, ".add-*").Any()) await Task.Delay(2, Token);
+            var answer = victim.StandardOutput.ReadLineAsync(Token).AsTask();
+            while (!Directory.EnumerateDirectories(versions, ".add-*").Any())
+            {
+                // Without this a refusal, or a copy that was too quick, would only end in a timeout.
+                if (answer.IsCompleted) Assert.Fail("The server answered before it could be stopped: " + await answer);
+                await Task.Delay(2, Token);
+            }
             victim.Kill(entireProcessTree: true);
             await victim.WaitForExitAsync(Token);
         }

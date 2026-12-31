@@ -29,7 +29,24 @@ public sealed record LibraryZone(Guid ZoneId, string Name);
 
 /// <summary>A tenant that the library knows. The ID counts, the name is only for display. No certificates or app registrations.</summary>
 /// <param name="Organization">The one organization this tenant belongs to: decides which variants it can get.</param>
-public sealed record LibraryTenant(Guid TenantId, string Name, string? Organization = null, Guid? ZoneId = null);
+/// <param name="ZoneId">The first zone. A tenant can be in several, see <see cref="Zones"/>.</param>
+public sealed record LibraryTenant(Guid TenantId, string Name, string? Organization = null, Guid? ZoneId = null)
+{
+    /// <summary>The zones after the first one. Null = none.</summary>
+    public Guid[]? MoreZones { get; init; }
+
+    /// <summary>Every zone of this tenant. Each zone has its own groups for Test and Production.</summary>
+    public IReadOnlyList<Guid> Zones => ZoneId is { } first ? [first, .. MoreZones ?? []] : [];
+
+    public LibraryTenant WithZones(IEnumerable<Guid> zones)
+    {
+        var all = zones.Distinct().ToArray();
+        return this with { ZoneId = all.Length == 0 ? null : all[0], MoreZones = all.Length > 1 ? all[1..] : null };
+    }
+
+    public bool Equals(LibraryTenant? other) => other is not null && TenantId == other.TenantId && Name == other.Name && Organization == other.Organization && Zones.SequenceEqual(other.Zones);
+    public override int GetHashCode() => HashCode.Combine(TenantId, Name, Organization, ZoneId);
+}
 
 public sealed record LibrarySnapshot(string Folder, Guid LibraryId, int SchemaVersion, long Revision,
     IReadOnlyList<Guid> PackageIds)
@@ -69,7 +86,14 @@ public sealed class LibraryStorageException(LibraryError error, string message, 
 /// <summary>Creates a local library and publishes new revisions. Opening an existing library is strictly read-only.</summary>
 public static class LibraryStore
 {
+    /// <summary>Of the small files, such as version.json and writer.json.</summary>
     public const int CurrentSchema = 1;
+
+    /// <summary>
+    /// Of library.json and the catalog. 2: a tenant can be in several zones, each with its own groups. An older program would drop
+    /// those when it saves, so it has to refuse. Schema 1 is read, and becomes 2 with the next save.
+    /// </summary>
+    public const int CatalogSchema = 2;
     private const string ManifestName = "library.json";
     private sealed record Manifest(int SchemaVersion, Guid LibraryId, long Revision, string Catalog);
     private sealed record Catalog(int SchemaVersion, Guid LibraryId, long Revision, Guid[] PackageIds,
@@ -113,11 +137,11 @@ public static class LibraryStore
         if (Directory.EnumerateFileSystemEntries(root).Any())
             throw new LibraryStorageException(LibraryError.FolderNotEmpty, "Choose an empty folder for a new library.");
 
-        var manifest = new Manifest(CurrentSchema, Guid.NewGuid(), 0, CatalogName(0));
+        var manifest = new Manifest(CatalogSchema, Guid.NewGuid(), 0, CatalogName(0));
         // The manifest is the commit point. Neither move can replace a file from another creator.
-        WriteNew(root, manifest.Catalog, new Catalog(CurrentSchema, manifest.LibraryId, 0, []));
+        WriteNew(root, manifest.Catalog, new Catalog(CatalogSchema, manifest.LibraryId, 0, []));
         WriteNew(root, ManifestName, manifest);
-        return new LibrarySnapshot(root, manifest.LibraryId, CurrentSchema, 0, []);
+        return new LibrarySnapshot(root, manifest.LibraryId, CatalogSchema, 0, []);
     });
 
     /// <summary>Pass the saved ID when reconnecting to a previously selected location.</summary>
@@ -153,11 +177,15 @@ public static class LibraryStore
         var tenants = catalog.Tenants ?? [];
         var known = tenants.Where(t => t != null).Select(t => t.TenantId).ToHashSet();
         if (zones.Any(z => z == null || z.ZoneId == Guid.Empty || string.IsNullOrWhiteSpace(z.Name)) || zones.DistinctBy(z => z.ZoneId).Count() != zones.Length ||
-            tenants.Any(t => t == null || t.TenantId == Guid.Empty || string.IsNullOrWhiteSpace(t.Name) || t.ZoneId is { } id && zones.All(z => z.ZoneId != id)) ||
+            tenants.Any(t => t == null || t.TenantId == Guid.Empty || string.IsNullOrWhiteSpace(t.Name) || t.ZoneId is null && t.MoreZones is { Length: > 0 } ||
+                t.Zones.Distinct().Count() != t.Zones.Count || t.Zones.Any(id => zones.All(z => z.ZoneId != id))) ||
             tenants.DistinctBy(t => t.TenantId).Count() != tenants.Length) throw InvalidData();
-        var targets = catalog.Targets ?? [];
-        if (targets.Any(t => t?.Items == null || t.Items.Contains(null!) || !Enum.IsDefined(t.Audience) || !ids.Contains(t.PackageId) || !known.Contains(t.TenantId)) ||
-            targets.DistinctBy(t => (t.PackageId, t.TenantId, t.Audience, t.AppKey)).Count() != targets.Length) throw InvalidData();
+        // Chosen before zones had groups of their own: they belong to the one zone that the tenant had.
+        var first = tenants.ToDictionary(t => t.TenantId);
+        var targets = (catalog.Targets ?? []).Select(t => t is { ZoneId: null } && first.GetValueOrDefault(t.TenantId)?.ZoneId is { } only ? t with { ZoneId = only } : t).ToArray();
+        if (targets.Any(t => t?.Items == null || t.Items.Contains(null!) || !Enum.IsDefined(t.Audience) || !ids.Contains(t.PackageId) || !known.Contains(t.TenantId) ||
+                t.ZoneId is { } place && !first[t.TenantId].Zones.Contains(place)) ||
+            targets.DistinctBy(t => (t.PackageId, t.TenantId, t.ZoneId, t.Audience, t.AppKey)).Count() != targets.Length) throw InvalidData();
         var apps = catalog.Apps ?? [];
         if (apps.Any(a => a == null || string.IsNullOrWhiteSpace(a.AppKey) || string.IsNullOrWhiteSpace(a.AppId) || !ids.Contains(a.PackageId) || !known.Contains(a.TenantId)) ||
             apps.DistinctBy(a => (a.TenantId, a.AppId.ToUpperInvariant())).Count() != apps.Length) throw InvalidData();
@@ -187,7 +215,35 @@ public static class LibraryStore
         });
     }
 
-    /// <summary>What a change can work on. Packages and versions only change by adding a version.</summary>
+    /// <summary>See <see cref="LibraryPackages.Remove"/>. The files go afterwards: without the catalog they are left over.</summary>
+    /// <param name="publisherOf">Of a version that stays and becomes the newest.</param>
+    internal static LibrarySnapshot Remove(LibraryLocation library, LibraryWriter? writer, Guid packageId, Guid? versionId, Func<LibrarySnapshot, LibraryVersion, string?> publisherOf) =>
+        Commit(library.Folder, library.LibraryId, library.Mode, writer, current =>
+        {
+            if (!current.Summaries.TryGetValue(packageId, out var entry) || versionId is { } id && !current.Versions.Any(v => v.VersionId == id && v.PackageId == packageId))
+                throw new LibraryStorageException(LibraryError.InvalidData, "This is no longer in the library. Refresh and try again.");
+            var left = LibraryVersion.NewestFirst(current.Versions.Where(v => v.PackageId == packageId && versionId != null && v.VersionId != versionId)).ToArray();
+            var catalog = From(current);
+            if (left.Length == 0)
+                return catalog with
+                {
+                    PackageIds = [.. current.PackageIds.Where(p => p != packageId)], Summaries = [.. current.Summaries.Values.Where(e => e.PackageId != packageId)],
+                    Versions = [.. current.Versions.Where(v => v.PackageId != packageId)], Variants = [.. catalog.Variants!.Where(v => v.PackageId != packageId && v.SharedPackageId != packageId)],
+                    Targets = [.. current.Targets.Where(t => t.PackageId != packageId)], Apps = [.. current.Apps.Where(a => a.PackageId != packageId)]
+                };
+            var publisher = entry.Publisher;
+            if (left[0].Version != entry.Version)
+                try { publisher = publisherOf(current, left[0]); }
+                catch (LibraryStorageException) { } // only for show
+            return catalog with
+            {
+                Versions = [.. current.Versions.Where(v => v.VersionId != versionId)],
+                Summaries = [.. current.Summaries.Values.Select(e => e.PackageId == packageId ? e with { Version = left[0].Version, Publisher = publisher } : e)],
+                Apps = [.. current.Apps, .. LibraryStatus.OnlyIn(current, packageId, versionId!.Value)]
+            };
+        });
+
+    /// <summary>What a change can work on. Packages and versions only change by adding or removing a version.</summary>
     internal sealed record Draft(LibrarySnapshot Current, List<LibraryZone> Zones, List<LibraryTenant> Tenants, List<LibraryTargetSet> Targets,
         List<LibraryTenantApp> Apps);
 
@@ -223,7 +279,7 @@ public static class LibraryStore
             // A catalog that an interrupted save left behind was never referenced.
             WriteNew(root, CatalogName(revision), catalog with { Revision = revision }, replace: true);
             StillHeld(held);
-            WriteNew(root, ManifestName, new Manifest(CurrentSchema, libraryId, revision, CatalogName(revision)), replace: true);
+            WriteNew(root, ManifestName, new Manifest(CatalogSchema, libraryId, revision, CatalogName(revision)), replace: true);
         }
         catch
         {
@@ -273,7 +329,7 @@ public static class LibraryStore
     });
 
     /// <summary>Everything of the current revision, also what this version of IntunePrepTool does not know.</summary>
-    private static Catalog From(LibrarySnapshot current) => new(CurrentSchema, current.LibraryId, current.Revision, [.. current.PackageIds],
+    private static Catalog From(LibrarySnapshot current) => new(CatalogSchema, current.LibraryId, current.Revision, [.. current.PackageIds],
         [.. current.Summaries.Values], [.. current.Versions], [.. current.Variants.Select(v => new LibraryVariant(v.Key, v.Value))],
         [.. current.Zones], [.. current.Tenants], [.. current.Targets], [.. current.Apps]) { Unknown = current.Unknown };
 
@@ -466,7 +522,7 @@ public static class LibraryStore
                 schema.ValueKind != JsonValueKind.Number || !schema.TryGetInt32(out var version) || version < 1)
                 throw InvalidData();
             // A future schema may have completely different fields.
-            if (version != CurrentSchema)
+            if (version > (typeof(T) == typeof(Manifest) || typeof(T) == typeof(Catalog) ? CatalogSchema : CurrentSchema))
                 throw new LibraryStorageException(LibraryError.UnsupportedSchema,
                     $"Library format {version} is not supported. Open it with a compatible version of IntunePrepTool.");
             return data.Deserialize<T>(Json) ?? throw InvalidData();

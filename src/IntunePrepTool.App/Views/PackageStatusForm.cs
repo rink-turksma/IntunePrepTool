@@ -11,7 +11,7 @@ internal sealed class PackageStatusForm : DialogForm
     private readonly LibraryLocation _location;
     private readonly LibraryEntry _entry;
     private readonly LibraryEditing _editing;
-    private readonly (string Key, string Name)[] _apps;
+    private readonly IReadOnlyList<PackageAppInfo> _apps;
     private readonly Func<LibraryTenant, CancellationToken, Task<TenantDirectory?>> _connect;
     private readonly CancellationTokenSource _lifetime = new();
     private readonly InfoBar _message = new() { Visible = false, Dock = DockStyle.Top };
@@ -28,7 +28,7 @@ internal sealed class PackageStatusForm : DialogForm
     internal bool Busy { get; private set; }
     public bool Changed { get; private set; }
 
-    public PackageStatusForm(LibraryLocation location, LibrarySnapshot library, LibraryEntry entry, IReadOnlyList<(string Key, string Name)> apps,
+    public PackageStatusForm(LibraryLocation location, LibrarySnapshot library, LibraryEntry entry, IReadOnlyList<PackageAppInfo> apps,
         LibraryEditing editing, Func<LibraryTenant, CancellationToken, Task<TenantDirectory?>> connect)
     {
         (_location, _library, _entry, _editing, _connect) = (location, library, entry, editing, connect);
@@ -89,7 +89,7 @@ internal sealed class PackageStatusForm : DialogForm
         {
             _lines = [.. LibraryStatus.Overview(_library, _entry.PackageId, _apps)];
             // Devices report their apps with another permission. Until then this stays unknown instead of guessed.
-            Lines.Reload(_lines.Select(l => new[] { l.Tenant.Tenant.Name, _library.Zones.FirstOrDefault(z => z.ZoneId == l.Tenant.Tenant.ZoneId)?.Name ?? "—", l.AppName,
+            Lines.Reload(_lines.Select(l => new[] { l.Tenant.Tenant.Name, _library.Zones.FirstOrDefault(z => z.ZoneId == l.Tenant.ZoneId)?.Name ?? "—", l.AppName,
                 l.LibraryVersion, l.InIntune, l.Test.Text, l.Production.Text, "Unknown", l.ReadUtc?.ToLocalTime().ToString("g") ?? "Never" }), index);
         }
         finally { _loading = false; }

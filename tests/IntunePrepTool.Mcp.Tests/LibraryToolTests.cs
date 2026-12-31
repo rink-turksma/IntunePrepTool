@@ -154,6 +154,17 @@ public sealed class LibraryToolTests : IAsyncLifetime
         Assert.DoesNotContain("Fabrikam", item.GetRawText());
         Assert.DoesNotContain("Testers", item.GetRawText());
         Assert.Equal(2, Ask(() => Actions(Access(all: true)).LibraryStatusOf("Editor", null)).GetProperty("packages")[0].GetProperty("tenants").GetArrayLength());
+
+        // A tenant in two zones has a row for each, with the versions of its own groups, and counts once.
+        var second = LibraryZones.Add(_library, "Zone B").Zones[1].ZoneId;
+        LibraryZones.SetTenant(_library, Open().Tenants.Single(t => t.TenantId == contoso).WithZones([zone, second]));
+        LibraryTargets.Set(_library, new(package, contoso, LibraryAudience.Test, null, [new() { GroupId = "t2", GroupName = "Testers B" }], ZoneId: second));
+        item = Ask(() => Actions(Access(organization: "Contoso")).LibraryStatusOf("editor", null)).GetProperty("packages")[0];
+        var rows = item.GetProperty("tenants").EnumerateArray().ToArray();
+        Assert.Equal(["Zone A", "Zone B"], rows.Select(r => r.GetProperty("zone").GetString()));
+        Assert.Equal("3.2", rows[0].GetProperty("apps")[0].GetProperty("test").GetString());
+        Assert.NotEqual("3.2", rows[1].GetProperty("apps")[0].GetProperty("test").GetString());
+        Assert.Equal(1, item.GetProperty("tenantsNotShown").GetInt32());
     }
 
     [Fact]
@@ -502,7 +513,7 @@ public sealed class LibraryToolTests : IAsyncLifetime
             var library = Open();
             var version = LibraryVersion.NewestFirst(library.Versions).First();
             var reading = await LibraryPromotion.ReadAsync(library, package, tenant, ["Demo tenant"], directory, [], [], default);
-            var plan = LibraryPromotion.Plan(library, version.VersionId, zone, audience, [.. LibraryPackages.Apps(library, version.VersionId, []).Select(a => (a.AppKey, a.Name, a.DependsOn))], [reading]);
+            var plan = LibraryPromotion.Plan(library, version.VersionId, zone, audience, LibraryPackages.AppList(library, version.VersionId), [reading]);
             // The tool is not there: only what is in the library is sent.
             using var build = new LibraryBuild(library, version.VersionId, new JsonCustomerRepository(Path.Combine(_base, "customers.json")), null);
             var result = await LibraryRollout.RunAsync(_library, null, plan, tenant, build,

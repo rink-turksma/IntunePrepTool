@@ -22,8 +22,8 @@ internal sealed partial class PackageActions
         if (!library!.Add) throw new ActionException("This client may only search the library.", "The user can allow more under Settings, AI: skills & MCP.");
         var kind = KindOf(input.File ?? "") ?? throw new ActionException("This file type is not supported.", "Use an .msi, .exe, .msix, .appx, a bundle or a .ps1.", "file");
         var destination = Destination(content, organization, shared);
-        var customer = destination is null ? null : pc.Customers.Find(destination)
-            ?? throw new ActionException($"{destination} is not an organization on this PC.", "The user can add it under Settings, Organizations.", "organization");
+        var customer = pc.Customers.For(destination)
+            ?? throw new ActionException($"{destination} is not an organization on this PC.", "The user can add it under Settings, Organizations / Customers.", "organization");
         if (pc.Builder() is null) throw new ActionException("The .intunewin cannot be created.", Fixes["contentPrepTool"]);
         var file = Source(input.File!, customer, "file");
 
@@ -92,7 +92,7 @@ internal sealed partial class PackageActions
             }
             else
             {
-                var made = Create(input, customer?.Name ?? "none", app, product, number, publisher);
+                var made = Create(input, customer.Name, app, product, number, publisher);
                 Note(made);
                 path = made["path"]!.ToString();
             }
@@ -116,6 +116,7 @@ internal sealed partial class PackageActions
             // Built in the package folder first: the same .intunewin can then be tested with ipt_test and is the one in the library.
             if (!LibraryPackages.HasCurrentBuilds(project, ct)) await Build(path, null)(job).ConfigureAwait(false);
             var answer = await LibraryAdd(path, destination, destination is null)(job).ConfigureAwait(false);
+            Note(answer);
             answer["added"] = true;
             answer["path"] = path;
             if (versions.Length > 0) answer["previous"] = versions[0].Version;

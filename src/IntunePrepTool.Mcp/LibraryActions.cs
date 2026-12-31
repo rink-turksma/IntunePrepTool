@@ -82,21 +82,22 @@ internal sealed partial class PackageActions
         // The name of a tenant can tell who the customer is.
         var all = LibraryTargets.Tenants(content, entry.PackageId);
         var tenants = all.Where(t => library!.Sees(t.Tenant.Organization)).ToArray();
-        var lines = LibraryStatus.Overview(content, entry.PackageId, [.. LibraryPackages.Apps(content, versions[0].VersionId, []).Select(a => (a.AppKey, a.Name))]).ToLookup(l => l.Tenant.Tenant.TenantId);
+        var lines = LibraryStatus.Overview(content, entry.PackageId, LibraryPackages.AppList(content, versions[0].VersionId)).ToLookup(l => (l.Tenant.Tenant.TenantId, l.Tenant.ZoneId));
         item["tenants"] = new JsonArray([.. tenants.Take(MaxTenants).Select(t =>
         {
             var row = new JsonObject { ["tenant"] = t.Tenant.Name };
-            if (t.Tenant.ZoneId is { } zone) row["zone"] = zones.GetValueOrDefault(zone);
+            if (t.ZoneId is { } zone) row["zone"] = zones.GetValueOrDefault(zone);
             if (t.OwnVariant is not null) row["usesOwnVariant"] = true;
-            else row["apps"] = new JsonArray([.. lines[t.Tenant.TenantId].Select(l => (JsonNode)new JsonObject
+            else row["apps"] = new JsonArray([.. lines[(t.Tenant.TenantId, t.ZoneId)].Select(l => (JsonNode)new JsonObject
             {
                 ["app"] = l.AppKey, ["test"] = l.Test.Text, ["production"] = l.Production.Text,
                 ["read"] = l.ReadUtc?.ToString("yyyy-MM-dd HH:mm'Z'", System.Globalization.CultureInfo.InvariantCulture) ?? "never"
             })]);
             return (JsonNode)row;
         })]);
-        if (all.Count > tenants.Length) item["tenantsNotShown"] = all.Count - tenants.Length;
-        else if (tenants.Length > MaxTenants) item["tenantsNotShown"] = tenants.Length - MaxTenants;
+        // A tenant is there once for each of its zones.
+        var hidden = all.Select(t => t.Tenant.TenantId).Distinct().Count() - tenants.Take(MaxTenants).Select(t => t.Tenant.TenantId).Distinct().Count();
+        if (hidden > 0) item["tenantsNotShown"] = hidden;
         return item;
     }
 
@@ -121,7 +122,7 @@ internal sealed partial class PackageActions
     private void CheckForLibrary(PackageProject project)
     {
         // The same rules as for a build: only files that this client may use are copied to where others can read them.
-        if (Issues(project).FirstOrDefault(i => i.Field is not ("customer" or "windowsSandbox" or "contentPrepTool")) is { Field: not null } issue)
+        if (Issues(project).FirstOrDefault(i => i.Field is not ("windowsSandbox" or "contentPrepTool")) is { Field: not null } issue)
             throw new ActionException($"{issue.At}: {Fixes[issue.Field]}", "Run ipt_validate for all issues.");
     }
 
@@ -137,7 +138,7 @@ internal sealed partial class PackageActions
             if (!shared) throw new ActionException($"This package was made for {customer}.", "Ask the user whether everyone may see it, and only then give shared true.", "shared");
         }
         CheckForLibrary(project);
-        var tool = new LibraryBuildTool(pc.Builder(), pc.Customers);
+        var tool = new LibraryBuildTool(pc.Builder(), pc.Customers) { Template = pc.DocumentTemplate() };
         if (tool.Builder is null && !LibraryPackages.HasCurrentBuilds(project)) throw new ActionException("The .intunewin of this package cannot be created.", Fixes["contentPrepTool"]);
         return job => Task.Run(() =>
         {
@@ -152,8 +153,9 @@ internal sealed partial class PackageActions
             var answer = new JsonObject
             {
                 ["state"] = "done", ["result"] = target?.VersionOf is not null ? "new version" : target?.VariantOf is not null ? "new variant of a shared package" : "new package",
-                ["name"] = project.Name, ["version"] = added.Version, ["contains"] = "sources, .intunewin and detection script of each app"
+                ["name"] = project.Name, ["version"] = added.Version, ["contains"] = "sources, .intunewin and detection script of each app, and the documentation"
             };
+            if (!tool.Notes.IsEmpty) answer["notes"] = new JsonArray([.. tool.Notes.Select(n => (JsonNode)n)]);
             answer[destination is null ? "shared" : "organization"] = destination is null ? true : destination;
             answer["next"] = "Nothing changed in Intune. The user gives it to tenants with Promote in the Package Library.";
             return answer;

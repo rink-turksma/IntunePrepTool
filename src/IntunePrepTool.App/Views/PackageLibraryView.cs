@@ -8,6 +8,7 @@ namespace IntunePrepTool.App.Views;
 internal sealed class PackageLibraryView : AppView
 {
     private const int PageSize = 25;
+    private const string Shared = Core.Customers.Customer.AllName + " (shared)";
     private readonly LibraryLocation? _location;
     private readonly Func<Guid, LibraryIndex> _index;
     private readonly Func<string, Guid?, LibraryMode, LibrarySnapshot> _open;
@@ -71,7 +72,17 @@ internal sealed class PackageLibraryView : AppView
     internal readonly ModernButton CreateBuild = new("Create .intunewin", ButtonVariant.Secondary, Icons.Package) { Visible = false };
     private readonly ToolTip _tip = new();
     private readonly Action<LibrarySnapshot, Guid>? _openFolder;
-    private readonly Func<LibrarySnapshot, Guid, Task<bool>>? _createBuild;
+    private readonly Func<LibrarySnapshot, Guid, bool, Task<bool>>? _createBuild;
+    internal readonly ModernButton OpenDocument = new("Document") { Enabled = false };
+    internal readonly ModernButton Remove = new("Remove from library…", ButtonVariant.Subtle, Icons.Delete);
+    private readonly Action<string>? _openDocument;
+    private readonly Func<LibrarySnapshot, LibraryEntry, Guid, bool>? _remove;
+    private string? _document;
+    private bool _documentOnly, _missing;
+    private readonly Label _supersedes = new()
+    {
+        Text = "Promoting a version supersedes older ones.", Font = Theme.Caption, ForeColor = Theme.TextSecondary, AutoEllipsis = true, UseMnemonic = false
+    };
     private Panel _detailsFooter = null!;
     private string _scopeText = "";
     private int _contents;
@@ -91,9 +102,10 @@ internal sealed class PackageLibraryView : AppView
         Func<bool>? add = null, Action<LibrarySnapshot, Guid>? newVersion = null,
         LibraryEditing? editing = null, Func<LibrarySnapshot, LibraryEntry, bool>? groups = null,
         Func<LibrarySnapshot, LibraryEntry, bool>? status = null, Func<LibrarySnapshot, LibraryEntry, Guid, bool>? promote = null,
-        Action<LibrarySnapshot, Guid>? openFolder = null, Func<LibrarySnapshot, Guid, Task<bool>>? createBuild = null)
+        Action<LibrarySnapshot, Guid>? openFolder = null, Func<LibrarySnapshot, Guid, bool, Task<bool>>? createBuild = null,
+        Action<string>? openDocument = null, Func<LibrarySnapshot, LibraryEntry, Guid, bool>? remove = null)
     {
-        (_openFolder, _createBuild) = (openFolder, createBuild);
+        (_openFolder, _createBuild, _openDocument, _remove) = (openFolder, createBuild, openDocument, remove);
         _promote = promote;
         _tenantStatus = status;
         _groups = groups;
@@ -277,25 +289,28 @@ internal sealed class PackageLibraryView : AppView
         _details.Padding = new Padding(S(16), 0, 0, 0);
         _detailsTitle.Height = S(24);
         DetailsScope.Height = S(54);
-        var footer = _detailsFooter = new Panel { Dock = DockStyle.Bottom, Height = S(114) };
-        footer.Controls.AddRange([NewVersion, Promote, Groups, TenantStatus, OpenFolder, CreateBuild]);
-        NewVersion.Location = new Point(0, S(8));
-        Promote.Location = new Point(NewVersion.PreferredSize.Width + S(8), S(8));
+        var footer = _detailsFooter = new Panel { Dock = DockStyle.Bottom, Height = S(150) };
+        _details.SizeChanged += (_, _) => ArrangeFooter();
+        footer.Controls.AddRange([_supersedes, NewVersion, Promote, Groups, TenantStatus, OpenFolder, CreateBuild, OpenDocument, Remove]);
         Promote.Click += (_, _) =>
         {
             if (_snapshot != null && Grid.Index >= 0 && Grid.Index < _entries.Count && Versions.Index >= 0 && Versions.Index < _versions.Length &&
                 _promote?.Invoke(_snapshot, _entries[Grid.Index], _versions[Versions.Index].VersionId) == true && !IsDisposed) OnActivated();
         };
-        Groups.Location = new Point(0, S(44));
-        TenantStatus.Location = new Point(0, S(80));
-        OpenFolder.Location = new Point(Groups.PreferredSize.Width + S(8), S(44));
-        CreateBuild.Location = new Point(0, S(116));
+        _tip.SetToolTip(Promote, "Gives this version to Test or Production in a zone. It supersedes older versions in Intune, and those lose their assignment for the same groups.");
+        _tip.SetToolTip(OpenDocument, "Opens the Word document of this version. You can complete it: the version itself stays as it is.");
+        _tip.SetToolTip(Remove, "This version, or the whole package. Nothing changes in Intune.");
+        OpenDocument.Click += (_, _) => { if (_document is { } file) _openDocument?.Invoke(file); };
+        Remove.Click += (_, _) =>
+        {
+            if (Selected is { } version && Grid.Index >= 0 && Grid.Index < _entries.Count && _remove?.Invoke(_snapshot!, _entries[Grid.Index], version) == true && !IsDisposed) OnActivated();
+        };
         _tip.SetToolTip(OpenFolder, "Shows the files of this version. Only look or copy: a changed file makes the version unusable.");
-        _tip.SetToolTip(CreateBuild, "This version was added without a .intunewin. Makes it, with the detection script, from the files in the library.");
+        _tip.SetToolTip(CreateBuild, "This version was added without. Makes what is missing (.intunewin, detection script and documentation) from the files in the library.");
         OpenFolder.Click += (_, _) => { if (Selected is { } version) _openFolder?.Invoke(_snapshot!, version); };
         CreateBuild.Click += async (_, _) =>
         {
-            if (Selected is { } version && _createBuild is { } create && await create(_snapshot!, version) && !IsDisposed) await ShowContentsAsync();
+            if (Selected is { } version && _createBuild is { } create && await create(_snapshot!, version, _documentOnly) && !IsDisposed) await ShowContentsAsync();
         };
         Versions.RowPicked += async () => await ShowContentsAsync();
         void Show(Func<LibrarySnapshot, LibraryEntry, bool>? window)
@@ -320,14 +335,19 @@ internal sealed class PackageLibraryView : AppView
         var request = ++_contents;
         DetailsScope.Text = _scopeText;
         ShowCreate(false);
+        OpenDocument.Enabled = false;
         if (Selected is not { } version || _snapshot is not { } library) return;
         string text;
         var missing = false;
         try
         {
-            var builds = await Task.Run(() => LibraryPackages.Builds(library, version));
-            missing = builds.Count == 0;
-            text = missing ? "No .intunewin in this version yet" : $"With .intunewin and detection script  ·  {Math.Max(0.1, builds.Sum(b => b.Size) / 1048576.0):0.0} MB" + (builds.Count > 1 ? $", {builds.Count} apps" : "");
+            var (builds, document) = await Task.Run(() => (LibraryPackages.Builds(library, version), LibraryPackages.Document(library, version)));
+            if (IsDisposed || request != _contents) return;
+            _document = document;
+            OpenDocument.Enabled = document != null;
+            _documentOnly = builds.Count > 0;
+            missing = builds.Count == 0 || document == null;
+            text = builds.Count == 0 ? "No .intunewin in this version yet" : $"With .intunewin{(document == null ? "" : ", documentation")} and detection script  ·  {Math.Max(0.1, builds.Sum(b => b.Size) / 1048576.0):0.0} MB" + (builds.Count > 1 ? $", {builds.Count} apps" : "");
         }
         catch (LibraryStorageException) { text = "The files of this version could not be read"; }
         if (IsDisposed || request != _contents) return;
@@ -337,8 +357,35 @@ internal sealed class PackageLibraryView : AppView
 
     private void ShowCreate(bool visible)
     {
-        CreateBuild.Visible = visible;
-        _detailsFooter.Height = S(visible ? 150 : 114);
+        CreateBuild.Text = _documentOnly ? "Create documentation" : "Create .intunewin";
+        CreateBuild.Visible = _missing = visible;
+        ArrangeFooter();
+    }
+
+    /// <summary>Rows of buttons. In a low window the list of versions needs the room of the line about older versions.</summary>
+    private void ArrangeFooter()
+    {
+        if (_detailsFooter is null) return;
+        var text = _promote != null && _details.Height >= S(370);
+        var y = S(8);
+        void Row(Control left, Control? right = null)
+        {
+            left.Location = new Point(0, y);
+            if (right != null) right.Location = new Point(left.PreferredSize.Width + S(8), y);
+            y += S(36);
+        }
+        Row(NewVersion, Promote);
+        _supersedes.Visible = text;
+        if (text)
+        {
+            _supersedes.SetBounds(0, y - S(1), S(280), S(16));
+            y += S(18);
+        }
+        Row(Groups, OpenFolder);
+        Row(TenantStatus, OpenDocument);
+        Row(Remove);
+        if (_missing) Row(CreateBuild);
+        _detailsFooter.Height = y - S(2);
     }
 
     /// <summary>Versions and variants of the selected package. They come from the catalog, so not while offline.</summary>
@@ -362,6 +409,8 @@ internal sealed class PackageLibraryView : AppView
         Promote.Visible = _promote != null;
         TenantStatus.Visible = _tenantStatus != null;
         OpenFolder.Visible = _openFolder != null;
+        OpenDocument.Visible = _openDocument != null;
+        Remove.Visible = _remove != null;
         _ = ShowContentsAsync();
     }
 
@@ -441,7 +490,7 @@ internal sealed class PackageLibraryView : AppView
                     _problem = _unreadable ? "It is not clear who is editing: writer.json cannot be read. Nothing can be saved until someone takes over." : ex.Message;
                 }
             if (token.IsCancellationRequested) return;
-            Organization.Items.AddRange(["All organizations", "No organization", .. options.Organizations]);
+            Organization.Items.AddRange(["Any organization", Shared, .. options.Organizations]);
             Publisher.Items.AddRange(["All publishers", .. options.Publishers]);
             var orgIndex = Array.IndexOf(options.Organizations, organization);
             Organization.SelectedIndex = unscoped ? 1 : orgIndex < 0 ? 0 : orgIndex + 2;
@@ -508,7 +557,7 @@ internal sealed class PackageLibraryView : AppView
             Grid.Rows.Clear();
             _entries = page.Entries;
             foreach (var entry in page.Entries)
-                Grid.Rows.Add(entry.Name, entry.Version ?? "—", entry.Publisher ?? "—", entry.Organization ?? "—");
+                Grid.Rows.Add(entry.Name, entry.Version ?? "—", entry.Publisher ?? "—", entry.Organization ?? Core.Customers.Customer.AllName);
             foreach (DataGridViewColumn column in Grid.Columns)
                 column.HeaderCell.SortGlyphDirection = column.Index != (int)sort ? SortOrder.None :
                     descending ? SortOrder.Descending : SortOrder.Ascending;

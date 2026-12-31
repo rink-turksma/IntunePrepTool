@@ -8,6 +8,10 @@ public sealed record CreatedDocument(string File, IReadOnlyList<string> Problems
 /// <summary>The Word document of a package, shared by the editor and the local MCP server.</summary>
 public static class PackageDocumentation
 {
+    /// <summary>The file name without a number.</summary>
+    public static string FileName(PackageProject project) =>
+        string.Concat($"{project.FullName} documentation".Select(c => Path.GetInvalidFileNameChars().Contains(c) ? '_' : c)).Trim();
+
     /// <summary>
     /// Writes the document next to the package file. An earlier document can contain your own additions, so it is never replaced.
     /// </summary>
@@ -16,7 +20,7 @@ public static class PackageDocumentation
         var problems = WordTemplate.Check(template);
         var content = WordTemplate.Fill(template, new PackageDocument(project, author, DateTime.Now));
         var folder = Path.GetDirectoryName(Path.GetFullPath(project.FilePath!))!;
-        var name = string.Concat($"{project.FullName} documentation".Select(c => Path.GetInvalidFileNameChars().Contains(c) ? '_' : c)).Trim();
+        var name = FileName(project);
         for (var number = 1; ; number++)
         {
             ct.ThrowIfCancellationRequested();

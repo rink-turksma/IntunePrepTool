@@ -8,7 +8,7 @@ namespace IntunePrepTool.App.Views;
 /// <summary>Start page: create/open a package, recent packages, customer and prerequisite status.</summary>
 internal sealed class HomeView : AppView
 {
-    private const string NoCustomer = "No customer";
+    private const string NoCustomer = Core.Customers.Customer.AllName;
 
     private readonly IShell _shell;
     private readonly PackageController _packages;
@@ -116,7 +116,7 @@ internal sealed class HomeView : AppView
         customer.Dock = DockStyle.Fill;
         customer.AutoSize = false;
         customer.Controls.Add(Ui.Section("Customer"));
-        customer.Controls.Add(Ui.Secondary("Packages, downloads and Building Blocks are stored in the customer's folder.", S(320)).With(l => l.Margin = new Padding(0, S(2), 0, S(10))));
+        customer.Controls.Add(Ui.Secondary("Packages, downloads and Building Blocks are stored in this customer's folder.", S(320)).With(l => l.Margin = new Padding(0, S(2), 0, S(10))));
         customer.Controls.Add(_customer);
         customer.Controls.Add(new ModernButton("Manage customers", ButtonVariant.Subtle, Icons.People).With(b =>
         {

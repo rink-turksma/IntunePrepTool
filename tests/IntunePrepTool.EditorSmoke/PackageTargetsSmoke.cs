@@ -33,7 +33,7 @@ internal static partial class Program
             LibraryZones.SetTenant(location, new(noord, "Noord", "Noord", zone));
             LibraryZones.SetTenant(location, new(zuid, "Zuid", "Zuid", zone));
             LibraryZones.SetTenant(location, new(west, "West"));
-            (string, string)[] apps = [("System-x64", "Editor (System)"), ("User-x64", "Editor (User)")];
+            PackageAppInfo[] apps = [new("System-x64", "Editor (System)", []), new("User-x64", "Editor (User)", ["System-x64"])];
             var fake = new FakeIntune();
             using var editing = new LibraryEditing();
             var connections = 0;
@@ -88,6 +88,7 @@ internal static partial class Program
                 image.Save(Path.Combine(output, $"targets-{key}.png"));
             }
 
+            Check(Shows("Editor (User) gets the groups. Intune installs Editor (System) first"), "Which app gets the groups.");
             Check(form.Tenants.Rows.Count == 3 && Shows("Nothing chosen yet") && !form.CheckGroups.Enabled && connections == 0, "Start.");
             Pick("Zuid");
             Check(!test.Edit.Enabled && Shows("has its own variant"), "A tenant with its own variant can get the shared package.");
@@ -105,11 +106,27 @@ internal static partial class Program
             Choose(production, new AppAssignment { Target = AssignmentTargetKind.AllDevices }, Group("g1", "x", exclude: true));
             Check(!Shows("both Test and Production") && production.List.Items.Count == 2, "Excluding the test group.");
             form.App.SelectedIndex = 2;
-            Check(Shows("Same as all apps") && !production.Follow.Visible, "An app follows all apps.");
+            Check(Shows("Same as the package") && !production.Follow.Visible, "An app follows all apps.");
             Choose(production);
             Check(production.Follow.Visible && production.List.Items[0]!.ToString()!.StartsWith("No assignment"), "An app without assignments.");
             production.Follow.PerformClick(); Wait();
             Check(!production.Follow.Visible && production.List.Items.Count == 2, "The app does not follow again.");
+            form.App.SelectedIndex = 1;
+            Check(!test.Edit.Enabled && !test.Follow.Visible && test.List.Items.Count == 0 && test.State.Text.Contains("Intune installs it for Editor (User)"), "A dependency asks for groups.");
+            Render("dependency");
+            // Chosen before, when every app got the groups.
+            LibraryTargets.Set(location, new(package, noord, LibraryAudience.Test, "System-x64", [Group("g2", "SG earlier")]));
+            using (var before = new PackageTargetsForm(location, Saved(), Saved().Summaries[package], apps, editing, Connect) { ShowInTaskbar = false })
+            {
+                before.Show();
+                before.App.SelectedIndex = 1;
+                Application.DoEvents();
+                Check(before.Audiences[0].Follow is { Visible: true, Text: "Remove its own groups" } && before.Audiences[0].List.Items.Count == 1, "Groups of a dependency from before.");
+                before.Audiences[0].Follow.PerformClick();
+                while (before.Busy) { Application.DoEvents(); Thread.Sleep(10); }
+                Application.DoEvents();
+                Check(Saved().Targets.All(t => t.AppKey is null) && !before.Audiences[0].Edit.Enabled, "They were not removed.");
+            }
             form.App.SelectedIndex = 0;
 
             // The group disappears from the tenant after it was chosen.
@@ -123,11 +140,34 @@ internal static partial class Program
                 Check(again.Audiences[0].State.Text.Contains("no longer in the tenant: SG old pilot") && again.Audiences[1].State.Text.StartsWith("Found"), "The missing group: " + again.Audiences[0].State.Text);
             }
             Choose(test, Group("g1", "x"), Group("gone-1", "SG old pilot"));
+            // The same tenant in a second zone: a line and groups of its own.
+            var second = LibraryZones.Add(location, "Update zone B").Zones[1].ZoneId;
+            LibraryZones.SetTenant(location, Saved().Tenants.Single(t => t.TenantId == noord).WithZones([zone, second]));
+            using (var zones = new PackageTargetsForm(location, Saved(), Saved().Summaries[package], apps, editing, Connect) { ShowInTaskbar = false })
+            {
+                zones.Show();
+                var titles = new List<string>();
+                var rows = zones.Tenants.Rows.Cast<DataGridViewRow>().ToArray();
+                Check(rows.Count(r => Equals(r.Cells[0].Value, "Noord")) == 2 && rows.Any(r => Equals(r.Cells[1].Value, "Update zone B") && Equals(r.Cells[2].Value, "—")), "A line for every zone.");
+                zones.Tenants.CurrentCell = rows.First(r => Equals(r.Cells[1].Value, "Update zone B")).Cells[0];
+                Application.DoEvents();
+                void In(PackageTargetsForm.Audience audience, params AppAssignment[] items)
+                {
+                    zones.AskAssignments = (title, _, _) => { titles.Add(title); return items; };
+                    audience.Edit.PerformClick();
+                    while (zones.Busy) { Application.DoEvents(); Thread.Sleep(10); }
+                    Application.DoEvents();
+                }
+                In(zones.Audiences[0], Group("g1", "x"));
+                Check(titles[0].EndsWith("Noord  ·  Update zone B") && zones.Audiences[0].State.Text.Contains("also in Test of Update zone A"), "The same group in two zones: " + zones.Audiences[0].State.Text);
+                In(zones.Audiences[0], Group("g2", "y"));
+                Check(!zones.Audiences[0].State.Text.Contains("also in") && Saved().Targets.Count(t => t.TenantId == noord && t.Audience == LibraryAudience.Test) == 2, "Own groups for the second zone.");
+            }
             Render("window");
             form.Size = form.MinimumSize;
             Render("small");
             Check(fake.Requests.All(r => r.Method == HttpMethod.Get), "Something was written to Intune.");
-            Console.WriteLine("Targets and groups passed: Test and Production, own app, variant, missing group, a tenant of another PC and two sizes. Intune was only read.");
+            Console.WriteLine("Targets and groups passed: Test and Production, two zones of one tenant, a dependency, own app, variant, missing group, a tenant of another PC and two sizes. Intune was only read.");
         }
         finally
         {

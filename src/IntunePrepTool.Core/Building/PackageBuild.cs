@@ -17,8 +17,9 @@ public static class PackageBuild
 
     public static ScriptGenerator Generator(PackageProject project, ICustomerRepository customers)
     {
-        var customer = project.CustomerName is { } name ? customers.Find(name) : null;
-        return new ScriptGenerator(customer?.SystemLogFolder) { UserLogFolder = customer?.UserLogFolder };
+        // A customer that this PC does not know gets the log folders of everyone.
+        var customer = customers.For(project.CustomerName) ?? customers.Default;
+        return new ScriptGenerator(customer.SystemLogFolder) { UserLogFolder = customer.UserLogFolder };
     }
 
     public static void Validate(PackageProject project, Win32AppDefinition app, bool installTest)

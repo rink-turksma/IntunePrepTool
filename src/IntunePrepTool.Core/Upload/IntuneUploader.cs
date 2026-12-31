@@ -202,6 +202,46 @@ public sealed class IntuneUploader(HttpClient http, string accessToken)
         return apps.OrderBy(a => a.DisplayName, StringComparer.CurrentCultureIgnoreCase).ThenBy(a => a.Version).ToList();
     }
 
+    /// <summary>Lets an app that is in Intune already supersede older ones. Its other relationships go along: the call replaces the whole list.</summary>
+    public async Task<StepResult> AddSupersedenceAsync(string appId, IReadOnlyList<Supersedence> older, IProgress<string>? progress, CancellationToken ct)
+    {
+        try
+        {
+            var path = $"deviceAppManagement/mobileApps/{appId}/relationships";
+            var current = await _graph.GetAsync(path, ct).ConfigureAwait(false);
+            if (current["value"] is not JsonArray rows || current["@odata.nextLink"] is not null) return new(false, [], "The current relationships could not be read completely.");
+            var kept = CopyRelationships(rows);
+            var all = new JsonArray([.. kept.Where(k => !older.Any(o => o.AppId.Equals(k["targetId"]!.ToString(), StringComparison.OrdinalIgnoreCase))), .. older.Select(Relationship)]);
+            await _graph.PostAsync($"deviceAppManagement/mobileApps/{appId}/updateRelationships", new JsonObject { ["relationships"] = all }, ct).ConfigureAwait(false);
+            var present = ((await _graph.GetAsync(path, ct).ConfigureAwait(false))["value"]?.AsArray() ?? []).Select(r => r?["targetId"]?.ToString()).OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase);
+            string[] lines = [.. older.Select(o => $"{(present.Contains(o.AppId) ? "OK      " : "MISSING ")}Supersedes: {o.DisplayName} ({(o.Replace ? "replace" : "update")})")];
+            foreach (var line in lines) progress?.Report(line);
+            var complete = older.All(o => present.Contains(o.AppId)) && kept.All(k => present.Contains(k["targetId"]!.ToString()));
+            return new(complete, lines, complete ? null : "Intune did not keep every relationship.");
+        }
+        catch (Exception ex) when (ex is GraphException or HttpRequestException or InvalidDataException) { return new(false, [], ex.Message); }
+    }
+
+    private static JsonObject Relationship(Supersedence old) => new()
+    {
+        ["@odata.type"] = "#microsoft.graph.mobileAppSupersedence", ["targetId"] = old.AppId, ["supersedenceType"] = old.Replace ? "replace" : "update"
+    };
+
+    /// <summary>The relationships of the app itself, as they can be sent back. "parent" rows belong to the other app.</summary>
+    private static List<JsonObject> CopyRelationships(JsonArray rows)
+    {
+        var result = new List<JsonObject>();
+        foreach (var item in rows.OfType<JsonObject>())
+        {
+            if (item["targetType"]?.ToString() == "parent" || item["targetId"]?.ToString() is not { } targetId) continue;
+            var copy = new JsonObject { ["@odata.type"] = item["@odata.type"]?.DeepClone(), ["targetId"] = targetId };
+            foreach (var name in new[] { "dependencyType", "supersedenceType" })
+                if (item[name] is { } value) copy[name] = value.DeepClone();
+            result.Add(copy);
+        }
+        return result;
+    }
+
     /// <param name="existingIds">App IDs of earlier uploads to this tenant, for dependencies on apps not uploaded now.</param>
     /// <param name="uploaded">Reports each app as soon as it is in Intune, so its ID is kept when a later step fails.</param>
     /// <exception cref="PartialUploadException">At least one app was uploaded before another one failed.</exception>
@@ -247,15 +287,10 @@ public sealed class IntuneUploader(HttpClient http, string accessToken)
                 try
                 {
                     var current = await _graph.GetAsync($"deviceAppManagement/mobileApps/{appId}/relationships", ct).ConfigureAwait(false);
-                    foreach (var item in (current["value"]?.AsArray() ?? []).OfType<JsonObject>())
+                    foreach (var copy in CopyRelationships(current["value"]?.AsArray() ?? []))
                     {
-                        // "parent" rows belong to the other app.
-                        if (item["targetType"]?.ToString() == "parent" || item["targetId"]?.ToString() is not { } targetId) continue;
-                        var copy = new JsonObject { ["@odata.type"] = item["@odata.type"]?.DeepClone(), ["targetId"] = targetId };
-                        foreach (var name in new[] { "dependencyType", "supersedenceType" })
-                            if (item[name] is { } value) copy[name] = value.DeepClone();
                         relationships.Add(copy);
-                        kept.Add(targetId);
+                        kept.Add(copy["targetId"]!.ToString());
                     }
                 }
                 catch (Exception ex) when (ex is GraphException or HttpRequestException)
@@ -285,12 +320,7 @@ public sealed class IntuneUploader(HttpClient http, string accessToken)
             }
             foreach (var old in upload.Supersedes)
             {
-                relationships.Add(new JsonObject
-                {
-                    ["@odata.type"] = "#microsoft.graph.mobileAppSupersedence",
-                    ["targetId"] = old.AppId,
-                    ["supersedenceType"] = old.Replace ? "replace" : "update"
-                });
+                relationships.Add(Relationship(old));
                 wanted.Add((old.AppId, $"Supersedes: {old.DisplayName} ({(old.Replace ? "replace" : "update")})"));
             }
             foreach (var line in skipped) progress?.Report(line);

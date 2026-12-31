@@ -53,7 +53,7 @@ internal static partial class Program
                 return tenant.TenantId == west ? null : new(new IntuneDirectory(new HttpClient(fake), "token"), [], null, "My name for Noord");
             }
             using var editing = new LibraryEditing();
-            using var form = new PackageStatusForm(location, LibraryStore.Open(root), LibraryStore.Open(root).Summaries[package], [(target.Key, "Editor & tools")], editing, Connect)
+            using var form = new PackageStatusForm(location, LibraryStore.Open(root), LibraryStore.Open(root).Summaries[package], [new(target.Key, "Editor & tools", [])], editing, Connect)
                 { ShowInTaskbar = false, StartPosition = FormStartPosition.Manual, Location = new Point(20, 20) };
             form.Show();
             Application.DoEvents();

@@ -124,6 +124,7 @@ else {
         Invoke-Checked 'AI: skills & MCP page' { dotnet run --project tests\IntunePrepTool.EditorSmoke --no-build @common -- --ai-skills $desktop }
         Invoke-Checked 'Library settings' { dotnet run --project tests\IntunePrepTool.EditorSmoke --no-build @common -- --library-settings }
         Invoke-Checked 'Add to library' { dotnet run --project tests\IntunePrepTool.EditorSmoke --no-build @common -- --library-add }
+        Invoke-Checked 'Organizations / Customers' { dotnet run --project tests\IntunePrepTool.EditorSmoke --no-build @common -- --customers }
         Invoke-Checked 'Tenant zones' { dotnet run --project tests\IntunePrepTool.EditorSmoke --no-build @common -- --tenant-zones }
         Invoke-Checked 'Targets and groups' { dotnet run --project tests\IntunePrepTool.EditorSmoke --no-build @common -- --package-targets }
         Invoke-Checked 'Versions in tenants' { dotnet run --project tests\IntunePrepTool.EditorSmoke --no-build @common -- --package-status }

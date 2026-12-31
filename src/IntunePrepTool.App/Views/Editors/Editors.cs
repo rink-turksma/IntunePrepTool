@@ -83,14 +83,14 @@ internal sealed class PackageDetailsEditor : EditorBase
         AddSection(Field("Version", BoundTextBox(project.Version, v => project.Version = v, project)));
         AddSection(Field("Publisher", BoundTextBox(project.Publisher, v => project.Publisher = v, project)));
 
-        var customer = new ModernComboBox(editable: true) { Text = project.CustomerName ?? string.Empty };
-        customer.Items.AddRange(customers.Cast<object>().ToArray());
+        var customer = new ModernComboBox(editable: true) { Text = project.CustomerName ?? Core.Customers.Customer.AllName };
+        customer.Items.AddRange([Core.Customers.Customer.AllName, .. customers]);
         customer.TextChanged += (_, _) =>
         {
-            project.CustomerName = string.IsNullOrWhiteSpace(customer.Text) ? null : customer.Text;
+            project.CustomerName = Core.Customers.Customer.Named(customer.Text);
             project.MarkDirty();
         };
-        AddSection(Field("Customer", customer));
+        AddSection(Field("Customer", customer, $"{Core.Customers.Customer.AllName}: one package for all your tenants, without the name of a customer on devices."));
         AddSection(LogoField(project));
 
         AddSection(SubHeading("Win32 apps"));

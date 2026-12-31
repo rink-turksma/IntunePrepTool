@@ -47,7 +47,7 @@ public sealed class LibraryZonesTests : IDisposable
     }
 
     [Fact]
-    public void A_tenant_has_one_zone_and_one_organization_by_its_id()
+    public void A_tenant_has_its_zones_and_one_organization_by_its_id()
     {
         var a = LibraryZones.Add(_library, "A").Zones[0].ZoneId;
         var b = LibraryZones.Add(_library, "B").Zones[1].ZoneId;
@@ -106,6 +106,8 @@ public sealed class LibraryZonesTests : IDisposable
     [Theory]
     [InlineData("""{"zones":[{"zoneId":"11111111-1111-1111-1111-111111111111","name":"A"},{"zoneId":"11111111-1111-1111-1111-111111111111","name":"B"}]}""")]
     [InlineData("""{"zones":[{"zoneId":"11111111-1111-1111-1111-111111111111","name":" "}]}""")]
+    [InlineData("""{"zones":[{"zoneId":"11111111-1111-1111-1111-111111111111","name":"A"}],"tenants":[{"tenantId":"11111111-1111-1111-1111-111111111111","name":"T","zoneId":"11111111-1111-1111-1111-111111111111","moreZones":["11111111-1111-1111-1111-111111111111"]}]}""")]
+    [InlineData("""{"zones":[{"zoneId":"11111111-1111-1111-1111-111111111111","name":"A"}],"tenants":[{"tenantId":"11111111-1111-1111-1111-111111111111","name":"T","moreZones":["11111111-1111-1111-1111-111111111111"]}]}""")]
     [InlineData("""{"tenants":[{"tenantId":"11111111-1111-1111-1111-111111111111","name":"T","zoneId":"22222222-2222-2222-2222-222222222222"}]}""")]
     public void An_inconsistent_catalog_is_refused(string change)
     {

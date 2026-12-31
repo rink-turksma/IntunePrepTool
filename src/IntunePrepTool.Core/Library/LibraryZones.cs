@@ -2,7 +2,7 @@ namespace IntunePrepTool.Core.Library;
 
 /// <summary>
 /// Zones and the tenants in them. Every method saves one change as a new revision and returns it. Nothing here touches Intune:
-/// a zone only decides which tenants a next proposal is for.
+/// a zone only decides which tenants and which groups a next proposal is for.
 /// </summary>
 public static class LibraryZones
 {
@@ -31,22 +31,40 @@ public static class LibraryZones
     {
         var (zones, tenants) = (draft.Zones, draft.Tenants);
         var index = Find(zones, zoneId);
-        if (tenants.Count(t => t.ZoneId == zoneId) is > 0 and var count)
-            throw new LibraryStorageException(LibraryError.InvalidData, $"{zones[index].Name} still has {count} {(count == 1 ? "tenant" : "tenants")}. Choose another zone for {(count == 1 ? "it" : "them")} first.");
+        if (tenants.Count(t => t.Zones.Contains(zoneId)) is > 0 and var count)
+            throw new LibraryStorageException(LibraryError.InvalidData, $"{zones[index].Name} still has {count} {(count == 1 ? "tenant" : "tenants")}. Take {(count == 1 ? "it" : "them")} out of this zone first.");
         zones.RemoveAt(index);
     });
 
-    /// <summary>Adds the tenant, or replaces its name, organization and zone.</summary>
+    /// <summary>
+    /// Adds the tenant, or replaces its name, organization and zones. Groups that were chosen for a zone it leaves are removed. Without
+    /// any zone left they stay, for the next zone that is chosen. A move from one zone to one other takes them along.
+    /// </summary>
     public static LibrarySnapshot SetTenant(LibraryLocation library, LibraryTenant tenant, LibraryWriter? writer = null) => LibraryStore.Change(library, writer, draft =>
     {
         var (zones, tenants) = (draft.Zones, draft.Tenants);
         if (tenant.TenantId == Guid.Empty || string.IsNullOrWhiteSpace(tenant.Name)) throw new ArgumentException("A tenant needs an ID and a name.", nameof(tenant));
-        if (tenant.ZoneId is { } zone) Find(zones, zone);
+        foreach (var zone in tenant.Zones) Find(zones, zone);
         var value = tenant with { Name = tenant.Name.Trim(), Organization = string.IsNullOrWhiteSpace(tenant.Organization) ? null : tenant.Organization.Trim() };
         var index = tenants.FindIndex(t => t.TenantId == tenant.TenantId);
         if (index < 0) tenants.Add(value);
         else tenants[index] = value;
+        for (var i = draft.Targets.Count - 1; i >= 0; i--)
+        {
+            var set = draft.Targets[i];
+            if (set.TenantId != tenant.TenantId || set.ZoneId is { } place && value.Zones.Contains(place)) continue;
+            Guid[] before = [.. draft.Current.Tenants.FirstOrDefault(t => t.TenantId == tenant.TenantId)?.Zones ?? []];
+            if (value.Zones.Count == 0 && before.Length <= 1) draft.Targets[i] = set with { ZoneId = null };
+            else if (value.Zones.Count > 0 && before.Length <= 1 && value.Zones.Count == 1) draft.Targets[i] = set with { ZoneId = value.Zones[0] };
+            else if (set.ZoneId is null) draft.Targets[i] = set with { ZoneId = value.Zones[0] };
+            else draft.Targets.RemoveAt(i);
+        }
     });
+
+    /// <summary>Packages whose groups would be removed when a tenant leaves this zone.</summary>
+    public static int PackagesWithGroups(LibrarySnapshot library, Guid tenantId, Guid zoneId) =>
+        library.Tenants.FirstOrDefault(t => t.TenantId == tenantId)?.Zones is { Count: > 1 } zones && zones.Contains(zoneId)
+            ? library.Targets.Where(t => t.TenantId == tenantId && t.ZoneId == zoneId).Select(t => t.PackageId).Distinct().Count() : 0;
 
     /// <summary>The library forgets the tenant, the groups that were chosen for it and what was read from it. The tenant itself and its settings on any PC stay.</summary>
     public static LibrarySnapshot RemoveTenant(LibraryLocation library, Guid tenantId, LibraryWriter? writer = null) => LibraryStore.Change(library, writer, draft =>

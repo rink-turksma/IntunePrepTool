@@ -9,7 +9,7 @@ using IntunePrepTool.Core.Tenants;
 namespace IntunePrepTool.App.Views;
 
 /// <summary>
-/// Customers: a list on the left, the editor on the right. You choose one folder per customer;
+/// Customers and the fixed default for all organizations: a list on the left, the editor on the right. You choose one folder per customer;
 /// Packages, Downloads and BuildingBlocks are created below it automatically.
 /// </summary>
 internal sealed class CustomersView : AppView
@@ -19,11 +19,13 @@ internal sealed class CustomersView : AppView
     private readonly IShell _shell;
     private readonly ICustomerRepository _repository;
     private readonly CustomerList _list = new();
-    private readonly Label _listEmpty;
     private readonly ScrollStack _editor = new();
     private readonly InfoBar _message = new() { Visible = false };
     private readonly Label _editorTitle = Ui.Section("New customer");
     private readonly TextBox _name;
+    private Control _nameField = null!;
+    private readonly Label _about = Ui.Secondary("The default. For packages that go to more than one tenant or customer: devices do not get the name of a customer, and the " +
+        "Package Library shares them with everyone. New customers start with these log folders. The folder is optional: without one, packages start in Documents.", S(620));
     private readonly TextBox _root;
     private readonly TextBox _systemLog;
     private readonly TextBox _userLog;
@@ -39,6 +41,7 @@ internal sealed class CustomersView : AppView
     private readonly System.Windows.Forms.Timer _statusTimer = new() { Interval = 350 };
 
     private Customer? _original;
+    private bool IsDefault => Customer.IsAll(_original?.Name);
     private bool _loading;
     private bool _dirty;
     private int _statusVersion;
@@ -56,14 +59,7 @@ internal sealed class CustomersView : AppView
 
         // Left: customer list
         var listCard = new Card { Dock = DockStyle.Fill, Padding = new Padding(S(6), S(8), S(6), S(8)), Margin = new Padding(0, 0, S(16), S(12)) };
-        _listEmpty = Ui.Secondary("No customers yet.\nCreate one with New customer.", S(240)).With(l =>
-        {
-            l.Location = new Point(S(18), S(18));
-            l.Visible = false;
-        });
         listCard.Controls.Add(_list);
-        listCard.Controls.Add(_listEmpty);
-        _listEmpty.BringToFront();
         _list.SelectedIndexChanged += (_, _) => OnListSelectionChanged();
         layout.Controls.Add(listCard, 0, 0);
 
@@ -92,8 +88,8 @@ internal sealed class CustomersView : AppView
         Reload(select: _shell.Services.Session.CustomerName);
     }
 
-    public override string Title => "Organizations";
-    public override string Subtitle => "Choose one folder per customer. Package source, Downloads and Building Blocks are created in it automatically.";
+    public override string Title => "Organizations / Customers";
+    public override string Subtitle => "One folder per customer, and a default for packages that are for all organizations.";
     public override string? NavKey => "customers";
 
     public override IEnumerable<Control> CreateHeaderActions()
@@ -135,7 +131,8 @@ internal sealed class CustomersView : AppView
 
         var general = new StackCard { Padding = new Padding(S(24), S(20), S(24), S(10)) };
         general.Add(_editorTitle).Margin = new Padding(0, 0, 0, S(14));
-        general.Add(Ui.Field("Name", _nameFrame, null, InputWidth), stretch: false);
+        general.Add(_about).Margin = new Padding(0, 0, 0, S(14));
+        general.Add(_nameField = Ui.Field("Name", _nameFrame, null, InputWidth), stretch: false);
 
         var rootRow = Ui.Row();
         _rootFrame.Width = InputWidth;
@@ -145,7 +142,7 @@ internal sealed class CustomersView : AppView
             b.Margin = new Padding(S(8), 0, 0, 0);
             b.Click += (_, _) => BrowseRoot();
         }));
-        general.Add(Ui.Field("Customer folder", rootRow,
+        general.Add(Ui.Field("Folder", rootRow,
             "Local folder or network share. The subfolders below are created in it when you save.", InputWidth), stretch: false);
 
         general.Add(Ui.Field("Default tenant", _tenant, "Used for uploads to Intune. Tenants are managed under Tenants.", InputWidth), stretch: false);
@@ -199,12 +196,11 @@ internal sealed class CustomersView : AppView
 
     private void Reload(string? select)
     {
-        var customers = _repository.GetAll();
-        _list.SetCustomers(customers, _shell.Services.Session.CustomerName);
-        _listEmpty.Visible = customers.Count == 0;
+        Customer[] customers = [_repository.Default, .. _repository.GetAll()];
+        _list.SetCustomers(customers, _shell.Services.Session.CustomerName ?? Customer.AllName);
 
         var index = select is null ? -1 : customers.ToList().FindIndex(c => string.Equals(c.Name, select, StringComparison.OrdinalIgnoreCase));
-        if (index < 0 && customers.Count > 0 && select is null) index = 0;
+        if (index < 0 && select is null) index = 0; // the default
 
         if (index >= 0)
         {
@@ -258,8 +254,9 @@ internal sealed class CustomersView : AppView
         _editorTitle.Text = "New customer";
         _name.Text = string.Empty;
         _root.Text = string.Empty;
-        _systemLog.Text = Customer.DefaultSystemLogFolder;
-        _userLog.Text = Customer.DefaultUserLogFolder;
+        var standard = _repository.Default;
+        _systemLog.Text = standard.SystemLogFolder;
+        _userLog.Text = standard.UserLogFolder;
         _tenant.Text = string.Empty;
         _loading = false;
 
@@ -283,8 +280,11 @@ internal sealed class CustomersView : AppView
     private void UpdateButtons()
     {
         var existing = _original is not null;
-        _delete.Visible = existing;
-        _activate.Visible = existing && !string.Equals(_shell.Services.Session.CustomerName, _original!.Name, StringComparison.OrdinalIgnoreCase);
+        _delete.Visible = existing && !IsDefault;
+        _nameField.Visible = !IsDefault;
+        _about.Visible = IsDefault;
+        _activate.Text = IsDefault ? "Use for new packages" : "Use this customer";
+        _activate.Visible = existing && !string.Equals(_shell.Services.Session.CustomerName ?? Customer.AllName, _original!.Name, StringComparison.OrdinalIgnoreCase);
         _save.Text = existing ? "Save changes" : "Create customer";
     }
 
@@ -417,8 +417,9 @@ internal sealed class CustomersView : AppView
         }
 
         var session = _shell.Services.Session;
+        var first = _original is null && _repository.GetAll().Count == 1;
         var renamed = _original is not null && !string.Equals(_original.Name, customer.Name, StringComparison.Ordinal);
-        if (session.CustomerName is null || (renamed && string.Equals(session.CustomerName, _original!.Name, StringComparison.OrdinalIgnoreCase)))
+        if (session.CustomerName is null && first || (renamed && string.Equals(session.CustomerName, _original!.Name, StringComparison.OrdinalIgnoreCase)))
             session.CustomerName = customer.Name;
         _shell.Services.Settings.LastCustomer = session.CustomerName;
         _shell.Services.Settings.Save();
@@ -438,7 +439,7 @@ internal sealed class CustomersView : AppView
         if (folderError is null && warnings.Count > 0)
             _message.Show(StatusKind.Warning, $"{customer.Name} saved", string.Join(Environment.NewLine, warnings));
         else if (folderError is null)
-            _message.Show(StatusKind.Success, $"{customer.Name} saved", $"The folders are ready in {customer.RootFolder}.");
+            _message.Show(StatusKind.Success, $"{customer.Name} saved", customer.RootFolder.Length == 0 ? "New packages start in Documents." : $"The folders are ready in {customer.RootFolder}.");
         else
             _message.Show(StatusKind.Warning, $"{customer.Name} saved, but the folders could not be created", folderError);
         _message.Visible = true;
@@ -449,17 +450,17 @@ internal sealed class CustomersView : AppView
     {
         if (_original is null) return;
         if (_dirty && !Save()) return;
-        _shell.Services.Session.CustomerName = _original.Name;
-        _shell.Services.Settings.LastCustomer = _original.Name;
+        _shell.Services.Session.CustomerName = Customer.Named(_original.Name);
+        _shell.Services.Settings.LastCustomer = _shell.Services.Session.CustomerName;
         _shell.Services.Settings.Save();
         _list.SetActive(_original.Name);
         UpdateButtons();
-        _message.Show(StatusKind.Success, $"{_original.Name} is now the active customer", "New packages are stored in this customer's package folder.");
+        _message.Show(StatusKind.Success, IsDefault ? "New packages are for all organizations now" : $"{_original.Name} is now the active customer", _original.RootFolder.Length == 0 ? "New packages start in Documents." : "New packages are stored in its package folder.");
     }
 
     private void Delete()
     {
-        if (_original is null) return;
+        if (_original is null || IsDefault) return;
         var delete = new TaskDialogButton("Delete");
         var page = new TaskDialogPage
         {
@@ -663,7 +664,7 @@ internal sealed class CustomersView : AppView
             var textWidth = Math.Max(S(60), right - pillWidth - S(16) - textX);
             TextRenderer.DrawText(g, _title, Theme.BodyStrong, new Rectangle(textX, S(12), textWidth, S(20)), Theme.Text,
                 TextFormatFlags.NoPadding | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
-            var detail = Path.Length == 0 ? _description + "  Choose the customer folder first." : Path;
+            var detail = Path.Length == 0 ? _description + "  Choose the folder first." : Path;
             TextRenderer.DrawText(g, detail, Theme.Caption, new Rectangle(textX, S(34), textWidth, S(18)), Path.Length == 0 ? Theme.TextTertiary : Theme.TextSecondary,
                 TextFormatFlags.NoPadding | TextFormatFlags.PathEllipsis | TextFormatFlags.NoPrefix);
         }
@@ -744,6 +745,7 @@ internal sealed class CustomersView : AppView
             TextRenderer.DrawText(g, Initials(customer.Name), Theme.CaptionStrong, circle, selected ? Theme.TextOnAccent : Theme.Accent,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
 
+            var isDefault = Customer.IsAll(customer.Name);
             var isActive = string.Equals(customer.Name, _active, StringComparison.OrdinalIgnoreCase);
             var badgeWidth = 0;
             if (isActive)
@@ -759,7 +761,7 @@ internal sealed class CustomersView : AppView
             var x = circle.Right + S(12);
             TextRenderer.DrawText(g, customer.Name, Theme.BodyStrong, new Rectangle(x, r.Y + S(11), r.Right - x - badgeWidth - S(16), S(20)), Theme.Text,
                 TextFormatFlags.NoPadding | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
-            TextRenderer.DrawText(g, string.IsNullOrWhiteSpace(customer.RootFolder) ? "No folder chosen" : customer.RootFolder, Theme.Caption,
+            TextRenderer.DrawText(g, (isDefault ? "Default" + (customer.RootFolder.Length > 0 ? "  ·  " : "") : string.IsNullOrWhiteSpace(customer.RootFolder) ? "No folder chosen" : "") + customer.RootFolder, Theme.Caption,
                 new Rectangle(x, r.Y + S(32), r.Right - x - S(10), S(18)), Theme.TextTertiary, TextFormatFlags.NoPadding | TextFormatFlags.PathEllipsis | TextFormatFlags.NoPrefix);
         }
 

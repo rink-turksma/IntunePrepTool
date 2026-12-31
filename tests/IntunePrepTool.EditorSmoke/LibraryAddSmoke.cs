@@ -72,7 +72,8 @@ internal static partial class Program
                 AddAndWait(form);
                 Check(form.Result is not null && builder.Builds == 1, "The package was not added.");
                 Check(LibraryPackages.Builds(LibraryStore.Open(root), form.Result!.VersionId).Count == 1 &&
-                    Directory.GetFiles(root, "detection.ps1", SearchOption.AllDirectories).Length == 1, "The .intunewin and detection script are not in the library.");
+                    Directory.GetFiles(root, "detection.ps1", SearchOption.AllDirectories).Length == 1 &&
+                    LibraryPackages.Document(LibraryStore.Open(root), form.Result.VersionId) is not null, "The .intunewin, detection script and document are not in the library.");
             }
             var entry = LibraryStore.Open(root, location.LibraryId).Summaries.Values.Single();
             Check(entry is { Name: "Editor & tools", Version: "3.2", Organization: "Fabrikam" }, "Wrong entry: " + entry);
@@ -105,7 +106,7 @@ internal static partial class Program
             Check(library is { PackageIds.Count: 2, Versions.Count: 3, Variants.Count: 1 }, "Wrong entries, versions or variants.");
             project.CustomerName = null;
             using (var form = Open())
-                Check(form.Scope.SelectedIndex < 0 && !form.Add.Enabled, "Without an organization the user has to choose.");
+                Check(form.Scope.Text == "Shared with all organizations" && form.Add.Enabled, "A package without a customer is for everyone.");
             foreach (var known in library.Summaries.Values)
             {
                 project.LibraryPackageId = known.PackageId;
@@ -113,7 +114,7 @@ internal static partial class Program
                 Check(form.Scope.Text == (known.Organization is { } o ? "Only for " + o : "Shared with all organizations") && form.Place.Text.StartsWith("New version of"),
                     "A next version does not follow its entry.");
             }
-            Console.WriteLine("Add to library passed with a temporary library, always with .intunewin and detection script.");
+            Console.WriteLine("Add to library passed with a temporary library, always with .intunewin, detection script and documentation.");
         }
         finally
         {

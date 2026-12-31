@@ -387,13 +387,13 @@ internal sealed partial class PackageActions(PackageInspector packages, ActionSe
 
     public JsonObject Create(ActionInput input, string? customerName, string? app, string? name, string? version, string? publisher)
     {
-        Customer? customer = null;
-        // Somebody without a customer in mind must be able to say so; otherwise the question keeps coming back.
-        var none = customerName?.Trim().Equals("none", StringComparison.OrdinalIgnoreCase) == true && pc.Customers.Find("none") is null;
+        var customer = pc.Customers.Default;
+        // A package for everyone is a choice too, and must be possible to say; otherwise the question keeps coming back.
+        var none = customerName?.Trim() is { } answer && (Customer.IsAll(answer) || answer.ToLowerInvariant() is "none" or "all") && pc.Customers.Find(answer) is null;
         if (!none && !string.IsNullOrWhiteSpace(customerName))
             customer = pc.Customers.Find(customerName.Trim()) ??
-                throw new ActionException("Unknown customer.", "Use the exact name from Settings, Organizations in IntunePrepTool.", "customer");
-        else if (!none && pc.Customers.GetAll().Count > 0) throw new ActionException("Choose the customer.", "Ask the user for the customer name. When it is for no customer, give customer \"none\".", "customer");
+                throw new ActionException("Unknown customer.", "Use the exact name from Settings, Organizations / Customers in IntunePrepTool.", "customer");
+        else if (!none && pc.Customers.GetAll().Count > 0) throw new ActionException("Choose the customer.", "Ask the user for the customer name. When it is for all customers, give customer \"all\".", "customer");
         // Provisioning an MSIX for all users needs a 64-bit process.
         var target = input.File is { } given && KindOf(given) == ComponentKind.Msix ? new(InstallContext.System, PackageArchitecture.X64) : PackageProject.DefaultVariant;
         if (!string.IsNullOrWhiteSpace(app) && (!AppTarget.TryParse(app, out target) || !PackageProject.AllVariants.Contains(target)))
@@ -408,7 +408,7 @@ internal sealed partial class PackageActions(PackageInspector packages, ActionSe
         PackageProject project;
         try
         {
-            project = PackageCreation.Create(new(ready.Kind, target, name, version, string.IsNullOrWhiteSpace(publisher) ? ready.Publisher : publisher.Trim(), customer?.Name, ready.Fill, ready.Extras), Root);
+            project = PackageCreation.Create(new(ready.Kind, target, name, version, string.IsNullOrWhiteSpace(publisher) ? ready.Publisher : publisher.Trim(), Customer.Named(customer.Name), ready.Fill, ready.Extras), Root);
         }
         catch (InvalidOperationException) { throw new ActionException("The package name and version must form a valid folder name.", "Give another name or version.", "name", "version"); }
         catch (IOException) when (Directory.Exists(Path.Combine(Root, $"{name} {version}")))
@@ -437,7 +437,7 @@ internal sealed partial class PackageActions(PackageInspector packages, ActionSe
 
     private JsonObject UpdateFrom(PackageProject original, string parent, string? version, ActionInput input, string? action)
     {
-        var customer = original.CustomerName is { } customerName ? pc.Customers.Find(customerName) : null;
+        var customer = pc.Customers.For(original.CustomerName);
         ActionReplacement? replacement = null;
         JsonObject? change = null;
         var notes = new JsonArray();
@@ -644,7 +644,7 @@ internal sealed partial class PackageActions(PackageInspector packages, ActionSe
 
     private static readonly Dictionary<string, string> Fixes = new()
     {
-        ["name"] = "Enter a package name.", ["version"] = "Enter a package version.", ["customer"] = "Choose a customer. Optional.",
+        ["name"] = "Enter a package name.", ["version"] = "Enter a package version.",
         ["apps"] = "Add an app.", ["duplicateAppName"] = "Give each app its own name.", ["unassignedAction"] = "Move the action to an existing app.",
         ["actions"] = "Add an action to this app, or remove the app.", ["msiPath"] = "Choose the MSI.", ["productCode"] = "Choose the MSI again, so that its ProductCode is read.",
         ["exePath"] = "Choose the EXE.", ["uninstallMode"] = "Run ipt_exe_uninstall: it finds out how the EXE is uninstalled.",
@@ -657,7 +657,7 @@ internal sealed partial class PackageActions(PackageInspector packages, ActionSe
     {
         var (project, _) = Load(path);
         var issues = Issues(project);
-        var blocking = issues.Any(i => i.Field is not ("customer" or "windowsSandbox"));
+        var blocking = issues.Any(i => i.Field is not "windowsSandbox");
         return new JsonObject
         {
             ["schema"] = 1, ["ready"] = !blocking,
@@ -710,7 +710,7 @@ internal sealed partial class PackageActions(PackageInspector packages, ActionSe
     {
         if (!Path.IsPathFullyQualified(path)) return false;
         var folders = new List<string> { Root };
-        if (project.CustomerName is { } name && pc.Customers.Find(name)?.DownloadFolder is { Length: > 0 } downloads && Path.IsPathFullyQualified(downloads)) folders.Add(downloads);
+        if (pc.Customers.For(project.CustomerName)?.DownloadFolder is { Length: > 0 } downloads && Path.IsPathFullyQualified(downloads)) folders.Add(downloads);
         if (!folders.Any(f => PackageFolder.Contains(f, path))) return false;
         var folder = new DirectoryInfo(Directory.Exists(path) ? path : Path.GetDirectoryName(Path.GetFullPath(path))!);
         return !folder.Exists || PackageFolder.Accessible(folder);
@@ -748,7 +748,7 @@ internal sealed partial class PackageActions(PackageInspector packages, ActionSe
         var (project, digest) = Load(path);
         var apps = Choose(project, app);
         if (pc.Builder() is not { } builder) throw new ActionException("The Win32 Content Prep Tool is not installed.", Fixes["contentPrepTool"]);
-        var problems = Issues(project).Where(i => i.Field is not ("customer" or "windowsSandbox")).ToList();
+        var problems = Issues(project).Where(i => i.Field is not "windowsSandbox").ToList();
         if (problems.Count > 0) throw new ActionException($"{problems[0].At}: {Fixes[problems[0].Field]}", "Run ipt_validate for all issues.");
         foreach (var chosen in apps) PackageBuild.Validate(project, chosen, installTest: false);
         return async job =>
@@ -1004,7 +1004,7 @@ internal sealed partial class PackageActions(PackageInspector packages, ActionSe
     private Tenant TenantOf(PackageProject project, string? name)
     {
         if (string.IsNullOrWhiteSpace(name))
-            name = (project.CustomerName is { } customer ? pc.Customers.Find(customer)?.DefaultTenantName : null) ??
+            name = pc.Customers.For(project.CustomerName)?.DefaultTenantName ??
                 throw new ActionException("Choose the tenant.", "Ask the user for the tenant name.", "tenant");
         return pc.Tenants.Find(name.Trim()) ?? throw new ActionException("Unknown tenant.", "Use the exact name from Settings, Tenants in IntunePrepTool.", "tenant");
     }

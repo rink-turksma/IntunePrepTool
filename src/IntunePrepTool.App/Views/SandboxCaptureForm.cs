@@ -122,6 +122,8 @@ internal sealed class SandboxCaptureForm : DialogForm
 
     private void FitColumns()
     {
+        // While the window closes, the list can still change size after its columns are gone.
+        if (_list.Columns.Count == 0) return;
         var width = Math.Max(S(200), _list.Width - SystemInformation.VerticalScrollBarWidth - S(424));
         if (_list.Columns[0].Width != width) _list.Columns[0].Width = width;
     }

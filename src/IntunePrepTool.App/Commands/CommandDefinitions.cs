@@ -71,8 +71,8 @@ internal static class CommandDefinitions
             PlannedDescription = "Create detection.ps1 and remediate.ps1 for an Intune Remediation that keeps a Winget app up to date." });
 
         // Settings
-        r.Add(new(AppCommandId.Customers, "&Organizations...") {
-            PlannedDescription = "Manage customers: one folder per customer with Packages, Downloads and BuildingBlocks subfolders. Import from the 1.x config_customerinfo.csv." });
+        r.Add(new(AppCommandId.Customers, "&Organizations / Customers...") {
+            PlannedDescription = "Manage customers and the default for all organizations: one folder per customer with Packages, Downloads and BuildingBlocks subfolders. Import from the 1.x config_customerinfo.csv." });
         r.Add(new(AppCommandId.Tenants, "&Tenants (App registrations)...") {
             PlannedDescription = "Add tenants with an Entra ID app registration for uploading. Authentication uses a certificate in the current user's certificate store; no secrets." });
         r.Add(new(AppCommandId.Prerequisites, "&Prerequisites...") {
