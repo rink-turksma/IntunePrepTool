@@ -127,7 +127,10 @@ public static class LibraryStatus
     public static IReadOnlyList<StatusLine> Overview(LibrarySnapshot library, Guid packageId, IReadOnlyList<PackageAppInfo> apps)
     {
         var newest = LibraryVersion.NewestFirst(library.Versions.Where(v => v.PackageId == packageId)).FirstOrDefault()?.Version ?? "—";
-        return LibraryTargets.Tenants(library, packageId).Where(t => t.OwnVariant is null).SelectMany(tenant => apps.Select(app =>
+        return LibraryTargets.Tenants(library, packageId).Where(t => t.OwnVariant is null).SelectMany(tenant => apps.Concat(library.Apps
+            // Apps that the newest version does not have any more, as long as somebody still gets them.
+            .Where(a => a.PackageId == packageId && a.TenantId == tenant.Tenant.TenantId && a.Found && a.Assignments is { Length: > 0 } && !apps.Any(n => n.Key.Equals(a.AppKey, StringComparison.OrdinalIgnoreCase)))
+            .DistinctBy(a => a.AppKey, StringComparer.OrdinalIgnoreCase).Select(a => new PackageAppInfo(a.AppKey, $"{a.Name ?? a.AppKey} (not in {newest})", []))).Select(app =>
         {
             var known = library.Apps.Where(a => a.PackageId == packageId && a.TenantId == tenant.Tenant.TenantId && a.AppKey.Equals(app.Key, StringComparison.OrdinalIgnoreCase)).ToArray();
             var unread = known.Any(a => a.ReadUtc == default);

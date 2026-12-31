@@ -320,13 +320,14 @@ internal sealed class UploadForm : DialogForm
             }
             foreach (var row in _rows)
             {
-                // Keep choices that still exist; suggest the version this package uploaded last time (Replace).
+                // Keep choices that still exist; suggest the version this package uploaded last time. Replace, unless that one probably
+                // accepts newer versions as well: then Intune would still see it after the update, and uninstall it again.
                 row.Supersedes = row.Supersedes.Where(s => apps.Any(a => a.Id == s.AppId)).ToList();
                 var previousId = _project.FindApp(row.App.Target)?.IntuneAppIds.GetValueOrDefault(tenant.Name);
                 var previous = apps.FirstOrDefault(a => a.Id == previousId);
                 SetPrevious(row, _external is null ? previous : null);
                 if (row.Supersedes.Count == 0 && previous is not null)
-                    row.Supersedes.Add(new Supersedence(previous.Id, previous.ToString(), Replace: true));
+                    row.Supersedes.Add(new Supersedence(previous.Id, previous.ToString(), Replace: !row.App.DetectNewerVersion));
                 if (_request is not null && !_prefilled && !row.Blocked && _request.Update)
                 {
                     if (previous is not null) row.Mode.SelectedIndex = 1;
@@ -410,6 +411,8 @@ internal sealed class UploadForm : DialogForm
         row.Summary.Text = row.Supersedes.Count == 0
             ? "New app, supersedes nothing"
             : "Supersedes " + string.Join(Environment.NewLine + "Supersedes ", row.Supersedes.Select(s => $"{s.DisplayName}  ({(s.Replace ? "replace" : "update")})"));
+        if (row.App.DetectNewerVersion && row.Supersedes.Any(s => s.Replace))
+            row.Summary.Text += Environment.NewLine + "Use update: this package also detects newer versions. With replace, Intune can uninstall the new version again.";
         row.Summary.ForeColor = row.Supersedes.Count == 0 ? Theme.TextTertiary : Theme.Text;
     }
 

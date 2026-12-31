@@ -13,7 +13,8 @@ public sealed record EntraGroup(string Id, string DisplayName, string? Descripti
 }
 
 /// <summary>Another app that an app in Intune replaces or needs.</summary>
-public sealed record AppRelation(bool Supersedes, string TargetId, string Name);
+/// <param name="Replace">Only when it supersedes: Intune uninstalls the other app first.</param>
+public sealed record AppRelation(bool Supersedes, string TargetId, string Name, bool Replace = false);
 
 /// <summary>An Intune assignment filter (device filter) for Windows.</summary>
 public sealed record AssignmentFilter(string Id, string DisplayName, string? Rule)
@@ -217,7 +218,8 @@ public sealed class IntuneDirectory(HttpClient http, string accessToken)
         if (page["value"] is not JsonArray rows || page["@odata.nextLink"] is not null) throw new InvalidDataException("Intune returned an incomplete list of relationships.");
         return rows.OfType<JsonObject>().Where(r => r["targetType"]?.ToString() != "parent").Select(r => new AppRelation(
             r["@odata.type"]?.ToString().Contains("Supersedence", StringComparison.OrdinalIgnoreCase) == true, r["targetId"]?.ToString() ?? "",
-            $"{r["targetDisplayName"] ?? r["targetId"]} {r["targetDisplayVersion"]}".Trim())).ToArray();
+            $"{r["targetDisplayName"] ?? r["targetId"]} {r["targetDisplayVersion"]}".Trim(),
+            r["supersedenceType"]?.ToString().Equals("replace", StringComparison.OrdinalIgnoreCase) == true)).ToArray();
     }
 
     /// <summary>The current assignments of an app, with the names of groups and filters. Nothing changes in Intune.</summary>

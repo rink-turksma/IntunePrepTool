@@ -438,11 +438,46 @@ public static class LibraryPackages
     /// <summary>The Win32 apps of a version and the Intune app IDs that its package has for tenants with one of these names.</summary>
     public static IReadOnlyList<(string AppKey, string Name, string[] IntuneIds, string[] DependsOn)> Apps(LibrarySnapshot library, Guid versionId, IReadOnlyCollection<string> tenantNames) => LibraryStore.Access(() =>
     {
-        // Only the package file, so this stays quick for a package with many versions.
-        var project = Parse(File.ReadAllBytes(Path.Combine(LibraryStore.VersionFolder(library.Folder, versionId), PackageFile)));
-        return project.Targets.Select(t => (t.Key, project.AppName(t), project.FindApp(t)!.IntuneAppIds.Where(i => tenantNames.Contains(i.Key, StringComparer.OrdinalIgnoreCase))
-            .Select(i => i.Value).Where(id => !string.IsNullOrWhiteSpace(id)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray(), project.FindApp(t)!.DependsOn.ToArray())).ToArray();
+        return Facts(library, versionId).Select(a => (a.Key, a.Name, a.IntuneIds.Where(i => tenantNames.Contains(i.Key, StringComparer.OrdinalIgnoreCase))
+            .Select(i => i.Value).Where(id => !string.IsNullOrWhiteSpace(id)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray(), a.DependsOn.ToArray())).ToArray();
     });
+
+    private sealed record AppFacts(string Key, string Name, string[] DependsOn, bool DetectNewerVersion, KeyValuePair<string, string>[] IntuneIds);
+
+    /// <summary>
+    /// What the package file of a version says about its apps. Kept, since a version does not change: a review asks this for every version
+    /// and every tenant, and on a share each file would be read again. The size and time still show that somebody changed the file.
+    /// </summary>
+    private static readonly ConcurrentDictionary<string, (long Size, DateTime Time, AppFacts[] Apps)> KnownFacts = new(StringComparer.OrdinalIgnoreCase);
+    private const int MaxKnownFacts = 5000;
+
+    private static AppFacts[] Facts(LibrarySnapshot library, Guid versionId)
+    {
+        // Only the package file, so this stays quick for a package with many versions.
+        var file = new FileInfo(Path.Combine(LibraryStore.VersionFolder(library.Folder, versionId), PackageFile));
+        var (size, time) = (file.Length, file.LastWriteTimeUtc);
+        if (KnownFacts.TryGetValue(file.FullName, out var known) && known.Size == size && known.Time == time) return known.Apps;
+        var project = Parse(File.ReadAllBytes(file.FullName));
+        AppFacts[] apps = [.. project.Targets.Select(t => project.FindApp(t)!).Select(a => new AppFacts(a.Key, project.AppName(a.Target), [.. a.DependsOn], a.DetectNewerVersion, [.. a.IntuneAppIds]))];
+        if (KnownFacts.Count >= MaxKnownFacts) KnownFacts.Clear();
+        KnownFacts[file.FullName] = (size, time, apps);
+        return apps;
+    }
+
+    /// <summary>
+    /// For every version of a package, per app: whether its detection also accepts a newer version. Such an app still looks installed
+    /// after an update, so Intune must not uninstall it for the new one.
+    /// </summary>
+    internal static IReadOnlyDictionary<(string AppKey, string Version), bool> AcceptsNewer(LibrarySnapshot library, Guid packageId) => LibraryStore.Access(() =>
+    {
+        var result = new Dictionary<(string, string), bool>();
+        foreach (var version in library.Versions.Where(v => v.PackageId == packageId))
+            foreach (var app in Facts(library, version.VersionId))
+                result[Of(app.Key, version.Version)] = app.DetectNewerVersion && PackageRegistration.CanCompare(version.Version);
+        return result;
+    });
+
+    internal static (string AppKey, string Version) Of(string appKey, string? version) => (appKey.ToUpperInvariant(), (version ?? "").Trim().ToUpperInvariant());
 
     /// <summary>The Win32 apps of a version, in install order.</summary>
     public static IReadOnlyList<PackageAppInfo> AppList(LibrarySnapshot library, Guid versionId) => [.. Apps(library, versionId, []).Select(a => new PackageAppInfo(a.AppKey, a.Name, a.DependsOn))];

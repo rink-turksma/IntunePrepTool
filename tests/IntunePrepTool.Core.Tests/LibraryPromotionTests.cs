@@ -220,6 +220,49 @@ public sealed class LibraryPromotionTests : IDisposable
     }
 
     [Fact]
+    public async Task An_old_version_that_accepts_newer_ones_is_never_uninstalled_first()
+    {
+        // 3.1 in the library, now with the wider detection.
+        var folder = LibraryStore.VersionFolder(_library.Folder, _v31);
+        var project = PackageProjectSerializer.Load(Path.Combine(folder, LibraryPackages.PackageFile));
+        project.Apps[0].DetectNewerVersion = true;
+        PackageProjectSerializer.Save(project, Path.Combine(folder, LibraryPackages.PackageFile));
+        LibraryStatus.Save(_library, [new(_package, _noord, Sys, "app-20", "Editor", "2.0", true, [], DateTime.UtcNow)]);
+        var fake = Intune(("app-31", "3.1", [Group("t1")]), ("app-20", "2.0", []));
+        var tenant = await Plan(fake, LibraryAudience.Test);
+        Assert.Equal([("3.1", false), ("2.0", true)], tenant.Steps.Where(s => s.Kind == PromotionStepKind.Supersede).Select(s => (s.Version, s.Replace)));
+        Assert.Contains(tenant.Notes, n => n.StartsWith("3.1 is not uninstalled first"));
+        Assert.Contains(tenant.Notes, n => n.StartsWith("2.0 is not in the library"));
+
+        // Set like that in Intune before.
+        fake = Intune(("app-32", "3.2", []), ("app-31", "3.1", [Group("t1")]));
+        fake.Relationships["app-32"] = new JsonArray(new JsonObject { ["@odata.type"] = "#microsoft.graph.mobileAppSupersedence", ["targetId"] = "app-31", ["supersedenceType"] = "replace", ["targetType"] = "child" });
+        Assert.Contains((await Plan(fake, LibraryAudience.Test)).Notes, n => n.Contains("Set Uninstall previous version to No"));
+    }
+
+    [Fact]
+    public async Task An_app_that_the_new_version_does_not_have_loses_its_groups_too()
+    {
+        // 3.1 had a 32-bit System app and a User app, 3.2 has only the 64-bit System app.
+        LibraryStatus.Save(_library, [.. new[] { ("app-x86", "System-x86"), ("app-user", User) }.Select(a => new LibraryTenantApp(_package, _noord, a.Item2, a.Item1, "Editor", "3.1", true, [], DateTime.UtcNow))]);
+        var fake = Intune(("app-31", "3.1", []), ("app-x86", "3.1", [Group("t1"), Group("p1")]), ("app-user", "3.1", [Group("t1")]));
+        fake.Relationships["app-31"] = new JsonArray();
+        var tenant = await Plan(fake, LibraryAudience.Test);
+        Assert.Equal(PromotionState.Ready, tenant.State);
+        string Ids(PromotionStepKind kind) => string.Join(", ", tenant.Steps.Where(s => s.Kind == kind).Select(s => s.AppId).Order());
+        // The other bitness is superseded. A User app is another place on the device, so that one only loses its groups.
+        Assert.Equal(("app-31, app-x86", "app-user, app-x86"), (Ids(PromotionStepKind.Supersede), Ids(PromotionStepKind.Remove)));
+        Assert.Contains(tenant.Notes, n => n.Contains("is not part of 3.2"));
+        Assert.Contains(tenant.Notes, n => n.Contains("stays for Group"));
+
+        fake = Intune(("app-31", "3.1", []), ("app-x86", "3.1", [Everyone]), ("app-user", "3.1", []));
+        Assert.Contains((await Plan(fake, LibraryAudience.Test)).Blockers, b => b.Contains("would get two versions"));
+        // Also in the overview: these groups still have something of the old version.
+        LibraryStatus.Save(_library, [new(_package, _noord, "System-x86", "app-x86", "Editor 32", "3.1", true, [Group("t1")], DateTime.UtcNow)]);
+        Assert.Contains(LibraryStatus.Overview(Open(), _package, OneApp), l => l.AppKey == "System-x86" && l.Test.Text == "3.1");
+    }
+
+    [Fact]
     public async Task Only_the_tenants_of_the_zone_and_never_the_shared_package_over_a_variant()
     {
         Guid zuid = Guid.NewGuid(), elsewhere = Guid.NewGuid();

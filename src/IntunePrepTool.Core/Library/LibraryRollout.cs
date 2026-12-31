@@ -151,7 +151,7 @@ public static class LibraryRollout
             var operation = new LibraryOperation(LibraryStore.CurrentSchema, location.LibraryId, Guid.NewGuid(), shown.Package.PackageId, shown.Version.VersionId, tenantId, shown.Audience,
                 Environment.UserName, Environment.MachineName, DateTime.UtcNow, null, RolloutState.Started, [.. now.Steps.Select(s => s.Text)], [])
                 { ZoneId = shown.Zone.ZoneId, Version = shown.Version.Version, Tenant = before.Tenant.Name, Zone = shown.Zone.Name };
-            var file = $"{operation.StartedUtc:yyyyMMdd-HHmmss-fff}-{operation.OperationId:N}.json";
+            var file = $"{operation.StartedUtc:yyyyMMdd-HHmmss-fff}-{operation.OperationId:N}-{operation.PackageId:N}.json";
             await Task.Run(() => LibraryStore.Record(location, writer, OperationsFolder, file, operation), ct).ConfigureAwait(false);
 
             var results = new List<string>();
@@ -302,6 +302,8 @@ public static class LibraryRollout
         {
             token.ThrowIfCancellationRequested();
             if (found.Count >= newest) break;
+            // Since Preview68 the name also has the package, so the files of all other packages stay closed.
+            if (packageId is { } wanted && file.Split('-') is [_, _, _, _, var named] && !named.StartsWith(wanted.ToString("N"), StringComparison.OrdinalIgnoreCase)) continue;
             try
             {
                 var operation = LibraryStore.Read<LibraryOperation>(folder, file, LibraryError.InvalidData);

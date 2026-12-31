@@ -127,6 +127,11 @@ public sealed class LibraryRolloutTests : IDisposable
         Assert.Equal(("3.2", "Noord", "Update zone A"), (operation.Version, operation.Tenant, operation.Zone));
         Assert.Equal(LibraryAudience.Production, Assert.Single(LibraryRollout.Operations(_library, _package, newest: 1)).Audience);
         Assert.Empty(LibraryRollout.Operations(_library, Guid.NewGuid()));
+        // A record of Preview67 and older does not have the package in its name.
+        var record = Directory.GetFiles(Path.Combine(_library.Folder, "operations")).Order().First();
+        Assert.EndsWith($"-{_package:N}.json", record);
+        File.Move(record, record.Replace($"-{_package:N}", ""));
+        Assert.Equal(2, LibraryRollout.Operations(_library, _package).Count);
         await Assert.ThrowsAsync<InvalidOperationException>(async () => await Run(fake, await Plan(fake, LibraryAudience.Production)));
     }
 
@@ -153,6 +158,32 @@ public sealed class LibraryRolloutTests : IDisposable
         Assert.Contains("supersedence", result.Message);
         Assert.Equal(["t1"], Groups(fake, "app-31"));
         Assert.Empty(Groups(fake, "app-32"));
+    }
+
+    [Fact]
+    public async Task What_the_new_version_does_not_have_any_more_goes_with_the_old_one()
+    {
+        LibraryStatus.Save(_library, [.. new[] { ("app-x86", "System-x86"), ("app-user", "User-x64") }.Select(a => new LibraryTenantApp(_package, _noord, a.Item2, a.Item1, "Editor", "3.1", true, [], DateTime.UtcNow))]);
+        var fake = Intune(("app-x86", "3.1", [Row("t1"), Row("p1")]), ("app-user", "3.1", [Row("t1")]));
+        var result = await Run(fake, await Plan(fake, LibraryAudience.Test));
+        Assert.True(result.State == RolloutState.Done, result.Message + string.Join('\n', _log));
+        Assert.Equal(("t1", "p1", ""), (string.Join(",", Groups(fake, "app-1")), string.Join(",", Groups(fake, "app-x86")), string.Join(",", Groups(fake, "app-user"))));
+        Assert.Equal("app-x86", Assert.Single(fake.Relationships["app-1"])!["targetId"]!.ToString());
+        result = await Run(fake, await Plan(fake, LibraryAudience.Production));
+        Assert.Equal((RolloutState.Done, 0), (result.State, Groups(fake, "app-x86").Length));
+    }
+
+    [Fact]
+    public void A_package_file_is_read_once_but_a_change_is_noticed()
+    {
+        var file = Path.Combine(LibraryStore.VersionFolder(_library.Folder, _v31), LibraryPackages.PackageFile);
+        Assert.Equal(["app-31"], LibraryPackages.Apps(Open(), _v31, ["Noord"]).Single().IntuneIds);
+        using (File.Open(file, FileMode.Open, FileAccess.Read, FileShare.None))
+            Assert.Equal(["app-31"], LibraryPackages.Apps(Open(), _v31, ["Noord"]).Single().IntuneIds);
+        File.WriteAllText(file, File.ReadAllText(file).Replace("app-31", "app-31b"));
+        Assert.Equal(["app-31b"], LibraryPackages.Apps(Open(), _v31, ["Noord"]).Single().IntuneIds);
+        File.Delete(file);
+        Assert.ThrowsAny<IOException>(() => LibraryPackages.Apps(Open(), _v31, ["Noord"]));
     }
 
     [Fact]

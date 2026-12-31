@@ -65,6 +65,9 @@ public sealed class HttpTests : IAsyncLifetime
         request.Headers.Accept.ParseAdd("application/json, text/event-stream");
         if (key is not null) request.Headers.TryAddWithoutValidation("Authorization", key);
         foreach (var (name, value) in headers) request.Headers.TryAddWithoutValidation(name, value);
+        // On Linux, .NET refuses another host itself and can then answer the next request on that connection with an empty 200.
+        // Windows has its own server for this.
+        if (headers.Any(h => h.Name == "Host")) request.Headers.ConnectionClose = true;
         using var response = await _http.SendAsync(request);
         var text = await response.Content.ReadAsStringAsync();
         if (response.StatusCode != HttpStatusCode.OK) Assert.DoesNotContain("ipt_", text);

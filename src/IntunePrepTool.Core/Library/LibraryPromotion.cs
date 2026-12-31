@@ -68,6 +68,9 @@ public sealed record PromotionPlan(LibraryEntry Package, LibraryVersion Version,
 public sealed record PromotionReading(Guid TenantId, IReadOnlyList<LibraryTenantApp> Apps, IReadOnlyDictionary<string, IReadOnlyList<AppRelation>> Relations,
     IReadOnlyList<LibraryTargetSet> Targets, IReadOnlyList<string> Problems)
 {
+    /// <summary>What the library knows about the detection of its versions, see <see cref="LibraryPackages.AcceptsNewer"/>.</summary>
+    internal IReadOnlyDictionary<(string AppKey, string Version), bool> AcceptsNewer { get; init; } = new Dictionary<(string, string), bool>();
+
     /// <summary>For a tenant that could not be read at all.</summary>
     public static PromotionReading Failed(Guid tenantId, string problem) => new(tenantId, [], new Dictionary<string, IReadOnlyList<AppRelation>>(), [], [problem]);
 }
@@ -97,7 +100,7 @@ public static class LibraryPromotion
             try { relations[app.AppId] = await directory.ReadRelationsAsync(app.AppId, ct).ConfigureAwait(false); }
             catch (Exception ex) when (ex is InvalidDataException or GraphException) { } // the plan says so when it matters
         if (missingPermissions.Count > 0) problems.Insert(0, $"The app registration lacks permissions: {string.Join(", ", missingPermissions)}. Use Tenants → Update permissions.");
-        return new(tenantId, apps, relations, targets, problems);
+        return new(tenantId, apps, relations, targets, problems) { AcceptsNewer = LibraryPackages.AcceptsNewer(library, packageId) };
     }
 
     /// <param name="apps">The Win32 apps of exactly this version.</param>
@@ -136,12 +139,45 @@ public static class LibraryPromotion
         for (var added = true; added;)
             added = apps.Where(a => needed.Contains(a.Key)).SelectMany(a => a.DependsOn).Where(d => keys.Contains(d, StringComparer.OrdinalIgnoreCase)).ToArray().Aggregate(false, (any, key) => needed.Add(key) || any);
 
+        // Older versions can have another set of apps, for example 32-bit instead of 64-bit, or a User app that is gone now.
+        var dropped = reading.Apps.Where(a => a.Found && !keys.Contains(a.AppKey, StringComparer.OrdinalIgnoreCase)).ToArray();
+        InstallContext? Context(string key) => AppTarget.TryParse(key, out var parsed) ? parsed.Context : null;
+        // The first app with an assignment in the same place on the device supersedes them.
+        string? Heir(LibraryTenantApp old) => keys.FirstOrDefault(k => Context(k) is { } context && context == Context(old.AppKey) && Wanted(k).Any(a => !a.Exclude));
+
+        // The groups move to the new version. True when the old app loses something.
+        bool TakeOver(LibraryTenantApp old, string name, AppAssignment[] reach)
+        {
+            var included = reach.Where(a => !a.Exclude).ToArray();
+            var before = steps.Count;
+            foreach (var item in old.Assignments!)
+            {
+                if (item.Exclude) continue;
+                if (included.Any(a => LibraryTargets.Identity(a) == LibraryTargets.Identity(item)))
+                {
+                    if (item.FromPolicySet) blockers.Add($"{item.TargetText} gets {name} {old.Version} from a policy set. Remove it there first.");
+                    else steps.Add(new(PromotionStepKind.Remove, old.AppKey, name, old.Version ?? "without a version", old.AppId, Before: item));
+                    continue;
+                }
+                if (item.Intent == AssignmentIntent.Uninstall) continue;
+                // Whether two groups share members cannot be seen here. That everyone includes a group is certain.
+                foreach (var both in included.Where(a => Overlap(a, item) && !Excludes(old.Assignments, a) && !Excludes(reach, item)))
+                    blockers.Add($"{both.TargetText} would get two versions: {name} {old.Version} is assigned to {item.TargetText}. Exclude the group on one of the two first.");
+                notes.Add($"{name} {old.Version} stays for {item.TargetText}.");
+            }
+            if (steps.Count == before) return false;
+            if (Value(old.Version) > Value(version.Version))
+                notes.Add($"{version.Version} is older than {old.Version}, which these groups have now. Whether the installer can go back to an older version is not known.");
+            return true;
+        }
+
         foreach (var (key, name, dependsOn) in apps)
         {
             var wanted = Wanted(key).DistinctBy(LibraryTargets.Identity).ToArray();
             if (!needed.Contains(key))
             {
                 notes.Add($"{name} gets no assignment and no other app needs it, so it is left out.");
+                notes.AddRange(reading.Apps.Where(a => a.Found && a.AppKey.Equals(key, StringComparison.OrdinalIgnoreCase)).SelectMany(a => (a.Assignments ?? []).Where(x => !x.Exclude).Select(x => $"{name} {a.Version} stays for {x.TargetText}.")));
                 continue;
             }
             // An older version of a dependency can still have the groups from the time when every app was assigned.
@@ -172,6 +208,9 @@ public static class LibraryPromotion
                     if (!relations.Any(r => !r.Supersedes && reading.Apps.Any(a => a.AppKey.Equals(other, StringComparison.OrdinalIgnoreCase) && LibraryStore.Same(a.Version, version.Version) && a.AppId.Equals(r.TargetId, StringComparison.OrdinalIgnoreCase))))
                         blockers.Add($"{target.Name} {target.Version} needs {apps.First(a => a.Key.Equals(other, StringComparison.OrdinalIgnoreCase)).Name} {version.Version}, but that dependency is not set in Intune. Set it there first.");
                 string Named(AppRelation relation) => reading.Apps.FirstOrDefault(a => a.AppId.Equals(relation.TargetId, StringComparison.OrdinalIgnoreCase)) is { Name: { } known } app ? $"{known} {app.Version}" : relation.Name;
+                foreach (var known in relations.Where(r => r.Replace).SelectMany(r => reading.Apps.Where(a => a.AppId.Equals(r.TargetId, StringComparison.OrdinalIgnoreCase))))
+                    if (reading.AcceptsNewer.GetValueOrDefault(LibraryPackages.Of(known.AppKey, known.Version)))
+                        notes.Add($"In Intune, {version.Version} uninstalls {known.Version} first, but the detection of {known.Version} also accepts newer versions. Intune could remove {version.Version} again. Set Uninstall previous version to No there.");
                 notes.AddRange(relations.Select(r => r.Supersedes ? $"{target.Name} {target.Version} already supersedes {Named(r)} in Intune." : $"{target.Name} {target.Version} also installs {Named(r)}."));
             }
 
@@ -192,33 +231,34 @@ public static class LibraryPromotion
             // Only with an assignment: Intune ignores the supersedence of an app that has none, and a dependency installs over the old one.
             if (wanted.Any(a => !a.Exclude))
             {
-                var superseded = Superseded(found.Where(a => a != target && Value(a.Version) < Value(version.Version)), target, reading, notes);
+                var superseded = Superseded(found.Where(a => a != target).Concat(dropped.Where(d => Heir(d) == key)).Where(a => Value(a.Version) < Value(version.Version)), target, reading, notes);
                 if (target is null || steps.Skip(at).Any(s => s.Kind != PromotionStepKind.Keep))
-                    steps.InsertRange(at, superseded.Select(old => new PromotionStep(PromotionStepKind.Supersede, key, name, old.Version!, old.AppId) { Replace = replace }));
+                {
+                    // Uninstalling is only right when the old app is gone for Intune after the update. Otherwise it would go on removing it.
+                    bool? Newer(LibraryTenantApp old) => reading.AcceptsNewer.TryGetValue(LibraryPackages.Of(old.AppKey, old.Version), out var newer) ? newer : null;
+                    steps.InsertRange(at, superseded.Select(old => new PromotionStep(PromotionStepKind.Supersede, key, keys.Contains(old.AppKey, StringComparer.OrdinalIgnoreCase) ? name : old.Name ?? name, old.Version!, old.AppId) { Replace = replace && Newer(old) != true }));
+                    if (replace)
+                        foreach (var old in superseded)
+                            if (Newer(old) is not { } newer) notes.Add($"{old.Version} is not in the library, so its detection is not known. When that also accepts newer versions, choose Install over it.");
+                            else if (newer) notes.Add($"{old.Version} is not uninstalled first: its detection also accepts newer versions, so Intune would keep seeing it and could remove {version.Version} again.");
+                }
                 else notes.AddRange(superseded.Select(old => $"{name} {version.Version} does not supersede {old.Version} in Intune. Set it there when you want that."));
             }
 
-            var included = reach.Where(a => !a.Exclude).ToArray();
-            foreach (var old in found.Where(a => a != target))
+            foreach (var old in found.Where(a => a != target)) TakeOver(old, name, reach);
+        }
+        // What an older version had and this one has not. Without this it would stay assigned next to the new version.
+        var everyone = needed.SelectMany(Wanted).DistinctBy(LibraryTargets.Identity).ToArray();
+        foreach (var old in dropped)
+        {
+            var name = old.Name ?? old.AppKey;
+            if (old.Assignments is null)
             {
-                foreach (var item in old.Assignments!)
-                {
-                    if (item.Exclude) continue;
-                    if (included.Any(a => LibraryTargets.Identity(a) == LibraryTargets.Identity(item)))
-                    {
-                        if (item.FromPolicySet) blockers.Add($"{item.TargetText} gets {name} {old.Version} from a policy set. Remove it there first.");
-                        else steps.Add(new(PromotionStepKind.Remove, key, name, old.Version ?? "without a version", old.AppId, Before: item));
-                        continue;
-                    }
-                    if (item.Intent == AssignmentIntent.Uninstall) continue;
-                    // Whether two groups share members cannot be seen here. That everyone includes a group is certain.
-                    foreach (var both in included.Where(a => Overlap(a, item) && !Excludes(old.Assignments, a) && !Excludes(reach, item)))
-                        blockers.Add($"{both.TargetText} would get two versions: {name} {old.Version} is assigned to {item.TargetText}. Exclude the group on one of the two first.");
-                    notes.Add($"{name} {old.Version} stays for {item.TargetText}.");
-                }
-                if (included.Length > 0 && Value(old.Version) > Value(version.Version) && steps.Any(s => s.Kind == PromotionStepKind.Remove && s.AppId == old.AppId))
-                    notes.Add($"{version.Version} is older than {old.Version}, which these groups have now. Whether the installer can go back to an older version is not known.");
+                blockers.Add($"The assignments of {name} {old.Version} could not be read completely.");
+                continue;
             }
+            if (TakeOver(old, name, everyone))
+                notes.Add($"{name} {old.Version} ({old.AppKey}) is not part of {version.Version}. It loses these groups" + (steps.Any(s => s.Kind == PromotionStepKind.Supersede && s.AppId == old.AppId) ? "." : ", but stays on devices that have it."));
         }
         if (blockers.Count > 0) return new(tenant, PromotionState.Blocked, steps, blockers.Distinct().ToArray(), notes.Distinct().ToArray());
         var upToDate = steps.All(s => s.Kind == PromotionStepKind.Keep);
