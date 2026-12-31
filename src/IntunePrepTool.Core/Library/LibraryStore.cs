@@ -256,7 +256,8 @@ public static class LibraryStore
         WriteNew(target, name, value, replace: true);
     });
 
-    private static void Editing(LibraryLocation library, LibraryWriter? writer, Action<string, FileStream> action) => Access(() =>
+    /// <summary>Under the lock, with a valid editing session.</summary>
+    internal static void Editing(LibraryLocation library, LibraryWriter? writer, Action<string, FileStream> action) => Access(() =>
     {
         NeedsWriter(library.Mode, writer);
         var root = Root(library.Folder, library.Mode);

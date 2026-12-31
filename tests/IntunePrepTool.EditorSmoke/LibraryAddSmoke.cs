@@ -24,11 +24,13 @@ internal static partial class Program
             script.SetCode(false, "Write-Output 'demo'");
             var file = Path.Combine(temp.FullName, "Editor.iptpkg");
             PackageProjectSerializer.Save(project, file);
+            var builder = new IntunePrepTool.Core.Tests.FakeIntuneWinBuilder();
+            var tool = new LibraryBuildTool(null, new IntunePrepTool.Core.Customers.JsonCustomerRepository(Path.Combine(temp.FullName, "customers.json")));
             string[] organizations = ["Woodgrove", "Fabrikam", "Contoso"];
 
             AddToLibraryForm Open()
             {
-                var form = new AddToLibraryForm(location, LibraryStore.Open(root, location.LibraryId), project, organizations) { ShowInTaskbar = false, StartPosition = FormStartPosition.Manual, Location = new Point(20, 20) };
+                var form = new AddToLibraryForm(location, LibraryStore.Open(root, location.LibraryId), project, organizations, tool: tool) { ShowInTaskbar = false, StartPosition = FormStartPosition.Manual, Location = new Point(20, 20) };
                 form.Show();
                 Application.DoEvents();
                 return form;
@@ -62,7 +64,15 @@ internal static partial class Program
                 Render(form, "add-shared");
                 form.Scope.SelectedIndex = 2;
                 AddAndWait(form);
-                Check(form.Result is not null, "The package was not added.");
+                Check(form.Result is null && form.Message.Visible && LibraryStore.Open(root).Versions.Count == 0, "Added without a .intunewin.");
+            }
+            tool = tool with { Builder = builder };
+            using (var form = Open())
+            {
+                AddAndWait(form);
+                Check(form.Result is not null && builder.Builds == 1, "The package was not added.");
+                Check(LibraryPackages.Builds(LibraryStore.Open(root), form.Result!.VersionId).Count == 1 &&
+                    Directory.GetFiles(root, "detection.ps1", SearchOption.AllDirectories).Length == 1, "The .intunewin and detection script are not in the library.");
             }
             var entry = LibraryStore.Open(root, location.LibraryId).Summaries.Values.Single();
             Check(entry is { Name: "Editor & tools", Version: "3.2", Organization: "Fabrikam" }, "Wrong entry: " + entry);
@@ -103,7 +113,7 @@ internal static partial class Program
                 Check(form.Scope.Text == (known.Organization is { } o ? "Only for " + o : "Shared with all organizations") && form.Place.Text.StartsWith("New version of"),
                     "A next version does not follow its entry.");
             }
-            Console.WriteLine("Add to library passed with a temporary library.");
+            Console.WriteLine("Add to library passed with a temporary library, always with .intunewin and detection script.");
         }
         finally
         {

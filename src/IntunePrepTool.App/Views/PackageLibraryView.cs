@@ -67,6 +67,14 @@ internal sealed class PackageLibraryView : AppView
     internal readonly ModernButton NewVersion = new("New version…");
     internal readonly ModernButton Promote = new("Promote…", ButtonVariant.Primary);
     private readonly Func<LibrarySnapshot, LibraryEntry, Guid, bool>? _promote;
+    internal readonly ModernButton OpenFolder = new("Folder", ButtonVariant.Secondary, Icons.FolderOpen);
+    internal readonly ModernButton CreateBuild = new("Create .intunewin", ButtonVariant.Secondary, Icons.Package) { Visible = false };
+    private readonly ToolTip _tip = new();
+    private readonly Action<LibrarySnapshot, Guid>? _openFolder;
+    private readonly Func<LibrarySnapshot, Guid, Task<bool>>? _createBuild;
+    private Panel _detailsFooter = null!;
+    private string _scopeText = "";
+    private int _contents;
     internal readonly ModernButton Next = new("Next");
     internal readonly ModernButton Previous = new("Previous");
     internal readonly ActionTable Grid = new("Packages", ("Package", 300), ("Version", 125), ("Publisher", 190), ("Organization", 185))
@@ -82,8 +90,10 @@ internal sealed class PackageLibraryView : AppView
         Func<string, Guid?, LibraryMode, LibrarySnapshot>? open = null, Func<Guid, LibraryIndex>? index = null,
         Func<bool>? add = null, Action<LibrarySnapshot, Guid>? newVersion = null,
         LibraryEditing? editing = null, Func<LibrarySnapshot, LibraryEntry, bool>? groups = null,
-        Func<LibrarySnapshot, LibraryEntry, bool>? status = null, Func<LibrarySnapshot, LibraryEntry, Guid, bool>? promote = null)
+        Func<LibrarySnapshot, LibraryEntry, bool>? status = null, Func<LibrarySnapshot, LibraryEntry, Guid, bool>? promote = null,
+        Action<LibrarySnapshot, Guid>? openFolder = null, Func<LibrarySnapshot, Guid, Task<bool>>? createBuild = null)
     {
+        (_openFolder, _createBuild) = (openFolder, createBuild);
         _promote = promote;
         _tenantStatus = status;
         _groups = groups;
@@ -263,21 +273,31 @@ internal sealed class PackageLibraryView : AppView
 
     private void CreateDetails()
     {
-        _details.Width = S(262);
+        _details.Width = S(296);
         _details.Padding = new Padding(S(16), 0, 0, 0);
         _detailsTitle.Height = S(24);
         DetailsScope.Height = S(54);
-        var footer = new Panel { Dock = DockStyle.Bottom, Height = S(126), Padding = new Padding(0, S(12), 0, 0) };
-        footer.Controls.AddRange([NewVersion, Promote, Groups, TenantStatus]);
-        NewVersion.Location = new Point(0, S(12));
-        Promote.Location = new Point(NewVersion.PreferredSize.Width + S(8), S(12));
+        var footer = _detailsFooter = new Panel { Dock = DockStyle.Bottom, Height = S(114) };
+        footer.Controls.AddRange([NewVersion, Promote, Groups, TenantStatus, OpenFolder, CreateBuild]);
+        NewVersion.Location = new Point(0, S(8));
+        Promote.Location = new Point(NewVersion.PreferredSize.Width + S(8), S(8));
         Promote.Click += (_, _) =>
         {
             if (_snapshot != null && Grid.Index >= 0 && Grid.Index < _entries.Count && Versions.Index >= 0 && Versions.Index < _versions.Length &&
                 _promote?.Invoke(_snapshot, _entries[Grid.Index], _versions[Versions.Index].VersionId) == true && !IsDisposed) OnActivated();
         };
-        Groups.Location = new Point(0, S(50));
-        TenantStatus.Location = new Point(0, S(88));
+        Groups.Location = new Point(0, S(44));
+        TenantStatus.Location = new Point(0, S(80));
+        OpenFolder.Location = new Point(Groups.PreferredSize.Width + S(8), S(44));
+        CreateBuild.Location = new Point(0, S(116));
+        _tip.SetToolTip(OpenFolder, "Shows the files of this version. Only look or copy: a changed file makes the version unusable.");
+        _tip.SetToolTip(CreateBuild, "This version was added without a .intunewin. Makes it, with the detection script, from the files in the library.");
+        OpenFolder.Click += (_, _) => { if (Selected is { } version) _openFolder?.Invoke(_snapshot!, version); };
+        CreateBuild.Click += async (_, _) =>
+        {
+            if (Selected is { } version && _createBuild is { } create && await create(_snapshot!, version) && !IsDisposed) await ShowContentsAsync();
+        };
+        Versions.RowPicked += async () => await ShowContentsAsync();
         void Show(Func<LibrarySnapshot, LibraryEntry, bool>? window)
         {
             if (_snapshot != null && Grid.Index >= 0 && Grid.Index < _entries.Count && window?.Invoke(_snapshot, _entries[Grid.Index]) == true && !IsDisposed) OnActivated();
@@ -292,6 +312,35 @@ internal sealed class PackageLibraryView : AppView
         };
     }
 
+    private Guid? Selected => _snapshot != null && Versions.Index >= 0 && Versions.Index < _versions.Length ? _versions[Versions.Index].VersionId : null;
+
+    /// <summary>What the selected version has for Intune. One small file, read in the background.</summary>
+    private async Task ShowContentsAsync()
+    {
+        var request = ++_contents;
+        DetailsScope.Text = _scopeText;
+        ShowCreate(false);
+        if (Selected is not { } version || _snapshot is not { } library) return;
+        string text;
+        var missing = false;
+        try
+        {
+            var builds = await Task.Run(() => LibraryPackages.Builds(library, version));
+            missing = builds.Count == 0;
+            text = missing ? "No .intunewin in this version yet" : $"With .intunewin and detection script  ·  {Math.Max(0.1, builds.Sum(b => b.Size) / 1048576.0):0.0} MB" + (builds.Count > 1 ? $", {builds.Count} apps" : "");
+        }
+        catch (LibraryStorageException) { text = "The files of this version could not be read"; }
+        if (IsDisposed || request != _contents) return;
+        DetailsScope.Text = $"{_scopeText}\n{text}";
+        ShowCreate(missing && _createBuild != null);
+    }
+
+    private void ShowCreate(bool visible)
+    {
+        CreateBuild.Visible = visible;
+        _detailsFooter.Height = S(visible ? 150 : 114);
+    }
+
     /// <summary>Versions and variants of the selected package. They come from the catalog, so not while offline.</summary>
     private void ShowDetails()
     {
@@ -304,7 +353,7 @@ internal sealed class PackageLibraryView : AppView
         string Name(Guid id) => _snapshot.Summaries.GetValueOrDefault(id)?.Name ?? "another package";
         var variants = _snapshot.Variants.Where(v => v.Value == entry.PackageId).Select(v => _snapshot.Summaries.GetValueOrDefault(v.Key)?.Organization)
             .OfType<string>().Order(StringComparer.CurrentCultureIgnoreCase).ToArray();
-        DetailsScope.Text = entry.Organization is { Length: > 0 } organization
+        _scopeText = entry.Organization is { Length: > 0 } organization
             ? $"Only for {organization}" + (_snapshot.Variants.TryGetValue(entry.PackageId, out var shared) ? $"\nVariant of the shared package {Name(shared)}" : "")
             : "Shared with all organizations" + (variants.Length > 0 ? $"\nVariants: {string.Join(", ", variants)}" : "");
         Versions.Reload(_versions.Select(v => new[] { v.Version, v.AddedUtc.ToLocalTime().ToString("d") }), 0);
@@ -312,6 +361,8 @@ internal sealed class PackageLibraryView : AppView
         Groups.Visible = _groups != null;
         Promote.Visible = _promote != null;
         TenantStatus.Visible = _tenantStatus != null;
+        OpenFolder.Visible = _openFolder != null;
+        _ = ShowContentsAsync();
     }
 
     private void Status(StatusKind kind, string text)
@@ -482,6 +533,7 @@ internal sealed class PackageLibraryView : AppView
             if (_editing != null) _editing.Changed -= EditingChanged;
             _lifetime.Cancel();
             _lifetime.Dispose();
+            _tip.Dispose();
         }
         base.Dispose(disposing);
     }

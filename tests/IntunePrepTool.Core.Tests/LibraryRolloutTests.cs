@@ -1,4 +1,5 @@
 using System.Net;
+using IntunePrepTool.Core.Building;
 using System.Text.Json.Nodes;
 using IntunePrepTool.Core.Customers;
 using IntunePrepTool.Core.Library;
@@ -305,6 +306,93 @@ public sealed class LibraryRolloutTests : IDisposable
         Assert.Empty(Groups(fake, "app-2"));
         // An app without its dependency is never handed out later either.
         Assert.Contains("dependency is not set", Assert.Single(result.After!.Blockers));
+    }
+
+    private LibraryBuildTool Tool => new(_builder, new JsonCustomerRepository(Path.Combine(_temp.FullName, "customers.json")));
+
+    [Fact]
+    public async Task A_version_brings_its_own_intunewin_and_that_file_is_rolled_out()
+    {
+        // The last build of the package goes along as it is.
+        var file = Package("4.0", null, user: true);
+        var project = PackageProjectSerializer.Load(file);
+        foreach (var app in project.GetWin32Apps())
+            PackageBuild.Record(project, [await PackageBuild.BuildAsync(project, app, Path.Combine(_temp.FullName, "build"), new ScriptGenerator(), _builder, null, default)]);
+        PackageProjectSerializer.Save(project, file);
+        Assert.True(LibraryPackages.HasCurrentBuilds(PackageProjectSerializer.Load(file)));
+        var tested = File.ReadAllBytes(project.Apps[0].LastIntuneWin!);
+        var version = LibraryPackages.Add(_library, file, null, target: new(VersionOf: _package), tool: new(null, Tool.Customers)).VersionId;
+        Assert.Equal(2, _builder.Builds);
+        var folder = LibraryStore.VersionFolder(_library.Folder, version);
+        Assert.Equal(tested, File.ReadAllBytes(Path.Combine(folder, "intunewin", "System x64", "install.intunewin")));
+        Assert.Contains("4.0", File.ReadAllText(Path.Combine(folder, "intunewin", "System x64", "detection.ps1")));
+        Assert.Equal(["System-x64", "User-x64"], LibraryPackages.Builds(Open(), version).Select(b => b.AppKey).Order());
+        Assert.Null(LibraryPackages.Read(Open(), version, verify: true).Apps[0].LastIntuneWin);
+
+        // Rolled out without the Content Prep Tool.
+        var fake = Intune();
+        var plan = await Plan(fake, LibraryAudience.Test, version);
+        using var build = new LibraryBuild(Open(), version, Tool.Customers, null);
+        var (_, uploads) = await build.ForAsync(["System-x64", "User-x64"], null, default);
+        Assert.Equal(tested, File.ReadAllBytes(uploads.Single(u => u.App.Key == "System-x64").IntuneWinPath));
+        var result = await LibraryRollout.RunAsync(_library, null, plan, _noord, build, _ => Task.FromResult(Tenant(fake)), null, default);
+        Assert.True(result.State == RolloutState.Done, result.Message);
+        Assert.Equal((2, 2), (fake.Apps.Count, _builder.Builds));
+        Assert.Equal(File.ReadAllText(Path.Combine(folder, "intunewin", "System x64", "detection.ps1")),
+            System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(fake.Apps[0]["rules"]![0]!["scriptContent"]!.ToString())).TrimStart('\uFEFF'));
+
+        // A changed file is never sent.
+        File.AppendAllText(Path.Combine(folder, "intunewin", "System x64", "detection.ps1"), "# changed");
+        using var changed = new LibraryBuild(Open(), version, Tool.Customers, _builder);
+        await Assert.ThrowsAsync<LibraryStorageException>(() => changed.ForAsync(["System-x64"], null, default));
+    }
+
+    [Fact]
+    public async Task An_outdated_or_missing_build_is_made_when_a_version_is_added()
+    {
+        var file = Package("4.0", null);
+        Assert.False(LibraryPackages.HasCurrentBuilds(PackageProjectSerializer.Load(file)));
+        var (revision, folders) = (Open().Revision, Directory.GetFileSystemEntries(Path.Combine(_library.Folder, "versions")).Length);
+        Assert.Contains("Prerequisites", Assert.Throws<InvalidOperationException>(() => LibraryPackages.Add(_library, file, null, target: new(VersionOf: _package), tool: Tool with { Builder = null })).Message);
+        Assert.Equal((revision, folders), (Open().Revision, Directory.GetFileSystemEntries(Path.Combine(_library.Folder, "versions")).Length));
+        var version = LibraryPackages.Add(_library, file, null, target: new(VersionOf: _package), tool: Tool).VersionId;
+        Assert.Equal((1, "System-x64"), (_builder.Builds, Assert.Single(LibraryPackages.Builds(Open(), version)).AppKey));
+        Assert.Empty(Directory.GetDirectories(Path.GetTempPath(), "IntunePrepTool-library-*"));
+
+        // A build that no longer belongs to the package is not used.
+        var project = PackageProjectSerializer.Load(Package("4.1", null));
+        PackageBuild.Record(project, [await PackageBuild.BuildAsync(project, project.GetWin32Apps()[0], Path.Combine(_temp.FullName, "old"), new ScriptGenerator(), _builder, null, default)]);
+        ((PowerShellScriptComponent)project.Components[0]).SetCode(false, "Write-Output 'changed'");
+        PackageProjectSerializer.Save(project, file);
+        LibraryPackages.Add(_library, file, null, target: new(VersionOf: _package), tool: Tool);
+        Assert.Equal(3, _builder.Builds);
+    }
+
+    [Fact]
+    public async Task A_version_from_before_gets_its_intunewin_later()
+    {
+        Assert.Empty(LibraryPackages.Builds(Open(), _v32));
+        var revision = Open().Revision;
+        // Half a copy of an interrupted attempt is not part of the version, and disappears.
+        var folder = LibraryStore.VersionFolder(_library.Folder, _v32);
+        Directory.CreateDirectory(Path.Combine(folder, "intunewin", "old"));
+        File.WriteAllText(Path.Combine(folder, "intunewin", "old", "half.intunewin"), "x");
+        LibraryPackages.Read(Open(), _v32, verify: true);
+        Assert.True(LibraryPackages.AddBuilds(_library, _v32, Tool));
+        Assert.False(LibraryPackages.AddBuilds(_library, _v32, Tool));
+        Assert.Equal((1, revision), (_builder.Builds, Open().Revision));
+        Assert.False(Directory.Exists(Path.Combine(folder, "intunewin", "old")));
+        Assert.True(File.Exists(Path.Combine(folder, "intunewin", "System x64", "detection.ps1")));
+        LibraryPackages.Read(Open(), _v32, verify: true);
+        var fake = Intune(("app-31", "3.1", [Row("t1")]));
+        Assert.Equal(RolloutState.Done, (await Run(fake, await Plan(fake, LibraryAudience.Test))).State);
+        Assert.Equal(1, _builder.Builds);
+        // An extra file is still noticed.
+        File.WriteAllText(Path.Combine(folder, "intunewin", "extra.txt"), "x");
+        Assert.Throws<LibraryStorageException>(() => LibraryPackages.Read(Open(), _v32, verify: true));
+        using (LibraryWriter.Acquire(_library, _temp.CreateSubdirectory("pc").FullName))
+            Assert.Throws<LibraryStorageException>(() => LibraryPackages.AddBuilds(_library, _v31, Tool));
+        Assert.DoesNotContain(Directory.GetDirectories(Path.Combine(_library.Folder, "versions")), d => Path.GetFileName(d).StartsWith('.'));
     }
 
     [Fact]

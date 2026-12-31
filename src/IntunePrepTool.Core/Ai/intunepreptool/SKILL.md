@@ -23,6 +23,7 @@ Paths are relative to the configured package folder. `ipt_info` lists the packag
 - Upload, only when the user asks for it: `ipt_plan_upload`, show the tenant, the apps and new or update, then `ipt_publish`. IntunePrepTool opens its upload window and the user decides there. Never click in a window of IntunePrepTool. If it was closed or the outcome is unknown, ask before you try again.
 - Assignments of an uploaded app, only when the user asks for it: `ipt_change_assignments` with exact group names. Say first what you will ask for. The user saves in the window.
 - Package Library, if these tools are there: `ipt_library_list` to search, `ipt_library_status` for the versions per tenant as a user last read them. `ipt_library_add` adds a finished package.
+  - From a setup file to the library in one step: `ipt_library_import`. It makes the package or a new version, builds and adds it. When the answer has `needs`, ask or do that one thing and call it again with the same file. Report the notes, and say that it was not tested.
   - For everyone or for one organization is a choice of the user: ask once, never guess. Do not give `shared` for a package of one organization without a yes.
   - Someone else is editing: say so and stop. Already in the library: nothing went wrong, a version never changes.
   - Giving a version to tenants is only possible for the user: **Promote** in the Package Library.

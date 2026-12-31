@@ -52,8 +52,11 @@ internal static class McpHost
             Path, Tenant, App, ("set", "targets"), ("remove", "removals")).With(t => (t.Annotations!.OpenWorldHint, t.Annotations.DestructiveHint) = (true, true)),
         Define("ipt_library_list", "Search the shared Package Library: name, version, publisher, organization. 20 per page. Without query: everything this client may see.", false, 0, ("query", "label"), ("page", "number")),
         Define("ipt_library_status", "Versions of a library package, and per tenant which version is assigned to Test and Production, as last read by a user. Does not contact Intune.", false, 1, ("name", "label"), ("organization", "label")),
-        Define("ipt_library_add", "Add a saved package to the Package Library with its source files, as a new package or a new version. Give organization for a package of one organization, or shared true for everyone; ask the user if unclear. Versions in the library never change. Returns the result or a job number.", true, 1,
+        Define("ipt_library_add", "Add a saved package to the Package Library with its source files, .intunewin and detection script, as a new package or a new version. Creates the .intunewin when there is no current one. Give organization for a package of one organization, or shared true for everyone; ask the user if unclear. Versions in the library never change. Returns the result or a job number.", true, 1,
             Path, ("organization", "label"), ("shared", "flag")),
+        Define("ipt_library_import", "One step from an installer to the Package Library: makes the package, or a new version of the library package with the same name and its settings, builds it and adds it. Nothing is installed or uploaded. Safe to repeat: the same installer is never added twice. " +
+            "Fields as in ipt_create and ipt_library_add. name: the exact library name for a new version. When something is missing the answer says what to ask. Returns a job number.", true, 1,
+            ("file", "path"), ("organization", "label"), ("shared", "flag"), ("name", "label"), ("version", "label"), ("publisher", "label"), App, ("arguments", "command"), ("uninstall", "command"), ("files", "files"), ("action", "short")),
         Define("ipt_status", "Wait up to 20 seconds for a job and get its stage or result. cancel stops it.", true, 1, ("job", "number"), ("cancel", "flag"))
     ];
 
@@ -173,6 +176,7 @@ internal static class McpHost
                 "ipt_capture" => actions!.Capture(Text("path")!, Text("app"), Flag("separate")),
                 "ipt_test" => actions!.Test(Text("path")!, Text("app")),
                 "ipt_change_assignments" => actions!.ChangeAssignments(Text("path")!, Text("tenant"), Text("app"), Targeted("set"), Targeted("remove")),
+                "ipt_library_import" => actions!.LibraryImport(Given(), Text("organization"), Flag("shared"), Text("name"), Text("version"), Text("publisher"), Text("app"), Text("action")),
                 "ipt_library_add" => actions!.LibraryAdd(Text("path")!, Text("organization"), Flag("shared")),
                 "ipt_exe_uninstall" => actions!.ExeUninstall(Text("path")!, Text("app"), Text("uninstall")),
                 _ => actions!.Publish(Text("path")!, Text("tenant"), Text("app"), Flag("update"))

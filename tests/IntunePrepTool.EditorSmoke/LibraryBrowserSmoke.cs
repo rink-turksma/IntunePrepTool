@@ -25,7 +25,16 @@ internal static partial class Program
             var opened = false;
             Guid? chosen = null;
             LibraryEntry? grouped = null;
-            Guid? promoted = null;
+            Guid? promoted = null, shown = null;
+            // Only the small file that says what a version has.
+            void Files(Guid version, bool built)
+            {
+                var package = LibraryStore.Open(root).Versions.Single(v => v.VersionId == version);
+                var folder = Directory.CreateDirectory(LibraryStore.VersionFolder(root, version)).FullName;
+                LibraryStore.WriteNew(folder, "version.json", new LibraryVersionInfo(1, id, package.PackageId, version, "Demo", package.Version, null, null, DateTime.UtcNow,
+                    built ? [new("intunewin/System x64/install.intunewin", 13_000_000, "")] : [])
+                    { Builds = built ? [new("System-x64", "intunewin/System x64/install.intunewin", "intunewin/System x64/detection.ps1", DateTime.UtcNow)] : null }, replace: true);
+            }
             LibraryHolder? asked = null;
             string? reason = null;
             var uiThread = Environment.CurrentManagedThreadId;
@@ -60,7 +69,8 @@ internal static partial class Program
                 view?.Dispose();
                 view = new PackageLibraryView(location, () => opened = true, Read, Index, add: editing == null ? null : () => false,
                     newVersion: (_, version) => chosen = version, editing: editing, groups: (_, entry) => { grouped = entry; return false; }, status: (_, _) => false,
-                    promote: (_, _, version) => { promoted = version; return false; }) { AskReason = holder => { asked = holder; return reason; } };
+                    promote: (_, _, version) => { promoted = version; return false; },
+                    openFolder: (_, version) => shown = version, createBuild: async (_, version) => { await Task.Yield(); Files(version, true); return true; }) { AskReason = holder => { asked = holder; return reason; } };
                 form.Controls.Add(view);
                 actions.Controls.Clear();
                 foreach (var action in view.CreateHeaderActions()) actions.Controls.Add(action);
@@ -71,9 +81,10 @@ internal static partial class Program
             {
                 Application.DoEvents();
                 foreach (var control in new Control[] { view.Editor, view.Organization, view.Publisher, view.ClearFilters,
-                    view.Settings, view.RefreshLibrary, view.Grid, view.Next, view.Previous, view.Versions, view.NewVersion, view.Groups, view.TenantStatus, view.Promote }.Where(c => c.Visible))
+                    view.Settings, view.RefreshLibrary, view.Grid, view.Next, view.Previous, view.Versions, view.NewVersion, view.Groups, view.TenantStatus, view.Promote, view.OpenFolder, view.CreateBuild }.Where(c => c.Visible))
                     Check(view.ClientRectangle.Contains(view.RectangleToClient(control.RectangleToScreen(control.ClientRectangle))),
                         "Clipped control " + control.Text);
+                Check(!view.Versions.Visible || view.Versions.DisplayedRowCount(false) >= Math.Min(2, view.Versions.Rows.Count), $"The versions are too low: {view.Versions.Height}.");
                 if (Environment.GetEnvironmentVariable("IPT_RENDER_DIR") is not { } output) return;
                 Directory.CreateDirectory(output);
                 using var image = new Bitmap(view.Width, view.Height);
@@ -194,6 +205,22 @@ internal static partial class Program
             Check(grouped?.PackageId == entries[0].PackageId, "Targets of another package.");
             view.Promote.PerformClick();
             Check(promoted == newest.VersionId, "Promote uses another version than the selected one.");
+            view.OpenFolder.PerformClick();
+            Check(shown == newest.VersionId, "The folder of another version.");
+            void Until(Func<bool> done, string error)
+            {
+                var timer = Stopwatch.StartNew();
+                while (!done() && timer.Elapsed < TimeSpan.FromSeconds(10)) { Application.DoEvents(); Thread.Sleep(10); }
+                Check(done(), error);
+            }
+            Until(() => Shows("could not be read") && !view.CreateBuild.Visible, "Missing files are not shown.");
+            Files(newest.VersionId, false);
+            Pick("Fabrikam");
+            Pick("Contoso");
+            Until(() => Shows("No .intunewin") && view.CreateBuild.Visible, "A version without a .intunewin.");
+            Render("browser-no-build");
+            view.CreateBuild.PerformClick();
+            Until(() => Shows("With .intunewin and detection script") && Shows("12") && !view.CreateBuild.Visible, "The .intunewin is not shown.");
             Pick("Fabrikam");
             Check(Shows("Variant of the shared package"), "The variant is not shown.");
             Render("browser");

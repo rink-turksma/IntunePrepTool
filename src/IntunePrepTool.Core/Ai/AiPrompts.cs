@@ -33,7 +33,8 @@ public static class AiPrompts
         new("ipt_document", "Create Word document", "IntunePrepTool: create the documentation for {0}."),
         new("ipt_library_list", "Search library", "IntunePrepTool: find [name] in the library."),
         new("ipt_library_status", "Show versions in tenants", "IntunePrepTool: which versions of [name] do my tenants have?"),
-        new("ipt_library_add", "Add to library", "IntunePrepTool: add {0} to the library.")
+        new("ipt_library_add", "Add to library", "IntunePrepTool: add {0} to the library."),
+        new("ipt_library_import", "Setup file to library", "IntunePrepTool: package [setup file] and add it to the library.")
     ];
 
     public static IEnumerable<AiPrompt> For(AiAccess access, AiLibrary? library = null) => All.Where(p => McpTools.For(access, library).Contains(p.Tool));

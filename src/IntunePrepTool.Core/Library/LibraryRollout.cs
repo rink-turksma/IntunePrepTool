@@ -35,21 +35,23 @@ public sealed record RolloutTenant(IntuneDirectory Directory, IntuneUploader Upl
     IReadOnlyCollection<string> Names, string? PrivacyUrl = null);
 
 /// <summary>
-/// The .intunewin files of exactly one version in the library, for any number of tenants. Made in a temporary folder that disappears
-/// afterwards. The library does not change.
+/// The .intunewin files of exactly one version in the library, for any number of tenants. Those that were added with the version, or
+/// else new ones made from its files. In a temporary folder that disappears afterwards. The library does not change.
 /// </summary>
 /// <param name="builder">Null: the Win32 Content Prep Tool is not installed.</param>
 public sealed class LibraryBuild(LibrarySnapshot library, Guid versionId, ICustomerRepository customers, IIntuneWinBuilder? builder) : IDisposable
 {
     private readonly string _folder = Path.Combine(Path.GetTempPath(), "IntunePrepTool-rollout-" + Guid.NewGuid().ToString("N"));
     private PackageProject? _project;
+    private readonly Dictionary<string, (string IntuneWin, string Detection)> _stored = new(StringComparer.OrdinalIgnoreCase);
 
     public Guid VersionId => versionId;
 
     public async Task<(PackageProject Project, IReadOnlyList<AppUpload> Uploads)> ForAsync(IReadOnlyCollection<string> appKeys, IProgress<string>? progress, CancellationToken ct)
     {
+        if (await StoredAsync(appKeys, progress, ct).ConfigureAwait(false) is { } stored) return stored;
         if (builder is null) throw new InvalidOperationException("The Win32 Content Prep Tool is not installed. Install it on the Prerequisites page.");
-        if (_project is null) progress?.Report("Checking the files of this version in the library…");
+        progress?.Report("Checking the files of this version in the library…");
         var project = _project ??= await Task.Run(() => LibraryPackages.Read(library, versionId, verify: true, ct), ct).ConfigureAwait(false);
         var apps = project.GetWin32Apps().Where(a => appKeys.Contains(a.Key, StringComparer.OrdinalIgnoreCase)).ToArray();
         if (project.CustomerName is { Length: > 0 } name && customers.Find(name) is null)
@@ -63,6 +65,25 @@ public sealed class LibraryBuild(LibrarySnapshot library, Guid versionId, ICusto
         }
         var uploads = await Task.Run(() => IntuneUploader.Plan(project, apps.Select(a => a.Target), cancellationToken: ct), ct).ConfigureAwait(false);
         return (project, [.. uploads.Select(u => u with { Origin = LibraryRollout.Origin(project.LibraryPackageId!.Value, versionId, u.App.Key) })]);
+    }
+
+    private async Task<(PackageProject, IReadOnlyList<AppUpload>)?> StoredAsync(IReadOnlyCollection<string> appKeys, IProgress<string>? progress, CancellationToken ct)
+    {
+        var needed = appKeys.Where(k => !_stored.ContainsKey(k)).ToArray();
+        if (needed.Length > 0)
+        {
+            progress?.Report("Getting the .intunewin from the library…");
+            if (await Task.Run(() => LibraryPackages.TakeBuilds(library, versionId, needed, _folder, ct), ct).ConfigureAwait(false) is not { } taken)
+            {
+                progress?.Report("This version was added without a .intunewin.");
+                return null;
+            }
+            foreach (var (key, files) in taken) _stored[key] = files;
+        }
+        // Checked in full: the name, the commands and the logo in Intune come from the package file.
+        var project = _project ??= await Task.Run(() => LibraryPackages.Read(library, versionId, verify: true, ct), ct).ConfigureAwait(false);
+        return (project, [.. project.GetWin32Apps().Where(a => _stored.ContainsKey(a.Key) && appKeys.Contains(a.Key, StringComparer.OrdinalIgnoreCase))
+            .Select(a => new AppUpload(a, _stored[a.Key].IntuneWin, _stored[a.Key].Detection, []) { Origin = LibraryRollout.Origin(project.LibraryPackageId!.Value, versionId, a.Key) })]);
     }
 
     public void Dispose() => SourceCopy.RemoveStaging(_folder);

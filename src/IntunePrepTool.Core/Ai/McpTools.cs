@@ -25,7 +25,7 @@ public static class McpTools
     private static readonly string[] BuildTools = ["ipt_create", "ipt_update", "ipt_exe_uninstall", "ipt_build", "ipt_test", "ipt_capture", "ipt_document", "ipt_status"];
     private static readonly string[] UploadTools = ["ipt_plan_upload", "ipt_publish", "ipt_change_assignments"];
 
-    private static readonly string[] LibraryTools = ["ipt_library_list", "ipt_library_status"], LibraryAddTools = ["ipt_library_add"];
+    private static readonly string[] LibraryTools = ["ipt_library_list", "ipt_library_status"], LibraryAddTools = ["ipt_library_add", "ipt_library_import"];
 
     public static IReadOnlyList<string> For(AiAccess access, AiLibrary? library = null) =>
     [

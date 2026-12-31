@@ -15,6 +15,7 @@ internal sealed class AddToLibraryForm : DialogForm
     private readonly string[] _organizations;
     private readonly Label _state = Ui.Secondary(string.Empty, S(320));
     private readonly LibraryWriter? _writer;
+    private readonly LibraryBuildTool? _tool;
     private CancellationTokenSource? _cts;
 
     internal readonly ModernComboBox Scope = new() { AccessibleName = "Available for" };
@@ -25,8 +26,9 @@ internal sealed class AddToLibraryForm : DialogForm
 
     public LibraryVersion? Result { get; private set; }
 
-    public AddToLibraryForm(LibraryLocation library, LibrarySnapshot snapshot, PackageProject project, IEnumerable<string> organizations, LibraryWriter? writer = null)
+    public AddToLibraryForm(LibraryLocation library, LibrarySnapshot snapshot, PackageProject project, IEnumerable<string> organizations, LibraryWriter? writer = null, LibraryBuildTool? tool = null)
     {
+        _tool = tool;
         _writer = writer;
         _library = library;
         _snapshot = snapshot;
@@ -52,7 +54,7 @@ internal sealed class AddToLibraryForm : DialogForm
 
         var intro = Ui.Stack();
         intro.Controls.Add(Ui.Text("Add to library", Theme.Title));
-        intro.Controls.Add(Ui.Text("Copies the package and all its source files to the library. Your own package stays where it is and does not change.",
+        intro.Controls.Add(Ui.Text("Copies the package to the library with its source files, .intunewin and detection script. If there is no current .intunewin, it is created now. Your own package does not change.",
             Theme.Body, Theme.TextSecondary, S(560)).With(l => l.Margin = new Padding(0, S(4), 0, S(12))));
         layout.Controls.Add(intro, 0, 0);
 
@@ -141,7 +143,7 @@ internal sealed class AddToLibraryForm : DialogForm
         try
         {
             var progress = new Progress<string>(text => { if (_cts is not null) _state.Text = text; });
-            Result = await Task.Run(() => LibraryPackages.Add(_library, file, organization, stop.Token, progress, target, _writer));
+            Result = await Task.Run(() => LibraryPackages.Add(_library, file, organization, stop.Token, progress, target, _writer, tool: _tool));
             _cts = null;
             DialogResult = DialogResult.OK;
         }

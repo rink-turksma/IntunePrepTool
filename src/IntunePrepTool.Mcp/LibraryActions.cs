@@ -137,20 +137,22 @@ internal sealed partial class PackageActions
             if (!shared) throw new ActionException($"This package was made for {customer}.", "Ask the user whether everyone may see it, and only then give shared true.", "shared");
         }
         CheckForLibrary(project);
+        var tool = new LibraryBuildTool(pc.Builder(), pc.Customers);
+        if (tool.Builder is null && !LibraryPackages.HasCurrentBuilds(project)) throw new ActionException("The .intunewin of this package cannot be created.", Fixes["contentPrepTool"]);
         return job => Task.Run(() =>
         {
             job.Stage = "opening the library";
             // One writer at a time, for all windows, clients and PCs. This never takes over from someone else.
             using var writer = pc.Edit(location);
             using var alive = new System.Threading.Timer(_ => writer.Beat(), null, TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(30));
-            job.Stage = "copying and checking the files";
+            job.Stage = "copying the files, and creating the .intunewin when there is no current one";
             var before = LibraryStore.Open(location.Folder, location.LibraryId, location.Mode);
             var target = LibraryPackages.Suggest(before, project, destination);
-            var added = LibraryPackages.Add(location, project.FilePath!, destination, job.Stop.Token, null, target, writer, CheckForLibrary);
+            var added = LibraryPackages.Add(location, project.FilePath!, destination, job.Stop.Token, null, target, writer, CheckForLibrary, tool);
             var answer = new JsonObject
             {
                 ["state"] = "done", ["result"] = target?.VersionOf is not null ? "new version" : target?.VariantOf is not null ? "new variant of a shared package" : "new package",
-                ["name"] = project.Name, ["version"] = added.Version
+                ["name"] = project.Name, ["version"] = added.Version, ["contains"] = "sources, .intunewin and detection script of each app"
             };
             answer[destination is null ? "shared" : "organization"] = destination is null ? true : destination;
             answer["next"] = "Nothing changed in Intune. The user gives it to tenants with Promote in the Package Library.";

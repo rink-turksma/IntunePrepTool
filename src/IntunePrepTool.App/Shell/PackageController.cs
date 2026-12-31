@@ -90,19 +90,7 @@ internal sealed class PackageController(IShell shell)
     {
         var project = Session.Project;
         if (project is null) return;
-        var tool = FindBuildTool();
-        if (tool is null)
-        {
-            var open = new TaskDialogButton("Open Prerequisites");
-            var answer = TaskDialog.ShowDialog(shell.Window, new TaskDialogPage
-            {
-                Caption = "Create .intunewin", Heading = "The Win32 Content Prep Tool is not installed",
-                Text = "IntunePrepTool needs IntuneWinAppUtil.exe. Install it on the Prerequisites page (no administrator rights needed).",
-                Icon = TaskDialogIcon.Warning, Buttons = { open, TaskDialogButton.Cancel }
-            });
-            if (answer == open) shell.Commands.Execute(Commands.AppCommandId.Prerequisites);
-            return;
-        }
+        if (!HasBuildTool("Create .intunewin") || FindBuildTool() is not { } tool) return;
 
         try
         {
@@ -715,11 +703,12 @@ internal sealed class PackageController(IShell shell)
                     (problems.Count > 8 ? $"\n… and {problems.Count - 8} more" : ""), caption, MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return false;
             }
+            if (FindBuildTool() is null && !WaitForm.Run(shell.Window, "Checking the last build", token => LibraryPackages.HasCurrentBuilds(package, token)) && !HasBuildTool(caption)) return false;
             var snapshot = WaitForm.Run(shell.Window, "Opening the library", _ => LibraryStore.Open(library.Folder, library.LibraryId, library.Mode));
             using var dialog = new AddToLibraryForm(library, snapshot, package, shell.Services.Customers.GetAll().Select(c => c.Name),
-                shell.Services.Library.For(library));
+                shell.Services.Library.For(library), BuildTool);
             if (dialog.ShowDialog(shell.Window) != DialogResult.OK) return false;
-            shell.SetStatus($"Added {package.FullName} to the library.");
+            shell.SetStatus($"Added {package.FullName} to the library, with its .intunewin and detection script.");
             return true;
         }
         catch (OperationCanceledException) { shell.SetStatus("Cancelled."); }
@@ -784,6 +773,48 @@ internal sealed class PackageController(IShell shell)
         using var form = new PromoteForm(library, entry, versionId, ConnectAsync, access);
         form.ShowDialog(shell.Window);
         return form.Changed;
+    }
+
+    /// <summary>Shows the files of a version in Explorer.</summary>
+    public void OpenVersionFolder(LibrarySnapshot library, Guid versionId)
+    {
+        try
+        {
+            using var process = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(LibraryStore.VersionFolder(library.Folder, versionId)) { UseShellExecute = true });
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception) { shell.SetStatus($"Could not open folder. {ex.Message}"); }
+    }
+
+    /// <summary>For a version that was added without: its .intunewin files and detection scripts. Returns true when they are there now.</summary>
+    public async Task<bool> CreateLibraryBuild(LibrarySnapshot library, Guid versionId)
+    {
+        const string caption = "Create .intunewin";
+        if (shell.Services.Settings.Library is not { } location || location.LibraryId != library.LibraryId || !HasBuildTool(caption) || !EnsureEditing(location, caption)) return false;
+        var (tool, writer) = (BuildTool, shell.Services.Library.For(location));
+        using var form = new ProgressForm(caption, "Creating the .intunewin for the library", async (progress, ct) =>
+        {
+            await Task.Run(() => LibraryPackages.AddBuilds(location, versionId, tool, writer, ct, progress), ct);
+            return "The .intunewin and detection script are in the library.";
+        });
+        await shell.RunBuildAsync(form);
+        shell.SetStatus(form.ResultText ?? "");
+        return form.Succeeded;
+    }
+
+    private LibraryBuildTool BuildTool => new(FindBuildTool() is { } tool ? new IntuneWinBuilder(tool) : null, shell.Services.Customers);
+
+    private bool HasBuildTool(string caption)
+    {
+        if (FindBuildTool() is not null) return true;
+        var open = new TaskDialogButton("Open Prerequisites");
+        var answer = TaskDialog.ShowDialog(shell.Window, new TaskDialogPage
+        {
+            Caption = caption, Heading = "The Win32 Content Prep Tool is not installed",
+            Text = "IntunePrepTool needs IntuneWinAppUtil.exe. Install it on the Prerequisites page (no administrator rights needed).",
+            Icon = TaskDialogIcon.Warning, Buttons = { open, TaskDialogButton.Cancel }
+        });
+        if (answer == open) shell.Commands.Execute(AppCommandId.Prerequisites);
+        return false;
     }
 
     private static string? FindBuildTool() => IntuneWinBuilder.FindTool(Core.Configuration.AppPaths.ToolsFolder,

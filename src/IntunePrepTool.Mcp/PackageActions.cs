@@ -429,6 +429,14 @@ internal sealed partial class PackageActions(PackageInspector packages, ActionSe
     {
         var (original, _) = Load(path);
         CheckInputs(original);
+        // Next to the old version, like the editor does.
+        var parent = Path.GetDirectoryName(original.FilePath!)!;
+        if (Path.GetFileName(parent).Equals(original.FullName, StringComparison.OrdinalIgnoreCase) && !SameFolder(parent, Root)) parent = Path.GetDirectoryName(parent)!;
+        return UpdateFrom(original, parent, version, input, action);
+    }
+
+    private JsonObject UpdateFrom(PackageProject original, string parent, string? version, ActionInput input, string? action)
+    {
         var customer = original.CustomerName is { } customerName ? pc.Customers.Find(customerName) : null;
         ActionReplacement? replacement = null;
         JsonObject? change = null;
@@ -489,9 +497,6 @@ internal sealed partial class PackageActions(PackageInspector packages, ActionSe
         if (version.Trim().Equals(original.Version.Trim(), StringComparison.OrdinalIgnoreCase))
             throw new ActionException("The package already has this version.", "Give another version.", "version");
 
-        // Next to the old version, like the editor does.
-        var parent = Path.GetDirectoryName(original.FilePath!)!;
-        if (Path.GetFileName(parent).Equals(original.FullName, StringComparison.OrdinalIgnoreCase) && !SameFolder(parent, Root)) parent = Path.GetDirectoryName(parent)!;
         PackageProject project;
         try { project = PackageUpdate.Create(original, version, parent, replace: replacement); }
         catch (InvalidOperationException) { throw new ActionException("The new version could not be made.", "Use a version that is valid in a folder name and run ipt_validate on the original.", "version"); }
@@ -501,9 +506,9 @@ internal sealed partial class PackageActions(PackageInspector packages, ActionSe
         }
         var result = new JsonObject
         {
-            ["schema"] = 1, ["path"] = Relative(project.FilePath!), ["original"] = Relative(original.FilePath!), ["name"] = project.Name,
-            ["from"] = original.Version, ["to"] = project.Version
+            ["schema"] = 1, ["path"] = Relative(project.FilePath!), ["name"] = project.Name, ["from"] = original.Version, ["to"] = project.Version
         };
+        if (original.FilePath is { } from) result["original"] = Relative(from);
         if (change is not null) result["replaced"] = change;
         if (notes.Count > 0) result["notes"] = notes;
         result["next"] = (Open(project) is null ? "Run ipt_build." : "Run ipt_exe_uninstall, then ipt_build.") + " The original did not change.";
