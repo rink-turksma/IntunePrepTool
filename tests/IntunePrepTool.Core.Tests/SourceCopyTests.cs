@@ -195,5 +195,55 @@ public sealed class SourceCopyTests : IDisposable
         Assert.Equal(!test, File.Exists(generated.UninstallScript));
     }
 
+    /// <summary>Only Windows has this mark. A system without it has nothing to remove.</summary>
+    [Fact]
+    public void Downloads_are_unblocked_in_the_package_and_the_original_stays_as_it_is()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        static bool Blocked(string file) => File.Exists(file + ":Zone.Identifier");
+        var time = new DateTime(2026, 12, 31, 18, 34, 15, DateTimeKind.Utc);
+        string Download(string name, bool readOnly = false)
+        {
+            var file = Path.Combine(Directory.CreateDirectory(Path.Combine(_root, "Downloads", Path.GetDirectoryName(name)!)).FullName, Path.GetFileName(name));
+            File.WriteAllText(file, name);
+            File.WriteAllText(file + ":Zone.Identifier", "[ZoneTransfer]\r\nZoneId=3\r\n");
+            File.SetLastWriteTimeUtc(file, time);
+            if (readOnly) File.SetAttributes(file, FileAttributes.ReadOnly);
+            Assert.True(Blocked(file));
+            return file;
+        }
+        var source = Path.Combine(_root, "Editor.sources", "source");
+        string[] downloads = [Download("setup.msi"), Download("fixed.exe", readOnly: true), Download("tool\\deep\\library.dll")];
+        var log = new List<string>();
+        PackageSources.ImportFiles(source, [downloads[0], downloads[1], Path.Combine(_root, "Downloads", "tool")], default, new InlineProgress(log.Add));
+        string[] copies = [Path.Combine(source, "setup.msi"), Path.Combine(source, "fixed.exe"), Path.Combine(source, "tool", "deep", "library.dll")];
+        Assert.All(downloads, f => Assert.True(Blocked(f)));
+        Assert.All(copies, f => Assert.Equal((false, time), (Blocked(f), File.GetLastWriteTimeUtc(f))));
+        Assert.Equal("setup.msi", File.ReadAllText(copies[0]));
+        Assert.True(new FileInfo(copies[1]).IsReadOnly);
+        Assert.Contains(log, l => l.Contains("3 unblocked"));
+
+        // A file that the user put in the source folder, chosen from there or once more from the downloads.
+        File.WriteAllText(copies[0] + ":Zone.Identifier", "[ZoneTransfer]\r\nZoneId=3\r\n");
+        PackageSources.ImportFiles(source, [copies[0]], default, null, flatFiles: true);
+        Assert.False(Blocked(copies[0]));
+        File.WriteAllText(copies[0] + ":Zone.Identifier", "[ZoneTransfer]\r\nZoneId=3\r\n");
+        PackageSources.ImportFiles(source, [downloads[0]], default, null, flatFiles: true);
+        Assert.False(Blocked(copies[0]));
+
+        // Also what a build copies from a source folder of before.
+        File.WriteAllText(copies[2] + ":Zone.Identifier", "[ZoneTransfer]\r\nZoneId=3\r\n");
+        var build = Directory.CreateDirectory(Path.Combine(_root, "build")).FullName;
+        PackageSources.CopyExtras(source, build, new(StringComparer.OrdinalIgnoreCase), copy: new SourceCopy(default, null));
+        Assert.All(Directory.GetFiles(build, "*", SearchOption.AllDirectories), f => Assert.False(Blocked(f)));
+
+        // Beyond 260 characters the name of the mark needs the long form.
+        var deep = Path.Combine(_root, new string('a', 120), new string('b', 120));
+        Directory.CreateDirectory(deep);
+        new SourceCopy(default, null).Copy(downloads[0], Path.Combine(deep, "setup.msi"));
+        Assert.False(Blocked(Path.Combine(deep, "setup.msi")));
+        foreach (var file in new[] { downloads[1], copies[1], Path.Combine(build, "fixed.exe") }) File.SetAttributes(file, FileAttributes.Normal);
+    }
+
     public void Dispose() => Directory.Delete(_root, true);
 }

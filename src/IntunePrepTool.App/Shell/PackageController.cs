@@ -763,6 +763,15 @@ internal sealed class PackageController(IShell shell)
         return form.Changed;
     });
 
+    /// <summary>The recorded rollouts of a package. Never changes anything.</summary>
+    public bool ShowHistory(LibrarySnapshot library, LibraryEntry entry)
+    {
+        if (shell.Services.Settings.Library is not { } location || location.LibraryId != library.LibraryId) return false;
+        using var form = new PackageHistoryForm(location, library, entry);
+        form.ShowDialog(shell.Window);
+        return false;
+    }
+
     /// <summary>Gives a version to Test or Production in a zone: a proposal, and a rollout per tenant that the user confirms. Returns true when
     /// something was saved in the library.</summary>
     public bool Promote(LibrarySnapshot library, LibraryEntry entry, Guid versionId)

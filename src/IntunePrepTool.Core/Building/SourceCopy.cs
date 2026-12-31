@@ -9,7 +9,7 @@ internal sealed class SourceCopy(CancellationToken token, IProgress<string>? pro
 {
     private readonly Stopwatch _clock = Stopwatch.StartNew();
     private long _bytes;
-    private int _files;
+    private int _files, _unblocked;
 
     private bool _abortable;
 
@@ -61,7 +61,7 @@ internal sealed class SourceCopy(CancellationToken token, IProgress<string>? pro
         Check();
         if (OperatingSystem.IsWindows())
         {
-            // Keep the native copy semantics (timestamps, attributes and alternate streams).
+            // Keep the native copy semantics (timestamps, attributes and alternate streams, except for the mark of a download).
             Exception? callbackError = null;
             long transferred = 0;
             uint Report(long size, long done, long streamSize, long streamDone, uint streamNumber,
@@ -95,8 +95,49 @@ internal sealed class SourceCopy(CancellationToken token, IProgress<string>? pro
             _bytes += new FileInfo(to).Length;
         }
         _files++;
+        switch (Unblock(to))
+        {
+            case true: _unblocked++; break;
+            case null: progress?.Report($"{Path.GetFileName(to)} could not be unblocked. Windows may still ask about it in a test on this PC."); break;
+        }
         Check();
     }
+
+    private const string DownloadMark = ":Zone.Identifier";
+
+    /// <summary>
+    /// The same as Unblock in the properties of a file: removes the mark that Windows gives a download. Content, signature, time and
+    /// attributes stay. Only for files of a package, never for the original of the user.
+    /// </summary>
+    /// <returns>True: it was blocked. False: it was not. Null: it still is.</returns>
+    internal static bool? Unblock(string path)
+    {
+        if (!OperatingSystem.IsWindows()) return false;
+        var mark = NativePath(path + DownloadMark);
+        if (GetFileAttributesW(mark) == uint.MaxValue) return false;
+        var file = new FileInfo(path);
+        try
+        {
+            // The build remembers its sources by their time, so that may not change.
+            var time = file.LastWriteTimeUtc;
+            var locked = file.IsReadOnly;
+            if (locked) file.IsReadOnly = false;
+            try
+            {
+                if (!DeleteFileW(mark)) return null;
+                file.LastWriteTimeUtc = time;
+            }
+            finally { if (locked) file.IsReadOnly = true; }
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return GetFileAttributesW(mark) == uint.MaxValue ? true : null; }
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+    private static extern uint GetFileAttributesW(string path);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+    private static extern bool DeleteFileW(string path);
 
     private static string NativePath(string path)
     {
@@ -189,7 +230,7 @@ internal sealed class SourceCopy(CancellationToken token, IProgress<string>? pro
 
     public void Finish()
     {
-        if (_files > 0) progress?.Report($"Copied {_files} file(s) · {_bytes / 1048576d:N1} MiB.");
+        if (_files > 0) progress?.Report($"Copied {_files} file(s) · {_bytes / 1048576d:N1} MiB{(_unblocked == 0 ? "" : $" · {_unblocked} unblocked")}.");
         Check();
     }
 }

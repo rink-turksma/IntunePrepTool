@@ -190,7 +190,7 @@ internal sealed class MainForm : Form, IShell
         Commands.Handle(AppCommandId.Home, () => ShowView(new HomeView(this, _packages)));
         Commands.Handle(AppCommandId.PackageLibrary, () => ShowView(new PackageLibraryView(Services.Settings.Library,
             () => Commands.Execute(AppCommandId.LibrarySettings), add: () => _packages.AddToLibrary(null), newVersion: _packages.NewVersionFromLibrary, editing: Services.Library, groups: _packages.ChooseGroups, status: _packages.ShowVersions, promote: _packages.Promote,
-            openFolder: _packages.OpenVersionFolder, createBuild: _packages.CreateLibraryBuild, openDocument: _packages.OpenVersionDocument, remove: _packages.RemoveFromLibrary)
+            openFolder: _packages.OpenVersionFolder, createBuild: _packages.CreateLibraryBuild, openDocument: _packages.OpenVersionDocument, remove: _packages.RemoveFromLibrary, history: _packages.ShowHistory)
             {
                 AskReason = holder => TakeOverForm.Ask(this, holder)
             }));

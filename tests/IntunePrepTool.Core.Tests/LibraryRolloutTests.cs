@@ -124,6 +124,9 @@ public sealed class LibraryRolloutTests : IDisposable
         Assert.Equal(["t1", "p1", "p2"], Groups(fake, "app-1"));
         Assert.Empty(Groups(fake, "app-31"));
         Assert.Equal(2, LibraryRollout.Operations(_library).Count);
+        Assert.Equal(("3.2", "Noord", "Update zone A"), (operation.Version, operation.Tenant, operation.Zone));
+        Assert.Equal(LibraryAudience.Production, Assert.Single(LibraryRollout.Operations(_library, _package, newest: 1)).Audience);
+        Assert.Empty(LibraryRollout.Operations(_library, Guid.NewGuid()));
         await Assert.ThrowsAsync<InvalidOperationException>(async () => await Run(fake, await Plan(fake, LibraryAudience.Production)));
     }
 

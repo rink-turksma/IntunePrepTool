@@ -176,8 +176,21 @@ internal static partial class Program
             Press(form.RollOut);
             Check(Cell(0, 2) == "Up to date" && fakes[noord].Assignments["app-31"].Count == 1 && fakes[noord].Apps.Count == 1 && builder.Builds == 1, "Only what was left.");
             Check(LibraryRollout.Operations(location).Select(o => o.State).SequenceEqual([RolloutState.Done, RolloutState.Incomplete, RolloutState.Done]), "The recorded rollouts.");
+            LibraryPackages.Remove(location, package, LibraryStore.Open(root).Versions.First(v => v.PackageId == package && v.Version == "3.2").VersionId);
+            using (var history = new PackageHistoryForm(location, LibraryStore.Open(root), LibraryStore.Open(root).Summaries[package]) { ShowInTaskbar = false, StartPosition = FormStartPosition.Manual, Location = new Point(20, 20) })
+            {
+                history.Show();
+                while (history.Busy) { Application.DoEvents(); Thread.Sleep(10); }
+                Application.DoEvents();
+                string Text(int row) => string.Join(" ", history.Rollouts.Rows[row].Cells.Cast<DataGridViewCell>().Skip(1).Take(5).Select(c => c.Value));
+                Check(history.Rollouts.Rows.Count == 3 && Text(0) == "3.2 Noord Update zone A Production Done" && Text(1) == "3.2 Noord Update zone A Production Not complete" && Text(2).EndsWith("Test Done"), "History: " + Text(0) + " / " + Text(1));
+                history.Rollouts.CurrentCell = history.Rollouts.Rows[1].Cells[0];
+                Application.DoEvents();
+                Check(history.Details.Text.Contains("What happened") && history.Details.Text.Contains("The proposal") && history.Details.Text.Contains(Environment.UserName), "What went wrong: " + history.Details.Text);
+                Check(history.Rollouts.DisplayedRowCount(false) >= 3, "The history is too low.");
+            }
             Console.WriteLine("Promote passed: no choice beforehand, new app, app of Test used again, up to date, blocked, own variant, empty zone and two sizes. " +
-                "Rolled out in a simulated Intune: only after a yes, one tenant, changed after the review, refused halfway and completed.");
+                "Rolled out in a simulated Intune: only after a yes, one tenant, changed after the review, refused halfway and completed. The history shows all three, also of a removed version.");
         }
         finally
         {

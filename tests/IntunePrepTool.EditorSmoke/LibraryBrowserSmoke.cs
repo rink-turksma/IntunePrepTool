@@ -79,7 +79,7 @@ internal static partial class Program
                         else Files(version, true);
                         return true;
                     },
-                    openDocument: file => read = file, remove: (_, _, version) => { removed = version; return gone; }) { AskReason = holder => { asked = holder; return reason; } };
+                    openDocument: file => read = file, remove: (_, _, version) => { removed = version; return gone; }, history: (_, _) => false) { AskReason = holder => { asked = holder; return reason; } };
                 form.Controls.Add(view);
                 actions.Controls.Clear();
                 foreach (var action in view.CreateHeaderActions()) actions.Controls.Add(action);
@@ -90,7 +90,7 @@ internal static partial class Program
             {
                 Application.DoEvents();
                 foreach (var control in new Control[] { view.Editor, view.Organization, view.Publisher, view.ClearFilters,
-                    view.Settings, view.RefreshLibrary, view.Grid, view.Next, view.Previous, view.Versions, view.NewVersion, view.Groups, view.TenantStatus, view.Promote, view.OpenFolder, view.CreateBuild, view.OpenDocument, view.Remove }.Where(c => c.Visible))
+                    view.Settings, view.RefreshLibrary, view.Grid, view.Next, view.Previous, view.Versions, view.NewVersion, view.Groups, view.TenantStatus, view.Promote, view.OpenFolder, view.CreateBuild, view.OpenDocument, view.Remove, view.History }.Where(c => c.Visible))
                     Check(view.ClientRectangle.Contains(view.RectangleToClient(control.RectangleToScreen(control.ClientRectangle))),
                         "Clipped control " + control.Text);
                 Check(!view.Versions.Visible || view.Versions.DisplayedRowCount(false) >= Math.Min(2, view.Versions.Rows.Count), $"The versions are too low: {view.Versions.Height}.");

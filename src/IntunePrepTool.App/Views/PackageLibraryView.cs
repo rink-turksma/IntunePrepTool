@@ -75,6 +75,8 @@ internal sealed class PackageLibraryView : AppView
     private readonly Func<LibrarySnapshot, Guid, bool, Task<bool>>? _createBuild;
     internal readonly ModernButton OpenDocument = new("Document") { Enabled = false };
     internal readonly ModernButton Remove = new("Remove from library…", ButtonVariant.Subtle, Icons.Delete);
+    internal readonly ModernButton History = new("History");
+    private readonly Func<LibrarySnapshot, LibraryEntry, bool>? _history;
     private readonly Action<string>? _openDocument;
     private readonly Func<LibrarySnapshot, LibraryEntry, Guid, bool>? _remove;
     private string? _document;
@@ -103,8 +105,9 @@ internal sealed class PackageLibraryView : AppView
         LibraryEditing? editing = null, Func<LibrarySnapshot, LibraryEntry, bool>? groups = null,
         Func<LibrarySnapshot, LibraryEntry, bool>? status = null, Func<LibrarySnapshot, LibraryEntry, Guid, bool>? promote = null,
         Action<LibrarySnapshot, Guid>? openFolder = null, Func<LibrarySnapshot, Guid, bool, Task<bool>>? createBuild = null,
-        Action<string>? openDocument = null, Func<LibrarySnapshot, LibraryEntry, Guid, bool>? remove = null)
+        Action<string>? openDocument = null, Func<LibrarySnapshot, LibraryEntry, Guid, bool>? remove = null, Func<LibrarySnapshot, LibraryEntry, bool>? history = null)
     {
+        _history = history;
         (_openFolder, _createBuild, _openDocument, _remove) = (openFolder, createBuild, openDocument, remove);
         _promote = promote;
         _tenantStatus = status;
@@ -291,7 +294,8 @@ internal sealed class PackageLibraryView : AppView
         DetailsScope.Height = S(54);
         var footer = _detailsFooter = new Panel { Dock = DockStyle.Bottom, Height = S(150) };
         _details.SizeChanged += (_, _) => ArrangeFooter();
-        footer.Controls.AddRange([_supersedes, NewVersion, Promote, Groups, TenantStatus, OpenFolder, CreateBuild, OpenDocument, Remove]);
+        footer.Controls.AddRange([_supersedes, NewVersion, Promote, Groups, TenantStatus, OpenFolder, CreateBuild, OpenDocument, Remove, History]);
+        _tip.SetToolTip(History, "Every rollout of this package: by whom, where and with which result.");
         Promote.Click += (_, _) =>
         {
             if (_snapshot != null && Grid.Index >= 0 && Grid.Index < _entries.Count && Versions.Index >= 0 && Versions.Index < _versions.Length &&
@@ -319,6 +323,7 @@ internal sealed class PackageLibraryView : AppView
         }
         Groups.Click += (_, _) => Show(_groups);
         TenantStatus.Click += (_, _) => Show(_tenantStatus);
+        History.Click += (_, _) => Show(_history);
         // The last one added is docked first.
         _details.Controls.AddRange([Versions, footer, DetailsScope, _detailsTitle]);
         NewVersion.Click += (_, _) =>
@@ -383,7 +388,7 @@ internal sealed class PackageLibraryView : AppView
         }
         Row(Groups, OpenFolder);
         Row(TenantStatus, OpenDocument);
-        Row(Remove);
+        Row(Remove, History);
         if (_missing) Row(CreateBuild);
         _detailsFooter.Height = y - S(2);
     }
@@ -411,6 +416,7 @@ internal sealed class PackageLibraryView : AppView
         OpenFolder.Visible = _openFolder != null;
         OpenDocument.Visible = _openDocument != null;
         Remove.Visible = _remove != null;
+        History.Visible = _history != null;
         _ = ShowContentsAsync();
     }
 

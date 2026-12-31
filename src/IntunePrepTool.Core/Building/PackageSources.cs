@@ -49,7 +49,12 @@ public static class PackageSources
             var attributes = File.GetAttributes(path);
             if (attributes.HasFlag(FileAttributes.ReparsePoint)) throw new IOException("Choose a file or folder without a link.");
             if (flatFiles && attributes.HasFlag(FileAttributes.Directory)) throw new IOException($"Expected a file: {path}");
-            if (FileFolderEntry.IsRelativeSource(relative) && (!flatFiles || relative == Path.GetFileName(path))) { result[i] = relative; return; }
+            if (FileFolderEntry.IsRelativeSource(relative) && (!flatFiles || relative == Path.GetFileName(path)))
+            {
+                if (!attributes.HasFlag(FileAttributes.Directory)) SourceCopy.Unblock(path); // put there by the user
+                result[i] = relative;
+                return;
+            }
             var name = Path.GetFileName(path);
             if (name.Length == 0) throw new IOException("Choose a folder below the drive root.");
             result[i] = name;
@@ -57,7 +62,11 @@ public static class PackageSources
             if (folder && FileFolderEntry.IsRelativeSource(Path.GetRelativePath(path, source)))
                 throw new IOException("The folder contains the package source.");
             var destination = Path.Combine(source, name);
-            if (!folder && File.Exists(destination) && Identical(path, destination, token)) return;
+            if (!folder && File.Exists(destination) && Identical(path, destination, token))
+            {
+                SourceCopy.Unblock(destination);
+                return;
+            }
             if (!names.Add(name) || File.Exists(destination) || Directory.Exists(destination))
                 throw new IOException($"Already present. Select the existing source copy or rename the item: {destination}");
             pending.Add((path, name, folder));
@@ -256,7 +265,11 @@ public static class PackageSources
                     if (!SameFile(original, path)) throw new IOException($"Source file conflicts with a component: {relative}");
                 }
                 else if (copy != null) copy.Copy(path, destination);
-                else File.Copy(path, destination);
+                else
+                {
+                    File.Copy(path, destination);
+                    SourceCopy.Unblock(destination);
+                }
             }
         }
         Copy(root);

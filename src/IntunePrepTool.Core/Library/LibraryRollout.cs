@@ -26,6 +26,11 @@ public sealed record LibraryOperation(int SchemaVersion, Guid LibraryId, Guid Op
     string User, string Computer, DateTime StartedUtc, DateTime? EndedUtc, RolloutState State, string[] Steps, string[] Results)
 {
     public Guid? ZoneId { get; init; }
+
+    /// <summary>The names at that moment, so the record can still be read when the version, tenant or zone is gone. Null in records of Preview66 and older.</summary>
+    public string? Version { get; init; }
+    public string? Tenant { get; init; }
+    public string? Zone { get; init; }
 }
 
 /// <param name="Results">What was done, in order.</param>
@@ -144,7 +149,8 @@ public static class LibraryRollout
                 return new(RolloutState.NothingChanged, "Nothing was changed. Intune or the library is different from what you saw. Look at the new proposal first.", [], now);
 
             var operation = new LibraryOperation(LibraryStore.CurrentSchema, location.LibraryId, Guid.NewGuid(), shown.Package.PackageId, shown.Version.VersionId, tenantId, shown.Audience,
-                Environment.UserName, Environment.MachineName, DateTime.UtcNow, null, RolloutState.Started, [.. now.Steps.Select(s => s.Text)], []) { ZoneId = shown.Zone.ZoneId };
+                Environment.UserName, Environment.MachineName, DateTime.UtcNow, null, RolloutState.Started, [.. now.Steps.Select(s => s.Text)], [])
+                { ZoneId = shown.Zone.ZoneId, Version = shown.Version.Version, Tenant = before.Tenant.Name, Zone = shown.Zone.Name };
             var file = $"{operation.StartedUtc:yyyyMMdd-HHmmss-fff}-{operation.OperationId:N}.json";
             await Task.Run(() => LibraryStore.Record(location, writer, OperationsFolder, file, operation), ct).ConfigureAwait(false);
 
@@ -283,15 +289,26 @@ public static class LibraryRollout
         return item;
     }
 
-    /// <summary>Everything that was recorded, oldest first. Unreadable files are skipped.</summary>
-    public static IReadOnlyList<LibraryOperation> Operations(LibraryLocation library) => LibraryStore.Access<IReadOnlyList<LibraryOperation>>(() =>
+    /// <summary>What was recorded, oldest first. Unreadable files are skipped.</summary>
+    /// <param name="packageId">Only of this package.</param>
+    /// <param name="newest">Stops after this number, counted from the newest one.</param>
+    public static IReadOnlyList<LibraryOperation> Operations(LibraryLocation library, Guid? packageId = null, int newest = int.MaxValue, CancellationToken token = default) => LibraryStore.Access<IReadOnlyList<LibraryOperation>>(() =>
     {
         var folder = Path.Combine(LibraryStore.Root(library.Folder, library.Mode), OperationsFolder);
         var found = new List<LibraryOperation>();
         if (!Directory.Exists(folder)) return found;
-        foreach (var file in Directory.EnumerateFiles(folder, "*.json"))
-            try { found.Add(LibraryStore.Read<LibraryOperation>(folder, Path.GetFileName(file), LibraryError.InvalidData)); }
+        // The names start with the time.
+        foreach (var file in Directory.EnumerateFiles(folder, "*.json").Select(f => Path.GetFileName(f)!).OrderDescending(StringComparer.Ordinal))
+        {
+            token.ThrowIfCancellationRequested();
+            if (found.Count >= newest) break;
+            try
+            {
+                var operation = LibraryStore.Read<LibraryOperation>(folder, file, LibraryError.InvalidData);
+                if (packageId is null || operation.PackageId == packageId) found.Add(operation);
+            }
             catch (LibraryStorageException) { }
+        }
         return [.. found.OrderBy(o => o.StartedUtc)];
     });
 }
