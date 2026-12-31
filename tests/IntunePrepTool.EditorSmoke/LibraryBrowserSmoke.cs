@@ -60,7 +60,7 @@ internal static partial class Program
                 view?.Dispose();
                 view = new PackageLibraryView(location, () => opened = true, Read, Index, add: editing == null ? null : () => false,
                     newVersion: (_, version) => chosen = version, editing: editing, groups: (_, entry) => { grouped = entry; return false; }, status: (_, _) => false,
-                    promote: (_, _, version) => promoted = version) { AskReason = holder => { asked = holder; return reason; } };
+                    promote: (_, _, version) => { promoted = version; return false; }) { AskReason = holder => { asked = holder; return reason; } };
                 form.Controls.Add(view);
                 actions.Controls.Clear();
                 foreach (var action in view.CreateHeaderActions()) actions.Controls.Add(action);

@@ -207,13 +207,11 @@ public static class LibraryStore
     private static LibrarySnapshot Commit(string folder, Guid libraryId, LibraryMode mode, LibraryWriter? writer,
         Func<LibrarySnapshot, Catalog?> next, Action? undo = null) => Access(() =>
     {
-        if (writer == null && mode != LibraryMode.Local)
-            throw new LibraryStorageException(LibraryError.ReadOnly, "Choose Edit library before you change a shared library.");
+        NeedsWriter(mode, writer);
         var root = Root(folder, mode);
         using var held = Lock(root);
         var current = Open(root, libraryId, mode);
-        if (writer != null) writer.Verify(root);
-        else if (LibraryWriter.Holder(root) is { } other) throw new LibraryStorageException(LibraryError.Busy, other.Describe());
+        VerifyHeld(root, writer);
         var revision = current.Revision + 1;
         try
         {
@@ -233,6 +231,40 @@ public static class LibraryStore
             try { File.Delete(Path.Combine(root, CatalogName(revision - KeptCatalogs))); }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
         return Open(root, libraryId, mode);
+    });
+
+    private static void NeedsWriter(LibraryMode mode, LibraryWriter? writer)
+    {
+        if (writer == null && mode != LibraryMode.Local)
+            throw new LibraryStorageException(LibraryError.ReadOnly, "Choose Edit library before you change a shared library.");
+    }
+
+    private static void VerifyHeld(string root, LibraryWriter? writer)
+    {
+        if (writer != null) writer.Verify(root);
+        else if (LibraryWriter.Holder(root) is { } other) throw new LibraryStorageException(LibraryError.Busy, other.Describe());
+    }
+
+    /// <summary>Throws when this session may not change the library now, for work that is about to change something else.</summary>
+    internal static void Verify(LibraryLocation library, LibraryWriter? writer) => Editing(library, writer, (_, _) => { });
+
+    /// <summary>Writes a file next to the catalog, with the same rules as a revision. Replaces the file when it is there.</summary>
+    internal static void Record<T>(LibraryLocation library, LibraryWriter? writer, string folder, string name, T value) => Editing(library, writer, (root, held) =>
+    {
+        var target = Directory.CreateDirectory(Path.Combine(root, folder)).FullName;
+        StillHeld(held);
+        WriteNew(target, name, value, replace: true);
+    });
+
+    private static void Editing(LibraryLocation library, LibraryWriter? writer, Action<string, FileStream> action) => Access(() =>
+    {
+        NeedsWriter(library.Mode, writer);
+        var root = Root(library.Folder, library.Mode);
+        using var held = Lock(root);
+        Open(root, library.LibraryId, library.Mode);
+        VerifyHeld(root, writer);
+        action(root, held);
+        return true;
     });
 
     /// <summary>Everything of the current revision, also what this version of IntunePrepTool does not know.</summary>

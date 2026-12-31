@@ -191,6 +191,25 @@ public sealed class IntuneDirectory(HttpClient http, string accessToken)
         catch (GraphException ex) when (ex.Status == System.Net.HttpStatusCode.NotFound) { return null; }
     }
 
+    /// <summary>Win32 apps with this text in their notes.</summary>
+    /// <returns>Per app the notes, and whether Intune has its content.</returns>
+    public async Task<IReadOnlyList<(TenantApp App, string Notes, bool Published)>> FindByNotesAsync(string text, CancellationToken ct)
+    {
+        var found = new List<(TenantApp, string, bool)>();
+        string? next = "deviceAppManagement/mobileApps?$filter=isof('microsoft.graph.win32LobApp')";
+        while (next is not null)
+        {
+            var page = await _graph.GetAsync(next, ct).ConfigureAwait(false);
+            if (page["value"] is not JsonArray rows) throw new InvalidDataException("Intune returned an incomplete list of apps.");
+            foreach (var app in rows.OfType<JsonObject>())
+                if (app["id"]?.ToString() is { } id && app["notes"]?.ToString() is { } notes && notes.Contains(text, StringComparison.OrdinalIgnoreCase))
+                    found.Add((new(id, app["displayName"]?.ToString() ?? "(no name)", app["displayVersion"]?.ToString(), app["publisher"]?.ToString()), notes,
+                        app["publishingState"]?.ToString() != "notPublished"));
+            next = page["@odata.nextLink"]?.ToString();
+        }
+        return found;
+    }
+
     /// <summary>The apps that this app replaces or depends on. Not the apps that refer to this one.</summary>
     public async Task<IReadOnlyList<AppRelation>> ReadRelationsAsync(string appId, CancellationToken ct)
     {

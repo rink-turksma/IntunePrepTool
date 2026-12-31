@@ -90,8 +90,7 @@ internal sealed class PackageController(IShell shell)
     {
         var project = Session.Project;
         if (project is null) return;
-        var tool = IntuneWinBuilder.FindTool(Core.Configuration.AppPaths.ToolsFolder,
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "IntunePrepTool"));
+        var tool = FindBuildTool();
         if (tool is null)
         {
             var open = new TaskDialogButton("Open Prerequisites");
@@ -736,6 +735,8 @@ internal sealed class PackageController(IShell shell)
     {
         var editing = shell.Services.Library;
         if (library.Mode == LibraryMode.Local || editing.CanSave(library)) return true;
+        // From a window of its own, such as Promote, or from the main window.
+        IWin32Window owner = Form.ActiveForm ?? (IWin32Window)shell.Window;
         var edit = new TaskDialogButton("Edit library");
         var page = new TaskDialogPage
         {
@@ -743,16 +744,16 @@ internal sealed class PackageController(IShell shell)
             Text = "One person can edit a shared library at a time. Others can still read it. Choose Release in the Package Library when you are done.",
             Buttons = { edit, TaskDialogButton.Cancel }, DefaultButton = edit
         };
-        if (TaskDialog.ShowDialog(shell.Window, page) != edit) return false;
+        if (TaskDialog.ShowDialog(owner, page) != edit) return false;
         try
         {
-            WaitForm.Run(shell.Window, "Opening the library for editing", _ => editing.Start(library));
+            WaitForm.Run(owner, "Opening the library for editing", _ => editing.Start(library));
             return true;
         }
         catch (OperationCanceledException) { shell.SetStatus("Cancelled."); }
         catch (LibraryStorageException ex)
         {
-            MessageBox.Show(shell.Window, ex.Message, caption, MessageBoxButtons.OK, MessageBoxIcon.Information);
+            MessageBox.Show(owner, ex.Message, caption, MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
         return false;
     }
@@ -773,12 +774,32 @@ internal sealed class PackageController(IShell shell)
         return form.Changed;
     });
 
-    /// <summary>A proposal for giving a version to Test or Production in a zone. Changes nothing.</summary>
-    public void Promote(LibrarySnapshot library, LibraryEntry entry, Guid versionId)
+    /// <summary>Gives a version to Test or Production in a zone: a proposal, and a rollout per tenant that the user confirms. Returns true when
+    /// something was saved in the library.</summary>
+    public bool Promote(LibrarySnapshot library, LibraryEntry entry, Guid versionId)
     {
-        using var form = new PromoteForm(library, entry, versionId, ConnectAsync);
+        if (shell.Services.Settings.Library is not { } location || location.LibraryId != library.LibraryId) return false;
+        var access = new RolloutAccess(location, () => shell.Services.Library.For(location), () => EnsureEditing(location, "Promote"),
+            (snapshot, version) => new LibraryBuild(snapshot, version, shell.Services.Customers, FindBuildTool() is { } tool ? new IntuneWinBuilder(tool) : null), ConnectToChangeAsync);
+        using var form = new PromoteForm(library, entry, versionId, ConnectAsync, access);
         form.ShowDialog(shell.Window);
+        return form.Changed;
     }
+
+    private static string? FindBuildTool() => IntuneWinBuilder.FindTool(Core.Configuration.AppPaths.ToolsFolder,
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "IntunePrepTool"));
+
+    private async Task<RolloutTenant> ConnectToChangeAsync(LibraryTenant tenant, CancellationToken ct)
+    {
+        var local = LocalTenant(tenant) ?? throw new InvalidOperationException("This tenant is not on this PC. Add it in Settings → Tenants.");
+        var http = shell.Services.Http;
+        var token = await Task.Run(() => new TenantConnection(http).AcquireTokenAsync(local, ct), ct);
+        var directory = new IntuneDirectory(http, token);
+        return new(directory, new IntuneUploader(http, token), await directory.ListWindowsFiltersAsync(ct), TenantProvisioner.MissingPermissions(local),
+            [tenant.Name, local.Name], local.CustomPrivacyUrl);
+    }
+
+    private Tenant? LocalTenant(LibraryTenant tenant) => shell.Services.Tenants.GetAll().FirstOrDefault(t => Guid.TryParse(t.TenantId, out var id) && id == tenant.TenantId);
 
     private bool WithApps(LibrarySnapshot library, LibraryEntry entry, string caption, Func<LibraryLocation, (string Key, string Name)[], bool> show)
     {
@@ -804,7 +825,7 @@ internal sealed class PackageController(IShell shell)
     /// <summary>Signs in with the certificate of the tenant on this PC. Null = this PC does not have the tenant.</summary>
     private async Task<TenantDirectory?> ConnectAsync(LibraryTenant tenant, CancellationToken ct)
     {
-        if (shell.Services.Tenants.GetAll().FirstOrDefault(t => Guid.TryParse(t.TenantId, out var id) && id == tenant.TenantId) is not { } local) return null;
+        if (LocalTenant(tenant) is not { } local) return null;
         var http = shell.Services.Http;
         var directory = new IntuneDirectory(http, await Task.Run(() => new TenantConnection(http).AcquireTokenAsync(local, ct), ct));
         try { return new(directory, await directory.ListWindowsFiltersAsync(ct), null, local.Name, TenantProvisioner.MissingPermissions(local)); }

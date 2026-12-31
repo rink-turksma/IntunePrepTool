@@ -66,7 +66,7 @@ internal sealed class PackageLibraryView : AppView
     private readonly Func<LibrarySnapshot, LibraryEntry, bool>? _groups, _tenantStatus;
     internal readonly ModernButton NewVersion = new("New version…");
     internal readonly ModernButton Promote = new("Promote…", ButtonVariant.Primary);
-    private readonly Action<LibrarySnapshot, LibraryEntry, Guid>? _promote;
+    private readonly Func<LibrarySnapshot, LibraryEntry, Guid, bool>? _promote;
     internal readonly ModernButton Next = new("Next");
     internal readonly ModernButton Previous = new("Previous");
     internal readonly ActionTable Grid = new("Packages", ("Package", 300), ("Version", 125), ("Publisher", 190), ("Organization", 185))
@@ -82,7 +82,7 @@ internal sealed class PackageLibraryView : AppView
         Func<string, Guid?, LibraryMode, LibrarySnapshot>? open = null, Func<Guid, LibraryIndex>? index = null,
         Func<bool>? add = null, Action<LibrarySnapshot, Guid>? newVersion = null,
         LibraryEditing? editing = null, Func<LibrarySnapshot, LibraryEntry, bool>? groups = null,
-        Func<LibrarySnapshot, LibraryEntry, bool>? status = null, Action<LibrarySnapshot, LibraryEntry, Guid>? promote = null)
+        Func<LibrarySnapshot, LibraryEntry, bool>? status = null, Func<LibrarySnapshot, LibraryEntry, Guid, bool>? promote = null)
     {
         _promote = promote;
         _tenantStatus = status;
@@ -273,8 +273,8 @@ internal sealed class PackageLibraryView : AppView
         Promote.Location = new Point(NewVersion.PreferredSize.Width + S(8), S(12));
         Promote.Click += (_, _) =>
         {
-            if (_snapshot != null && Grid.Index >= 0 && Grid.Index < _entries.Count && Versions.Index >= 0 && Versions.Index < _versions.Length)
-                _promote?.Invoke(_snapshot, _entries[Grid.Index], _versions[Versions.Index].VersionId);
+            if (_snapshot != null && Grid.Index >= 0 && Grid.Index < _entries.Count && Versions.Index >= 0 && Versions.Index < _versions.Length &&
+                _promote?.Invoke(_snapshot, _entries[Grid.Index], _versions[Versions.Index].VersionId) == true && !IsDisposed) OnActivated();
         };
         Groups.Location = new Point(0, S(50));
         TenantStatus.Location = new Point(0, S(88));

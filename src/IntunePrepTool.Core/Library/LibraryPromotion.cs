@@ -73,13 +73,20 @@ public static class LibraryPromotion
     {
         var sets = library.Targets.Where(t => t.PackageId == packageId && t.TenantId == tenantId).ToArray();
         var targets = await LibraryTargets.CheckAsync(sets, directory, ct).ConfigureAwait(false);
-        var apps = await LibraryStatus.ReadAsync(packageId, tenantId, LibraryStatus.Known(library, packageId, tenantId, tenantNames), directory, filters, ct).ConfigureAwait(false);
+        var known = LibraryStatus.Known(library, packageId, tenantId, tenantNames);
+        // Apps of an earlier rollout whose ID did not reach the library. Without this they would be made again.
+        var origin = new System.Text.RegularExpressions.Regex($@"library: {packageId:D} [0-9a-f-]{{36}} (\S+)", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        var earlier = (await directory.FindByNotesAsync($"library: {packageId:D} ", ct).ConfigureAwait(false)).Select(a => (a.App, a.Published, Key: origin.Match(a.Notes).Groups[1].Value)).Where(a => a.Key.Length > 0).ToArray();
+        var problems = earlier.Where(a => !a.Published)
+            .Select(a => $"{a.App} is in Intune without its content ({a.App.Id}). Wait until the upload is ready. If nobody is uploading it, delete it in Intune → Apps → Windows.").ToList();
+        known = [.. known, .. earlier.Where(a => a.Published && !known.Any(k => k.AppId.Equals(a.App.Id, StringComparison.OrdinalIgnoreCase))).Select(a => (a.Key, a.App.Id))];
+        var apps = await LibraryStatus.ReadAsync(packageId, tenantId, known, directory, filters, ct).ConfigureAwait(false);
         var relations = new Dictionary<string, IReadOnlyList<AppRelation>>(StringComparer.OrdinalIgnoreCase);
         foreach (var app in apps.Where(a => a.Found))
             try { relations[app.AppId] = await directory.ReadRelationsAsync(app.AppId, ct).ConfigureAwait(false); }
             catch (Exception ex) when (ex is InvalidDataException or GraphException) { } // the plan says so when it matters
-        return new(tenantId, apps, relations, targets,
-            missingPermissions.Count == 0 ? [] : [$"The app registration lacks permissions: {string.Join(", ", missingPermissions)}. Use Tenants → Update permissions."]);
+        if (missingPermissions.Count > 0) problems.Insert(0, $"The app registration lacks permissions: {string.Join(", ", missingPermissions)}. Use Tenants → Update permissions.");
+        return new(tenantId, apps, relations, targets, problems);
     }
 
     /// <param name="apps">The Win32 apps of exactly this version.</param>
@@ -118,7 +125,7 @@ public static class LibraryPromotion
         for (var added = true; added;)
             added = apps.Where(a => needed.Contains(a.Key)).SelectMany(a => a.DependsOn).Where(d => keys.Contains(d, StringComparer.OrdinalIgnoreCase)).ToArray().Aggregate(false, (any, key) => needed.Add(key) || any);
 
-        foreach (var (key, name, _) in apps)
+        foreach (var (key, name, dependsOn) in apps)
         {
             var wanted = Wanted(key).DistinctBy(LibraryTargets.Identity).ToArray();
             if (!needed.Contains(key))
@@ -144,7 +151,12 @@ public static class LibraryPromotion
             else if (!reading.Relations.TryGetValue(target.AppId, out var relations))
                 blockers.Add($"The relationships of {target.Name} {target.Version} could not be read.");
             else
+            {
+                foreach (var other in dependsOn.Where(d => keys.Contains(d, StringComparer.OrdinalIgnoreCase)))
+                    if (!relations.Any(r => !r.Supersedes && reading.Apps.Any(a => a.AppKey.Equals(other, StringComparison.OrdinalIgnoreCase) && LibraryStore.Same(a.Version, version.Version) && a.AppId.Equals(r.TargetId, StringComparison.OrdinalIgnoreCase))))
+                        blockers.Add($"{target.Name} {target.Version} needs {apps.First(a => a.Key.Equals(other, StringComparison.OrdinalIgnoreCase)).Name} {version.Version}, but that dependency is not set in Intune. Set it there first.");
                 notes.AddRange(relations.Select(r => r.Supersedes ? $"{target.Name} {target.Version} also replaces {r.Name} in Intune." : $"{target.Name} {target.Version} also installs {r.Name}."));
+            }
 
             foreach (var item in wanted)
             {
@@ -186,6 +198,12 @@ public static class LibraryPromotion
         var upToDate = steps.All(s => s.Kind == PromotionStepKind.Keep);
         return new(tenant, upToDate ? PromotionState.UpToDate : PromotionState.Ready, steps, [], notes.Distinct().ToArray());
     }
+
+    /// <summary>The same for two proposals that do the same and tell the user the same.</summary>
+    internal static string Fingerprint(PromotionTenant tenant) => string.Join('\n',
+        [$"{tenant.State}", .. tenant.Steps.Select(s => $"{s.Kind}|{s.AppKey}|{s.Version}|{s.AppId}|{s.Text}|{Whole(s.Assignment)}|{Whole(s.Before)}"), .. tenant.Blockers, .. tenant.Notes]);
+
+    private static string Whole(AppAssignment? a) => a is null ? "" : $"{LibraryTargets.Identity(a)} {Settings(a)}";
 
     private static bool Everyone(AppAssignment item) => item.Target is AssignmentTargetKind.AllDevices or AssignmentTargetKind.AllUsers;
 

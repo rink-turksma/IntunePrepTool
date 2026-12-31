@@ -2,6 +2,7 @@ extern alias desktop;
 
 using System.Diagnostics;
 using System.Text.Json.Nodes;
+using IntunePrepTool.Core.Customers;
 using IntunePrepTool.Core.Library;
 using IntunePrepTool.Core.Packaging;
 using IntunePrepTool.Core.Packaging.Components;
@@ -12,7 +13,7 @@ using desktop::IntunePrepTool.App.Views;
 
 internal static partial class Program
 {
-    /// <summary>A proposal for a zone with a real temporary library and a simulated Intune.</summary>
+    /// <summary>A proposal and rollouts for a zone with a real temporary library and a simulated Intune.</summary>
     private static void CheckPromote()
     {
         var temp = Directory.CreateTempSubdirectory("ipt-promote-");
@@ -61,7 +62,18 @@ internal static partial class Program
                 return fakes.TryGetValue(tenant.TenantId, out var fake) ? new(new IntuneDirectory(new HttpClient(fake), "token"), [], null, tenant.Name) : null;
             }
             var library = LibraryStore.Open(root);
-            using var form = new PromoteForm(library, library.Summaries[package], newest.VersionId, Connect) { ShowInTaskbar = false, StartPosition = FormStartPosition.Manual, Location = new Point(20, 20) };
+            // The user of this check: what was asked, and the answer.
+            var asked = new List<string>();
+            bool answer = false, editing = true;
+            var builder = new FakeIntuneWinBuilder();
+            var access = new RolloutAccess(location, () => null, () => editing,
+                (snapshot, version) => new LibraryBuild(snapshot, version, new JsonCustomerRepository(Path.Combine(temp.FullName, "customers.json")), builder), (tenant, _) =>
+                {
+                    var http = new HttpClient(fakes[tenant.TenantId]);
+                    return Task.FromResult(new RolloutTenant(new IntuneDirectory(http, "token"), new IntuneUploader(http, "token") { PollInterval = TimeSpan.Zero }, [], [], [tenant.Name]));
+                });
+            using var form = new PromoteForm(library, library.Summaries[package], newest.VersionId, Connect, access) { ShowInTaskbar = false, StartPosition = FormStartPosition.Manual, Location = new Point(20, 20),
+                Confirm = (plan, tenant) => { asked.Add($"{plan.Audience} {tenant.Tenant.Name}"); return answer; } };
             form.Show();
             Application.DoEvents();
             void Check(bool success, string error)
@@ -69,15 +81,16 @@ internal static partial class Program
                 if (!success) throw new InvalidOperationException(error + " " + string.Join(" | ", Descendants(form).Where(c => c.Visible && c.Text.Length > 0).Select(c => c.Text)) +
                     " || " + string.Join(" / ", form.Tenants.Rows.Cast<DataGridViewRow>().Select(r => string.Join(", ", r.Cells.Cast<DataGridViewCell>().Select(c => c.Value)))));
             }
-            void DoReview()
+            void Press(IButtonControl button)
             {
-                form.Review.PerformClick();
+                button.PerformClick();
                 var timer = Stopwatch.StartNew();
                 Application.DoEvents();
                 while (form.Busy && timer.Elapsed < TimeSpan.FromSeconds(20)) { Application.DoEvents(); Thread.Sleep(10); }
                 Application.DoEvents();
-                Check(!form.Busy, "The review did not finish.");
+                Check(!form.Busy, "This did not finish.");
             }
+            void DoReview() => Press(form.Review);
             string Cell(int row, int column) => form.Tenants.Rows[row].Cells[column].Value!.ToString()!;
             void Pick(int row)
             {
@@ -88,7 +101,7 @@ internal static partial class Program
             {
                 Application.DoEvents();
                 Check(form.Tenants.DisplayedRowCount(false) >= 2, "The table is too low.");
-                foreach (var control in new Control[] { form.Version, form.Zone, form.Test, form.Production, form.Review, form.Tenants, form.Details })
+                foreach (var control in new Control[] { form.Version, form.Zone, form.Test, form.Production, form.Review, form.RollOut, form.Tenants, form.Details })
                     Check(control.Height > 10 && form.ClientRectangle.Contains(form.RectangleToClient(control.RectangleToScreen(control.ClientRectangle))), "Clipped: " + control.AccessibleName + control.Text);
                 if (Environment.GetEnvironmentVariable("IPT_RENDER_DIR") is not { Length: > 0 } output) return;
                 Directory.CreateDirectory(output);
@@ -118,9 +131,53 @@ internal static partial class Program
             form.Zone.SelectedIndex = 1;
             DoReview();
             Check(form.Tenants.Rows.Count == 0 && Descendants(form).Any(c => c.Visible && c.Text.Contains("has no tenants")), "An empty zone.");
+            Check(!form.RollOut.Enabled, "Roll out without a tenant.");
+
+            // Test in Noord. Only a yes, and only for the chosen tenant.
+            form.Zone.SelectedIndex = 0;
+            form.Test.Checked = true;
+            DoReview();
+            foreach (var row in new[] { 1, 2, 3 })
+            {
+                Pick(row);
+                Check(!form.RollOut.Enabled, "Roll out for a tenant that is not ready.");
+            }
+            Pick(0);
+            Check(form.RollOut.Enabled && Descendants(form).Any(c => c.Visible && c.Text == "Roll out changes only Noord."), "Roll out for Noord.");
+            Press(form.RollOut);
+            (answer, editing) = (true, false);
+            Press(form.RollOut);
+            Check(asked.SequenceEqual(["Test Noord", "Test Noord"]), "The question.");
             Check(fakes.Values.SelectMany(f => f.Requests).All(r => r.Method == HttpMethod.Get), "Something was written to Intune.");
-            Check(LibraryStore.Open(root).Revision == library.Revision, "Something was saved in the library.");
-            Console.WriteLine("Promote passed: no choice beforehand, new app, app of Test used again, up to date, blocked, own variant, empty zone and two sizes. Nothing was written.");
+            Check(LibraryStore.Open(root).Revision == library.Revision && !form.Changed, "Something was saved in the library.");
+
+            editing = true;
+            Press(form.RollOut);
+            Check(Cell(0, 2) == "Up to date" && !form.RollOut.Enabled && form.Changed && Descendants(form).Any(c => c.Visible && c.Text == "Rolled out"), "The outcome of Noord.");
+            Check(form.Details.Text.Contains("What happened") && form.Details.Text.Contains("New app in Noord") && form.Details.Text.Contains("Removed from Editor & tools 3.1"), "What was done.");
+            Check(fakes[noord].Assignments["app-31"].Count == 1 && fakes[noord].Assignments["app-1"].Count == 1 && builder.Builds == 1, "Noord in Intune.");
+            Check(fakes[oost].Requests.All(r => r.Method == HttpMethod.Get), "Another tenant changed.");
+            form.Size = form.MinimumSize;
+            Render("done");
+
+            // Production: someone changed Intune after the review, then Intune refuses, then it works.
+            form.Production.Checked = true;
+            DoReview();
+            Pick(0);
+            Check(!form.Details.Text.Contains("What happened"), "The outcome of another choice.");
+            fakes[noord].Assignments["app-31"].Add(IntuneDirectory.Body(Group("x9")));
+            Press(form.RollOut);
+            Check(Descendants(form).Any(c => c.Visible && c.Text == "Nothing was changed") && Cell(0, 2) == "Ready" && form.RollOut.Enabled, "Another situation than was shown.");
+            fakes[noord].Answer = (method, url) => method == HttpMethod.Post && url.EndsWith("/app-31/assign", StringComparison.Ordinal) ? new(System.Net.HttpStatusCode.Forbidden) : null;
+            Press(form.RollOut);
+            Check(Descendants(form).Any(c => c.Visible && c.Text == "Not complete") && Cell(0, 3) == "1 removed from another version" && form.RollOut.Enabled, "Half a rollout.");
+            Render("incomplete");
+            fakes[noord].Answer = null;
+            Press(form.RollOut);
+            Check(Cell(0, 2) == "Up to date" && fakes[noord].Assignments["app-31"].Count == 1 && fakes[noord].Apps.Count == 1 && builder.Builds == 1, "Only what was left.");
+            Check(LibraryRollout.Operations(location).Select(o => o.State).SequenceEqual([RolloutState.Done, RolloutState.Incomplete, RolloutState.Done]), "The recorded rollouts.");
+            Console.WriteLine("Promote passed: no choice beforehand, new app, app of Test used again, up to date, blocked, own variant, empty zone and two sizes. " +
+                "Rolled out in a simulated Intune: only after a yes, one tenant, changed after the review, refused halfway and completed.");
         }
         finally
         {

@@ -41,6 +41,9 @@ public sealed record AppUpload(Win32AppDefinition App, string IntuneWinPath, str
     /// supersedence stay as they are in Intune.
     /// </summary>
     public string? UpdateAppId { get; init; }
+
+    /// <summary>Extra line in the notes of a new app: where it came from.</summary>
+    public string? Origin { get; init; }
 }
 
 /// <summary>Result per uploaded app.</summary>
@@ -380,7 +383,7 @@ public sealed class IntuneUploader(HttpClient http, string accessToken)
         else
         {
             progress?.Report("Creating the Win32 app…");
-            var app = await _graph.PostAsync("deviceAppManagement/mobileApps", AppBody(project, upload.App, package, detection, privacyUrl), ct).ConfigureAwait(false);
+            var app = await _graph.PostAsync("deviceAppManagement/mobileApps", AppBody(project, upload.App, package, detection, privacyUrl, upload.Origin), ct).ConfigureAwait(false);
             appId = Value(app, "id");
         }
         var basePath = $"deviceAppManagement/mobileApps/{appId}/microsoft.graph.win32LobApp/contentVersions";
@@ -497,7 +500,7 @@ public sealed class IntuneUploader(HttpClient http, string accessToken)
         return body;
     }
 
-    internal static JsonObject AppBody(PackageProject project, Win32AppDefinition app, IntuneWinFile package, byte[] detection, string? privacyUrl)
+    internal static JsonObject AppBody(PackageProject project, Win32AppDefinition app, IntuneWinFile package, byte[] detection, string? privacyUrl, string? origin = null)
     {
         var body = new JsonObject
         {
@@ -507,7 +510,7 @@ public sealed class IntuneUploader(HttpClient http, string accessToken)
             ["publisher"] = string.IsNullOrWhiteSpace(project.Publisher) ? "Unknown" : project.Publisher,
             ["displayVersion"] = app.Version,
             ["isFeatured"] = false,
-            ["notes"] = "Created with IntunePrepTool 2.0",
+            ["notes"] = "Created with IntunePrepTool 2.0" + (origin is null ? "" : "\n" + origin),
             ["fileName"] = Path.GetFileName(package.Path),
             ["setupFilePath"] = package.SetupFile,
             ["installCommandLine"] = app.InstallCommand,

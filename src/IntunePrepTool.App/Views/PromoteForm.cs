@@ -4,13 +4,24 @@ using IntunePrepTool.Core.Tenants;
 
 namespace IntunePrepTool.App.Views;
 
+/// <summary>What a rollout needs from the application.</summary>
+/// <param name="Edit">Makes sure that this window may change the library. False: the user does not want to, or someone else is editing.</param>
+/// <param name="Build">The files of one version, made when they are needed.</param>
+/// <param name="Connect">Signs in to a tenant to change it.</param>
+internal sealed record RolloutAccess(LibraryLocation Location, Func<LibraryWriter?> Writer, Func<bool> Edit, Func<LibrarySnapshot, Guid, LibraryBuild> Build,
+    Func<LibraryTenant, CancellationToken, Task<RolloutTenant>> Connect);
+
 /// <summary>
-/// Version → zone → Test or Production → review. Shows for each tenant what a rollout would do. Reads Intune, changes nothing there
-/// and saves nothing in the library.
+/// Version → zone → Test or Production → review → roll out. A review only reads. A rollout changes one tenant, after the user confirmed
+/// that tenant, and shows afterwards what Intune has.
 /// </summary>
 internal sealed class PromoteForm : DialogForm
 {
-    private readonly LibrarySnapshot _library;
+    private LibrarySnapshot _library;
+    private readonly RolloutAccess? _access;
+    private readonly Dictionary<Guid, RolloutResult> _results = [];
+    private readonly TableLayoutPanel _layout;
+    private LibraryBuild? _build;
     private readonly LibraryEntry _entry;
     private readonly LibraryVersion[] _versions;
     private readonly Func<LibraryTenant, CancellationToken, Task<TenantDirectory?>> _connect;
@@ -31,13 +42,21 @@ internal sealed class PromoteForm : DialogForm
         Dock = DockStyle.Fill, Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, BorderStyle = BorderStyle.None, Font = Theme.Body,
         BackColor = Theme.Surface, ForeColor = Theme.Text, AccessibleName = "Details of the tenant"
     };
+    internal readonly ModernButton RollOut = new("Roll out…", ButtonVariant.Primary) { Visible = false };
     internal bool Busy { get; private set; }
+
+    /// <summary>Asks the user. Nothing in Intune changes without a yes.</summary>
+    internal Func<PromotionPlan, PromotionTenant, bool> Confirm;
+
+    /// <summary>Something was saved in the library.</summary>
+    public bool Changed { get; private set; }
     internal PromotionPlan? Plan { get; private set; }
 
     /// <param name="versionId">The version that was selected in the library.</param>
-    public PromoteForm(LibrarySnapshot library, LibraryEntry entry, Guid? versionId, Func<LibraryTenant, CancellationToken, Task<TenantDirectory?>> connect)
+    public PromoteForm(LibrarySnapshot library, LibraryEntry entry, Guid? versionId, Func<LibraryTenant, CancellationToken, Task<TenantDirectory?>> connect, RolloutAccess? access = null)
     {
-        (_library, _entry, _connect) = (library, entry, connect);
+        (_library, _entry, _connect, _access) = (library, entry, connect, access);
+        Confirm = Ask;
         _versions = [.. LibraryVersion.NewestFirst(library.Versions.Where(v => v.PackageId == entry.PackageId))];
         Text = "Promote  ·  IntunePrepTool";
         StartPosition = FormStartPosition.CenterParent;
@@ -47,18 +66,18 @@ internal sealed class PromoteForm : DialogForm
         BackColor = Theme.Canvas;
         Icon = Theme.AppIcon;
         ClientSize = new Size(S(940), S(660));
-        MinimumSize = new Size(S(800), S(600));
+        MinimumSize = new Size(S(800), S(620));
         Padding = new Padding(S(24), S(18), S(24), S(16));
 
-        var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 6 };
+        var layout = _layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 6 };
         layout.ColumnStyles.Add(new(SizeType.Percent, 100));
-        foreach (var (type, size) in new[] { (SizeType.AutoSize, 0f), (SizeType.AutoSize, 0f), (SizeType.AutoSize, 0f), (SizeType.Percent, 40f), (SizeType.Percent, 60f), (SizeType.AutoSize, 0f) })
+        foreach (var (type, size) in new[] { (SizeType.AutoSize, 0f), (SizeType.AutoSize, 0f), (SizeType.AutoSize, 0f), (SizeType.Percent, 50f), (SizeType.Percent, 50f), (SizeType.AutoSize, 0f) })
             layout.RowStyles.Add(new(type, size));
         Controls.Add(layout);
 
         var intro = Ui.Stack();
         intro.Controls.Add(Ui.Text($"Promote {entry.Name}", Theme.Title, Theme.Text, S(880)).With(l => l.UseMnemonic = false));
-        intro.Controls.Add(Ui.Secondary("See what it takes to give one version to a zone. This is a proposal: nothing changes in Intune.", S(880)).With(l => l.Margin = new Padding(0, S(4), 0, S(12))));
+        intro.Controls.Add(Ui.Secondary("See what it takes to give one version to a zone. Nothing changes in Intune until you roll it out, one tenant at a time.", S(880)).With(l => l.Margin = new Padding(0, S(4), 0, S(12))));
         layout.Controls.Add(intro, 0, 0);
 
         var choices = new Card { Dock = DockStyle.Fill, Padding = new Padding(S(16), S(12), S(16), S(10)), Margin = new Padding(0, 0, 0, S(12)), Height = S(86) };
@@ -91,11 +110,15 @@ internal sealed class PromoteForm : DialogForm
         layout.Controls.Add(details, 0, 4);
 
         var close = new ModernButton("Close") { DialogResult = DialogResult.Cancel };
-        var footer = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2, Margin = new Padding(0, S(12), 0, 0) };
+        var footer = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 3, Margin = new Padding(0, S(12), 0, 0) };
         footer.ColumnStyles.Add(new(SizeType.Percent, 100));
         footer.ColumnStyles.Add(new(SizeType.AutoSize));
+        footer.ColumnStyles.Add(new(SizeType.AutoSize));
         footer.Controls.Add(_state.With(l => l.Anchor = AnchorStyles.Left), 0, 0);
-        footer.Controls.Add(close, 1, 0);
+        RollOut.Visible = access != null;
+        RollOut.Margin = new Padding(0, 0, S(8), 0);
+        footer.Controls.Add(RollOut, 1, 0);
+        footer.Controls.Add(close, 2, 0);
         layout.Controls.Add(footer, 0, 5);
         CancelButton = close;
 
@@ -108,7 +131,13 @@ internal sealed class PromoteForm : DialogForm
         Test.CheckedChanged += (_, _) => Forget();
         Production.CheckedChanged += (_, _) => Forget();
         Review.Click += async (_, _) => await ReviewAsync();
-        Tenants.RowPicked += () => { if (!_loading) ShowDetails(); };
+        RollOut.Click += async (_, _) => await RollOutAsync();
+        Tenants.RowPicked += () =>
+        {
+            if (_loading) return;
+            ShowDetails();
+            ShowState();
+        };
         if (library.Zones.Count == 0) _message.Show(StatusKind.Info, "There are no zones yet", "Make a zone in Settings → Tenant zones and choose it for your tenants.");
         Forget();
     }
@@ -118,6 +147,7 @@ internal sealed class PromoteForm : DialogForm
     {
         Plan = null;
         _tenants = [];
+        _results.Clear();
         _loading = true;
         Tenants.Rows.Clear();
         _loading = false;
@@ -131,7 +161,97 @@ internal sealed class PromoteForm : DialogForm
         var chosen = Version.SelectedIndex >= 0 && Zone.SelectedIndex >= 0 && (Test.Checked || Production.Checked);
         Version.Enabled = Zone.Enabled = Test.Enabled = Production.Enabled = !Busy;
         Review.Enabled = chosen && !Busy;
-        if (!Busy) _state.Text = Plan != null ? "Nothing was changed. Rolling out from here is not available yet." : chosen ? "Review reads the tenants in this zone." : "Choose a version, a zone, and Test or Production.";
+        RollOut.Enabled = !Busy && Picked is { State: PromotionState.Ready };
+        if (!Busy) _state.Text = Plan != null ? Picked is { State: PromotionState.Ready } ready ? $"Roll out changes only {ready.Tenant.Name}." : "" : chosen ? "Review reads the tenants in this zone." : "Choose a version, a zone, and Test or Production.";
+    }
+
+    private PromotionTenant? Picked => Plan != null && Tenants.Index >= 0 && Tenants.Index < _tenants.Length ? _tenants[Tenants.Index] : null;
+
+    private bool Ask(PromotionPlan plan, PromotionTenant tenant)
+    {
+        const int shown = 8;
+        var steps = tenant.Steps.Where(s => s.Kind != PromotionStepKind.Keep).Select(s => "•  " + s.Text).ToArray();
+        var go = new TaskDialogButton("Roll out");
+        var page = new TaskDialogPage
+        {
+            Caption = "Promote", Icon = TaskDialogIcon.Warning, Heading = $"Roll out {plan.Package.Name} {plan.Version.Version} to {plan.Audience} in {tenant.Tenant.Name}?",
+            Text = string.Join(Environment.NewLine, steps.Take(shown)) + (steps.Length > shown ? $"{Environment.NewLine}•  and {steps.Length - shown} more, see the details" : "") +
+                   $"{Environment.NewLine}{Environment.NewLine}This changes Intune. The devices and users in these groups get it at their next check-in.",
+            Buttons = { go, TaskDialogButton.Cancel }, DefaultButton = TaskDialogButton.Cancel
+        };
+        return TaskDialog.ShowDialog(this, page) == go;
+    }
+
+    private async Task RollOutAsync()
+    {
+        if (Busy || _access is not { } access || Plan is not { } plan || Picked is not { State: PromotionState.Ready } tenant) return;
+        if (!Confirm(plan, tenant) || !access.Edit()) return;
+        Busy = true;
+        ShowState();
+        _message.Visible = false;
+        RolloutResult? result = null;
+        using var progress = new ProgressForm("Promote", $"{plan.Package.Name} {plan.Version.Version}  →  {plan.Audience} in {tenant.Tenant.Name}", async (log, ct) =>
+        {
+            try
+            {
+                if (_build?.VersionId != plan.Version.VersionId)
+                {
+                    _build?.Dispose();
+                    _build = access.Build(_library, plan.Version.VersionId);
+                }
+                var build = _build!;
+                result = await Task.Run(() => LibraryRollout.RunAsync(access.Location, access.Writer(), plan, tenant.Tenant.TenantId, build, token => access.Connect(tenant.Tenant, token), log, ct));
+                return result.Message;
+            }
+            // Whatever is thrown happened before the first change.
+            catch (Exception ex) when (ex is not (OperationCanceledException or OutOfMemoryException)) { throw new InvalidOperationException("Nothing was changed. " + ex.Message, ex); }
+        });
+        _layout.Visible = false;
+        Controls.Add(progress);
+        progress.BringToFront();
+        try
+        {
+            await progress.RunAsync();
+            if (result != null)
+            {
+                Changed |= result.Results.Count > 0;
+                // The next review starts from what was just saved.
+                try { _library = await Task.Run(() => LibraryStore.Open(access.Location.Folder, access.Location.LibraryId, access.Location.Mode)); }
+                catch (LibraryStorageException) { }
+            }
+        }
+        finally
+        {
+            Controls.Remove(progress);
+            _layout.Visible = true;
+            Busy = false;
+        }
+        if (result is null) _message.Show(StatusKind.Info, $"{tenant.Tenant.Name} was not changed", progress.ResultText ?? "");
+        else
+        {
+            _results[tenant.Tenant.TenantId] = result;
+            var after = result.After ?? tenant with { State = PromotionState.Blocked, Steps = [], Blockers = ["This tenant could not be read again. Choose Review before you continue."], Notes = [] };
+            var row = Tenants.Index;
+            _tenants[row] = after;
+            Plan = plan with { Tenants = [.. _tenants] };
+            _loading = true;
+            Tenants.Reload(Rows(), row);
+            _loading = false;
+            _message.Show(result.State switch { RolloutState.Done => StatusKind.Success, RolloutState.NothingChanged => StatusKind.Warning, _ => StatusKind.Danger },
+                result.State switch { RolloutState.Done => "Rolled out", RolloutState.NothingChanged => "Nothing was changed", _ => "Not complete" }, result.Message);
+            ShowDetails();
+        }
+        ShowState();
+        _message.Parent?.PerformLayout();
+    }
+
+    private IEnumerable<string[]> Rows() => _tenants.Select(t => new[] { t.Tenant.Name, t.Tenant.Organization ?? "—", Status(t.State), Summary(t) });
+
+    /// <summary>Closing now would leave the user without the outcome. Cancel stops at the next safe moment.</summary>
+    protected override void OnFormClosing(FormClosingEventArgs e)
+    {
+        if (Busy && !_layout.Visible && e.CloseReason == CloseReason.UserClosing) e.Cancel = true;
+        base.OnFormClosing(e);
     }
 
     private async Task ReviewAsync()
@@ -156,7 +276,7 @@ internal sealed class PromoteForm : DialogForm
             Plan = LibraryPromotion.Plan(_library, version.VersionId, zone.ZoneId, audience, [.. apps.Select(a => (a.AppKey, a.Name, a.DependsOn))], readings);
             _tenants = [.. Plan.Tenants];
             _loading = true;
-            Tenants.Reload(_tenants.Select(t => new[] { t.Tenant.Name, t.Tenant.Organization ?? "—", Status(t.State), Summary(t) }), _tenants.Length > 0 ? 0 : -1);
+            Tenants.Reload(Rows(), _tenants.Length > 0 ? 0 : -1);
             _loading = false;
             if (_tenants.Length == 0) _message.Show(StatusKind.Info, $"{zone.Name} has no tenants", "Choose this zone for a tenant in Settings → Tenant zones.");
             ShowDetails();
@@ -224,6 +344,7 @@ internal sealed class PromoteForm : DialogForm
             lines.Add(title);
             lines.AddRange(all.Select(i => "  •  " + i));
         }
+        if (_results.TryGetValue(tenant.Tenant.TenantId, out var result)) Part("What happened", result.Results);
         Part("Blocked", tenant.Blockers);
         Part(tenant.State == PromotionState.Blocked ? "Steps, once this is solved" : $"Steps for {Plan.Audience} in {tenant.Tenant.Name}", tenant.Steps.Select(s => s.Text + Id(s)));
         Part("Good to know", tenant.State is PromotionState.Ready or PromotionState.Blocked && tenant.Steps.Count > 0
@@ -237,6 +358,7 @@ internal sealed class PromoteForm : DialogForm
     protected override void Dispose(bool disposing)
     {
         if (disposing && !_lifetime.IsCancellationRequested) _lifetime.Cancel();
+        if (disposing) _build?.Dispose();
         base.Dispose(disposing);
     }
 }

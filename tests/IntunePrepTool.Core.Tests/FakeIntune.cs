@@ -1,6 +1,8 @@
+using System.IO.Compression;
 using System.Net;
 using System.Text;
 using System.Text.Json.Nodes;
+using IntunePrepTool.Core.Building;
 using IntunePrepTool.Core.Packaging;
 using IntunePrepTool.Core.Upload;
 
@@ -17,6 +19,13 @@ internal sealed class FakeIntune : HttpMessageHandler
     public bool FailPatch { get; init; }
     /// <summary>When set: these apps (ID, version) exist, others are not found.</summary>
     public Dictionary<string, string?>? Published { get; init; }
+    /// <summary>With <see cref="Published"/>: the notes of each app, and the apps that have no content yet.</summary>
+    internal readonly Dictionary<string, string?> Notes = [];
+    internal readonly HashSet<string> WithoutContent = [];
+    /// <summary>Called before a request is carried out. An answer replaces what would happen.</summary>
+    public Func<HttpMethod, string, HttpResponseMessage?>? Answer { get; set; }
+    /// <summary>Called after a request was carried out: the answer does not arrive when this throws.</summary>
+    public Action<HttpMethod, string>? Lose { get; set; }
     private int _next;
     private bool _awaitingCommit;
     public bool FailStorage { get; init; }
@@ -47,6 +56,7 @@ internal sealed class FakeIntune : HttpMessageHandler
         var url = Uri.UnescapeDataString(request.RequestUri!.ToString());
         var body = request.Content is null ? string.Empty : await request.Content.ReadAsStringAsync(cancellationToken);
         lock (Requests) Requests.Add((request.Method, url, body));
+        if (Answer?.Invoke(request.Method, url) is { } other) return other;
         string json = "{}";
         if (url.StartsWith("https://storage.example/", StringComparison.Ordinal))
         {
@@ -71,7 +81,16 @@ internal sealed class FakeIntune : HttpMessageHandler
             return new HttpResponseMessage(HttpStatusCode.Created);
         }
         var path = url.Replace("https://graph.microsoft.com/beta/", string.Empty);
-        if (request.Method == HttpMethod.Get && path.StartsWith("deviceAppManagement/mobileApps?", StringComparison.Ordinal))
+        if (request.Method == HttpMethod.Get && Published is not null && path.StartsWith("deviceAppManagement/mobileApps?", StringComparison.Ordinal))
+            json = new JsonObject
+            {
+                ["value"] = new JsonArray([.. Published.Select(p => (JsonNode)new JsonObject
+                {
+                    ["id"] = p.Key, ["displayName"] = "Editor", ["displayVersion"] = p.Value, ["notes"] = Notes.GetValueOrDefault(p.Key),
+                    ["publishingState"] = WithoutContent.Contains(p.Key) ? "notPublished" : "published"
+                })])
+            }.ToJsonString();
+        else if (request.Method == HttpMethod.Get && path.StartsWith("deviceAppManagement/mobileApps?", StringComparison.Ordinal))
             json = path.Contains("skiptoken", StringComparison.Ordinal)
                 ? """{"value":[{"id":"old-2","displayName":"7-Zip","displayVersion":"23.01"}]}"""
                 : """{"value":[{"id":"old-1","displayName":"Zoom","displayVersion":"5.0","publisher":"Zoom"}],"@odata.nextLink":"https://graph.microsoft.com/beta/deviceAppManagement/mobileApps?$skiptoken=x"}""";
@@ -90,8 +109,17 @@ internal sealed class FakeIntune : HttpMessageHandler
         else if (request.Method == HttpMethod.Post && path == "deviceAppManagement/mobileApps")
         {
             Apps.Add(JsonNode.Parse(body)!.AsObject());
-            json = $$"""{"id":"app-{{++_next}}"}""";
+            var id = $"app-{++_next}";
+            json = $$"""{"id":"{{id}}"}""";
+            if (Published is not null)
+            {
+                Published[id] = Apps[^1]["displayVersion"]?.ToString();
+                Notes[id] = Apps[^1]["notes"]?.ToString();
+                WithoutContent.Add(id);
+            }
         }
+        else if (request.Method == HttpMethod.Patch) WithoutContent.Remove(path.Split('/')[2]);
+        else if (request.Method == HttpMethod.Delete) Published?.Remove(path.Split('/')[2]);
         else if (request.Method == HttpMethod.Post && path.EndsWith("/contentVersions", StringComparison.Ordinal)) json = """{"id":"1"}""";
         else if (request.Method == HttpMethod.Post && path.EndsWith("/files", StringComparison.Ordinal))
         {
@@ -152,6 +180,32 @@ internal sealed class FakeIntune : HttpMessageHandler
             Committed = body;
             _awaitingCommit = true;
         }
+        Lose?.Invoke(request.Method, url);
         return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(json, Encoding.UTF8, "application/json") };
+    }
+}
+
+/// <summary>A small but complete archive instead of IntuneWinAppUtil.exe.</summary>
+internal sealed class FakeIntuneWinBuilder : IIntuneWinBuilder
+{
+    public int Builds { get; private set; }
+
+    public Task<string> BuildAsync(string sourceFolder, string setupFile, string outputFolder, IProgress<string>? progress = null, CancellationToken cancellationToken = default)
+    {
+        Builds++;
+        var file = Path.Combine(Directory.CreateDirectory(outputFolder).FullName, "install.intunewin");
+        using var zip = ZipFile.Open(file, ZipArchiveMode.Create);
+        using (var writer = new StreamWriter(zip.CreateEntry(IntuneWinFile.DetectionEntry).Open()))
+            writer.Write("""
+                <ApplicationInfo ToolVersion="1.8.6">
+                  <Name>install.ps1</Name><UnencryptedContentSize>4096</UnencryptedContentSize>
+                  <FileName>IntunePackage.intunewin</FileName><SetupFile>install.ps1</SetupFile>
+                  <EncryptionInfo><EncryptionKey>ek</EncryptionKey><MacKey>mk</MacKey><InitializationVector>iv</InitializationVector>
+                  <Mac>mac</Mac><ProfileIdentifier>ProfileVersion1</ProfileIdentifier><FileDigest>fd</FileDigest>
+                  <FileDigestAlgorithm>SHA256</FileDigestAlgorithm></EncryptionInfo>
+                </ApplicationInfo>
+                """);
+        using (var content = zip.CreateEntry("IntuneWinPackage/Contents/IntunePackage.intunewin").Open()) content.Write(new byte[100]);
+        return Task.FromResult(file);
     }
 }
